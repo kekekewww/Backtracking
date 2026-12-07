@@ -92,3 +92,24 @@ foreach ($pair in @(@((Get-Content desktop/update-public-key.hex),'ACCEPT'),@($o
     Write-Host $out
     if ($LASTEXITCODE -ne 0 -or !$out.StartsWith($pair[1])) { throw 'Incorrect protocol decision' }
 }
+Gate 'W4 browser-zone specimen'
+$specimen=Join-Path $Root 'Backtracking-W4.exe'
+Copy-Item "$Files/$new" $specimen
+Set-Content -LiteralPath $specimen -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+if ((Get-FileHash $specimen).Hash -ne $hashes[$new]) { throw 'Zone specimen mismatch' }
+Get-Content -LiteralPath $specimen -Stream Zone.Identifier
+# Use the shell's default Open verb in the disposable runner; leave any prompts unanswered.
+$job=Start-Job -ArgumentList $specimen -ScriptBlock {
+    param($path)
+    $info=[Diagnostics.ProcessStartInfo]::new($path)
+    $info.UseShellExecute=$true
+    $info.Verb='open'
+    try { $child=[Diagnostics.Process]::Start($info); "Shell launch returned pid $($child.Id)" }
+    catch { "Shell open result: $_" }
+}
+Start-Sleep -Seconds 15
+Receive-Job $job
+Get-Process | Where-Object { $_.ProcessName -like '*smartscreen*' -or $_.ProcessName -eq 'Backtracking-W4' } | Select-Object Id,ProcessName,MainWindowTitle | Format-Table
+Write-Host "Shell worker state: $($job.State); interactive prompt and user response unverified."
+Get-Content -LiteralPath $specimen -Stream Zone.Identifier
+Stop-Job $job
