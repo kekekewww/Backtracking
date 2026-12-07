@@ -1,0 +1,28 @@
+name: Verify final Mac receipt and download quarantine
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+    paths:
+      - '.github/workflows/verify-transition-receipt.yml'
+      - 'tools/transition-gate/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  receipt:
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        previous: ['0.2.0','0.2.2']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify downloaded candidate and old trust decisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: '16039371709'
+          ARTIFACT_SHA: 5bab34bd99db197b5f879932c5c4968472b72f449da7f8ecfe4cd2b1c07f9dc3
+        run: bash tools/transition-gate/final-gate.sh ${{ matrix.previous }}
