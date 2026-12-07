@@ -64,7 +64,7 @@ function Snapshot($label) {
     return $rows
 }
 $before=Snapshot seeded
-function Compare($label) {
+function Compare-Snapshot($label) {
     $current=Snapshot $label
     $diff=foreach ($entry in $before) {
         $match=@($current | Where-Object { $_.name -eq $entry.name })
@@ -75,7 +75,7 @@ function Compare($label) {
     if ($diff) { throw "Persistence mismatch: $diff" }
 }
 Launch
-Compare W1
+Compare-Snapshot W1
 $before=Snapshot before-install
 Gate 'W2'
 Install $new
@@ -83,8 +83,8 @@ $build=Get-Content "$dir/BUILD-INFO.txt" -Raw
 Write-Host $build
 if ($build -notmatch 'Setup 0\.2\.3' -or $build -notmatch 'd7ae0618af7b9dda2ed0503e2f480886190dd568') { throw 'Wrong native build' }
 if ((Get-FileHash $exe).Hash -ne $hashes["$stem.exe"]) { throw 'Installed EXE mismatch' }
-Compare after-install
-foreach ($n in 1..2) { Gate "W2 launch $n"; Launch; Compare "W2-$n" }
+Compare-Snapshot after-install
+foreach ($n in 1..2) { Gate "W2 launch $n"; Launch; Compare-Snapshot "W2-$n" }
 Gate 'W3'
 if (!$oldKey) { throw 'Old public key absent in actual installed BUILD-INFO' }
 foreach ($pair in @(@((Get-Content desktop/update-public-key.hex),'ACCEPT'),@($oldKey,'REJECT manifest'))) {

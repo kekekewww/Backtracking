@@ -68,6 +68,7 @@ with wave.open(str(wav), "wb") as w:
     w.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
     w.writeframes(uuid.UUID(marker).bytes * 100)
 wav_hash = digest(wav)
+shutil.copy2(wav, ev / wav.name)
 app = root / "Applications" / "Backtracking.app"
 exe = app / "Contents/MacOS/Backtracking"
 mount = root / "mounted"
