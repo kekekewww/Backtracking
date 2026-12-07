@@ -1,0 +1,42 @@
+name: Windows signed transaction integration
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+    paths: ['.github/workflows/windows-transaction.yml', 'tools/transaction-verification/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transaction:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e06578a75cc47cafe6932e91196cdf1a2d3fe95
+          path: fixture-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47770255804
+          artifact-ids: 16037234249
+          merge-multiple: true
+          path: candidates
+      - name: Verify exact inputs and build lower-version test helpers
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -u tools/transaction-verification/windows.py build
+      - name: Exercise native apply, rejection and health commitment
+        run: python -u tools/transaction-verification/windows.py test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-transaction-evidence
+          path: txn-evidence/
