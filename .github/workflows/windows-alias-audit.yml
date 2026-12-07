@@ -1,0 +1,47 @@
+name: Audit Windows PowerShell helper names
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+    paths: ['.github/workflows/windows-alias-audit.yml']
+permissions:
+  contents: read
+jobs:
+  alias-audit:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare the migration script's helper declarations with Get-Alias
+        shell: pwsh
+        run: |
+          $path = (Resolve-Path tools/transition-audit/windows.ps1).Path
+          $tokens = $null
+          $parseErrors = $null
+          $tree = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw 'Cannot parse the migration script' }
+          $names = $tree.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true).Name
+          foreach ($required in 'Gate','Install','Launch','Snapshot','Compare-Snapshot') {
+            if ($names -notcontains $required) { throw "Missing helper $required" }
+          }
+          $control = Get-Alias -Name Compare -ErrorAction Stop
+          $results = foreach ($name in $names) {
+            $alias = Get-Alias -Name $name -ErrorAction SilentlyContinue
+            [pscustomobject]@{name=$name; aliasFound=($null -ne $alias); definition=$alias.Definition}
+          }
+          $report = [ordered]@{
+            commit=$env:GITHUB_SHA; runner=$env:ImageOS; image=$env:ImageVersion
+            os=[Environment]::OSVersion.VersionString; powershell=$PSVersionTable.PSVersion.ToString()
+            scriptSHA256=(Get-FileHash $path).Hash
+            control=@{name=$control.Name; definition=$control.Definition}; helpers=@($results)
+          }
+          $report | ConvertTo-Json -Depth 5 | Tee-Object -FilePath alias-audit.json
+          if ($control.Definition -ne 'Compare-Object' -or $results.aliasFound -contains $true) {
+            throw 'Alias control mismatch or helper name collision'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-powershell-alias-audit
+          path: alias-audit.json
