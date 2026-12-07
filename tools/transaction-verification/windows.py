@@ -87,7 +87,7 @@ def boot_process(target):
     result = subprocess.check_output(["pwsh","-NoProfile","-Command",
         'Get-CimInstance Win32_Process -Filter "Name=\'Backtracking.exe\'" | '
         'Where-Object ExecutablePath -eq $env:BT_QUERY_TARGET | Select-Object '
-        'ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress'], env=env,text=True)
+        'ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress'], env=env,text=True)
     return json.loads(result) if result.strip() else None
 
 def seed_data(home, updates):
@@ -182,7 +182,47 @@ def scenario(label):
         record["staged"] = snapshot(txn)
         assert record["staged"]["helper.exe"] == original["Backtracking.exe"]
         helper = subprocess.Popen([txn/"helper.exe","--backtracking-apply-update",txn], env=env)
-        if label == "positive":
+        if label == "no-health":
+            until(lambda: (txn/"attached").is_file(),15,"native validation and attach")
+            assert parent.poll() is None
+            prior = boot_process(target)
+            assert prior and prior["ProcessId"] == parent.pid
+            # A directory at the receipt pathname makes create_new(file) fail. No binary or ACL changes.
+            health = txn/"healthy"
+            health.mkdir()
+            parent.terminate()
+            parent.wait(10)
+            backup = install/(".backtracking-"+txn.name+".old")
+            until(backup.is_file,10,"helper created rollback copy")
+            launch = boot_process(target)
+            assert launch and launch["ParentProcessId"] == helper.pid
+            assert "--backtracking-updated" in launch["CommandLine"] and str(txn) in launch["CommandLine"]
+            during = snapshot(install)
+            assert during[target.name] == inputs[candidate.name] and during[backup.name] == original[target.name]
+            assert health.is_dir() and not health.is_file() and not (txn/"committed").exists()
+            assert helper.wait(35) == 0
+            boot = boot_process(target)
+            assert boot and boot["ParentProcessId"] == helper.pid and boot["ProcessId"] != launch["ProcessId"]
+            assert "--backtracking-update-recovery" in boot["CommandLine"] and str(txn) in boot["CommandLine"]
+            time.sleep(12)
+            assert boot_process(target) == boot
+            recovered = (txn/"recovered").read_text(encoding="utf8")
+            assert "did not report a healthy startup" in recovered
+            assert snapshot(install) == original and not (txn/"download.exe").exists()
+            assert not (txn/"committed").exists() and not (updates/"last-update.json").exists()
+            assert health.is_dir() and not list(health.iterdir())
+            assert data_hashes() == seeded
+            record["data"]["after-recovery"] = data_hashes()
+            record.update(prior=prior,helper_pid=helper.pid,candidate_process=launch,
+                          during_replacement=during,restarted_original=boot,recovered=recovered,
+                          recovery_alive_seconds=12,versions=["0.2.2 fixture","0.2.3","0.2.2 fixture"],
+                          injected_directory_before_cleanup=str(health),healthy_file=health.is_file(),
+                          committed_file=False,last_update_file=False,
+                          transaction_entries_before_cleanup=sorted(p.name for p in txn.iterdir()))
+            shutil.copy2(txn/"recovered",out/"recovered.txt")
+            # Remove only the empty fault-injection directory, after observing the real rollback.
+            health.rmdir()
+        elif label == "positive":
             until(lambda: (txn/"attached").exists(),15,"verified and attached")
             assert parent.poll() is None and not (txn/"healthy").exists()
             # The harness releases the real parent's process handle after the native attach handshake.
@@ -261,5 +301,5 @@ def scenario(label):
 if sys.argv[1] == "build":
     build()
 else:
-    for case in ("zero","wrong-signature","old-key","test-key","version","payload","positive"):
+    for case in ("zero","wrong-signature","old-key","test-key","version","payload","positive","no-health"):
         scenario(case)
