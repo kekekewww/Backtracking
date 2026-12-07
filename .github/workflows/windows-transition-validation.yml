@@ -2,6 +2,12 @@ name: Windows transition validation
 on:
   push:
     branches: [openbot/v0.2.3-windows-validation]
+    paths:
+      - 'desktop/windows/**'
+      - 'desktop/update-public-key.hex'
+      - 'crates/**'
+      - 'plugins/**'
+      - 'tools/build_windows_setup.ps1'
 permissions:
   contents: read
 jobs:
