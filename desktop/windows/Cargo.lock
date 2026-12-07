@@ -96,7 +96,7 @@ version = "0.1.0"
 
 [[package]]
 name = "backtracking-desktop"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "backtracking-addon",
  "backtracking-core",

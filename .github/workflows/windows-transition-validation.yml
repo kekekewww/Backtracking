@@ -1,0 +1,60 @@
+name: Windows transition validation
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned MSVC Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - name: Build full native Setup and desktop
+        run: |
+          rustc -vV
+          ./tools/build_windows_setup.ps1
+      - name: Stage candidates and record provenance
+        run: |
+          $out = New-Item -ItemType Directory -Path validation
+          Copy-Item target/setup/Backtracking-0.2.3-Windows-x64-Setup.exe $out
+          Copy-Item desktop/windows/target/release/Backtracking.exe "$out/Backtracking-update-windows-x64.exe"
+          Get-ChildItem $out -Filter *.exe | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
+            Set-Content "$out/SHA256SUMS" -Encoding ascii
+          $env:GITHUB_SHA | Set-Content "$out/source-commit.txt"
+      - name: Verify real Setup, installed bytes, launch and restart
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'BT023'
+          $setup = Resolve-Path validation/*Setup.exe
+          $proc = Start-Process $setup -ArgumentList "/S /VST3=0 /CLAP=0 /D=$dir" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Installer exit $($proc.ExitCode)" }
+          $exe = Join-Path $dir Backtracking.exe
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash validation/Backtracking-update-windows-x64.exe).Hash) { throw 'Installed desktop bytes differ' }
+          Copy-Item "$dir/BUILD-INFO.txt" validation/
+          $info = Get-Content "$dir/BUILD-INFO.txt" -Raw
+          foreach ($expected in @($env:GITHUB_SHA, (Get-Content desktop/update-public-key.hex -Raw).Trim(), (Get-FileHash $exe).Hash)) {
+            if (!$info.Contains($expected)) { throw 'Installed build provenance mismatch' }
+          }
+          foreach ($attempt in 1..2) {
+            $p = Start-Process $exe -PassThru
+            if ($p.WaitForExit(12000)) { throw "Desktop launch $attempt exited early with $($p.ExitCode)" }
+            Stop-Process -Id $p.Id -Force
+            $p.WaitForExit()
+            Write-Output "Desktop process launch $attempt survived 12 seconds."
+          }
+      - name: Run native updater rejection, restart and rollback tests
+        run: cargo test --release --locked --manifest-path desktop/windows/Cargo.toml updater -- --nocapture
+      - name: Upload validation candidates and provenance
+        uses: actions/upload-artifact@v4
+        if: always() && hashFiles('validation/SHA256SUMS') != ''
+        with:
+          name: native-msvc-windows-x64
+          path: validation/
+          if-no-files-found: error
