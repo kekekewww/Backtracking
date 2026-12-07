@@ -97,8 +97,10 @@ $zero="$Root/zero.sig"
 function Test-Receipt($label,$key,$json,$signature,$expectedVersion,$binary,$expected) {
     Gate "W3 $label"
     $out=cargo run --locked --quiet --manifest-path "$PSScriptRoot/win-protocol/Cargo.toml" -- $key $json $signature $expectedVersion $binary
+    $cargoExit = $LASTEXITCODE
+    if ($cargoExit -ne 0) { throw "Cargo probe failed for $label (exit $cargoExit)" }
     Write-Host "$label $out"
-    if ($LASTEXITCODE -ne 0 -or $out -cne $expected) { throw "Unexpected decision for $label" }
+    if ($out -cne $expected) { throw "Unexpected decision for $label" }
 }
 $trust='REJECT manifest: The release signature does not match the trusted key.'
 $wrong='REJECT manifest: The manifest does not match the requested Windows update.'
