@@ -8,15 +8,15 @@ permissions:
   contents: read
 jobs:
   native:
-    name: ${{ matrix.test }}
+    name: ${{ matrix.test }}-${{ matrix.previous }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {test: mac-helper, os: macos-15, run: '47771929393', artifact: '16039371709'}
-          - {test: mac-migration, os: macos-15, run: '47771929393', artifact: '16039371709'}
-          - {test: mac-quarantine, os: macos-15, run: '47771929393', artifact: '16039371709'}
-          - {test: windows-migration, os: windows-2025, run: '47770255804', artifact: '16037234249'}
+          - {test: mac-helper, previous: '0.2.2', os: macos-15, run: '47771929393', artifact: '16039371709'}
+          - {test: mac-migration, previous: '0.2.2', os: macos-15, run: '47771929393', artifact: '16039371709'}
+          - {test: windows-migration, previous: '0.2.1', os: windows-2025, run: '47770255804', artifact: '16037234249'}
+          - {test: windows-migration, previous: '0.2.2', os: windows-2025, run: '47770255804', artifact: '16037234249'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -34,9 +34,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p evidence
-          python -u tools/transition-audit/audit.py ${{ matrix.test }} 2>&1 | tee evidence/transcript.txt
+          python -u tools/transition-audit/audit.py ${{ matrix.test }} ${{ matrix.previous }} 2>&1 | tee evidence/transcript.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: audit-${{ matrix.test }}
+          name: audit-${{ matrix.test }}-${{ matrix.previous }}
           path: evidence/

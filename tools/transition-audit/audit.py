@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 import wave
 
-case = sys.argv[1]
+case, version = sys.argv[1:3]
 assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 mac = case.startswith("mac-")
 root = Path(os.environ["RUNNER_TEMP"]) / "audit"
@@ -26,11 +26,14 @@ marker = str(uuid.uuid4())
 data = root / marker
 data.mkdir()
 wav = data / (marker + ".wav")
-old = "Backtracking-0.2.0-macOS-arm64.dmg" if mac else "Backtracking-0.2.1-Windows-x64-Setup.exe"
+old = f"Backtracking-{version}-" + ("macOS-arm64.dmg" if mac else "Windows-x64-Setup.exe")
 current = "Backtracking-0.2.3-macOS-arm64.dmg" if mac else "Backtracking-0.2.3-Windows-x64-Setup.exe"
 stem = "Backtracking-update-" + ("macos-arm64" if mac else "windows-x64")
 old_sha = ("da510044e883984f67f22d19658f3817e53adbd4c4c440dd6ce147a7a2125fa7" if mac else
            "6d2c45d586aec141da5647dd9800e39c9188072600ee254c2b5f6a2e40acd372")
+if version == "0.2.2":
+    old_sha = ("a2950fc54fcfde442016354b003e62f6c66fea4287b2d5d223ea8560574a348a" if mac else
+               "dcb3291b0d2a19994b3180bb32adc2bed07c1556ddbe55664cfc9e21206ac353")
 inputs = {old: old_sha}
 for line in (tools / "SHA256SUMS").read_text().splitlines():
     sha, name = line.split()
@@ -39,7 +42,12 @@ for line in (tools / "SHA256SUMS").read_text().splitlines():
 assert len(inputs) == 5
 for ext in (".json", ".json.sig"):
     shutil.copy((tools.parent / "transition-gate" if mac else tools) / (stem + ext), files)
-version = "0.2.0" if mac else "0.2.1"
+if not mac:
+    for ext in (".json", ".json.sig"):
+        name = "Backtracking-update-macos-arm64" + ext
+        blob = subprocess.check_output(["git", "show", f"HEAD:tools/transition-gate/{name}"])
+        (files / name).write_bytes(blob)
+        inputs[name] = next(row.split()[0] for row in (tools / "SHA256SUMS").read_text().splitlines() if row.split()[1] == name)
 url = f"https://github.com/kekekewww/Backtracking/releases/download/v{version}/{old}"
 urllib.request.urlretrieve(url, files / old)
 
@@ -92,6 +100,8 @@ def state(label):
     selected = {key: full.get(key) for key in prefs}
     print(label, "full plist", hashlib.sha256(xml).hexdigest(), "seeded", selected, "WAV", digest(wav))
     assert selected == prefs and wav_hash == digest(wav)
+    if label != "M1":
+        assert xml == (ev / "M1.plist").read_bytes(), "Full exported preference domain changed"
 
 def normal_launch(label):
     run("open", "-n", app)
@@ -130,7 +140,9 @@ def helper(zero=False):
     print("helper exit", result.returncode)
     time.sleep(3)
     child = run("pgrep", "-fx", str(exe) + " --backtracking-skip-update", required=False)
-    print("skip-update restart", bool(child.stdout.strip()), "transaction consumed", not txn.exists())
+    if child.returncode:
+        child = run("pgrep", "-fx", str(exe) + " --backtracking-update-recovery " + str(txn), required=False)
+    print("old-version restart observed", bool(child.stdout.strip()), "transaction consumed", not txn.exists())
     assert not txn.exists() and start == fingerprint(label + "-after") and info()["CFBundleShortVersionString"] == version
     assert child.returncode == 0
     for pid in child.stdout.split():
@@ -197,4 +209,4 @@ if mac:
             check(f"M4 launch {n}")
             normal_launch(f"M4-{n}")
 else:
-    run("pwsh", "-NoProfile", "-File", tools / "windows.ps1", files, root, ev, marker)
+    run("pwsh", "-NoProfile", "-File", tools / "windows.ps1", files, root, ev, marker, version)

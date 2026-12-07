@@ -1,12 +1,13 @@
-param($Files, $Root, $Evidence, $Uuid)
+param($Files, $Root, $Evidence, $Uuid, $Version)
 $ErrorActionPreference = 'Stop'
-$old = 'Backtracking-0.2.1-Windows-x64-Setup.exe'
+$old = "Backtracking-$Version-Windows-x64-Setup.exe"
 $new = 'Backtracking-0.2.3-Windows-x64-Setup.exe'
 $stem = 'Backtracking-update-windows-x64'
 $hashes = @{$old='6d2c45d586aec141da5647dd9800e39c9188072600ee254c2b5f6a2e40acd372'}
+if ($Version -eq '0.2.2') { $hashes[$old]='dcb3291b0d2a19994b3180bb32adc2bed07c1556ddbe55664cfc9e21206ac353' }
 Get-Content "$PSScriptRoot/SHA256SUMS" | ForEach-Object {
     $sha,$name = $_ -split '  '
-    if ($name -eq $new -or $name.StartsWith($stem)) { $hashes[$name]=$sha }
+    if ($name -eq $new -or $name.StartsWith($stem) -or $name.StartsWith('Backtracking-update-macos-arm64.json')) { $hashes[$name]=$sha }
 }
 function Gate($label) {
     Write-Host $label
@@ -44,11 +45,11 @@ Gate 'W1'
 Install $old
 $oldBuild=Get-Content "$dir/BUILD-INFO.txt" -Raw
 Write-Host $oldBuild
-if ($oldBuild -notmatch 'Setup 0\.2\.1') { throw 'Old version mismatch' }
+if (!$oldBuild.Contains("Setup $Version")) { throw 'Old version mismatch' }
 $oldKey=[regex]::Match($oldBuild,'public key ([0-9a-fA-F]{64})').Groups[1].Value
 Get-FileHash $exe
 New-Item -Force -ItemType Directory $settings,"$base/Updates" | Out-Null
-$seed=@{'retain-silence'='1';'always-on-top'='1';'show-bar-lines'='1';'wav-force-mono'='1';'output-folder-cleanup-days'='7';'saved-snapshots-folder'=$folder;'output-folder'=$folder}
+$seed=@{'history-seconds'='60';'show-level-meters'='0';'retain-silence'='1';'always-on-top'='1';'show-bar-lines'='1';'wav-force-mono'='1';'output-folder-cleanup-days'='7';'saved-snapshots-folder'=$folder;'output-folder'=$folder}
 foreach ($key in $seed.Keys) { [IO.File]::WriteAllText("$settings/$key",$seed[$key]) }
 [IO.File]::WriteAllText($policy,'{"mode":"automatic","skipped":null}')
 [IO.File]::WriteAllText($marker,$Uuid)
@@ -72,7 +73,7 @@ function Compare-Snapshot($label) {
     }
     $added=@($current | Where-Object { $_.name -notin $before.name } | ForEach-Object { $_.name })
     Write-Host "Changed or missing: $diff; added: $added"
-    if ($diff) { throw "Persistence mismatch: $diff" }
+    if ($diff -or $added.Count) { throw "Persistence mismatch: $diff" }
 }
 Launch
 Compare-Snapshot W1
@@ -87,11 +88,27 @@ Compare-Snapshot after-install
 foreach ($n in 1..2) { Gate "W2 launch $n"; Launch; Compare-Snapshot "W2-$n" }
 Gate 'W3'
 if (!$oldKey) { throw 'Old public key absent in actual installed BUILD-INFO' }
-foreach ($pair in @(@((Get-Content desktop/update-public-key.hex),'ACCEPT'),@($oldKey,'REJECT manifest'))) {
-    $out=cargo run --locked --quiet --manifest-path "$PSScriptRoot/win-protocol/Cargo.toml" -- $pair[0] "$Files/$stem.json" "$Files/$stem.json.sig" 0.2.3 "$Files/$stem.exe"
-    Write-Host $out
-    if ($LASTEXITCODE -ne 0 -or !$out.StartsWith($pair[1])) { throw 'Incorrect protocol decision' }
+$newKey=Get-Content desktop/update-public-key.hex
+$manifest="$Files/$stem.json"
+$sig="$manifest.sig"
+$payload="$Files/$stem.exe"
+$zero="$Root/zero.sig"
+[IO.File]::WriteAllBytes($zero,[byte[]]::new(64))
+function Test-Receipt($label,$key,$json,$signature,$expectedVersion,$binary,$expected) {
+    Gate "W3 $label"
+    $out=cargo run --locked --quiet --manifest-path "$PSScriptRoot/win-protocol/Cargo.toml" -- $key $json $signature $expectedVersion $binary
+    Write-Host "$label $out"
+    if ($LASTEXITCODE -ne 0 -or $out -cne $expected) { throw "Unexpected decision for $label" }
 }
+$trust='REJECT manifest: The release signature does not match the trusted key.'
+$wrong='REJECT manifest: The manifest does not match the requested Windows update.'
+Test-Receipt Positive $newKey $manifest $sig 0.2.3 $payload 'ACCEPT version 0.2.3 size 13731328'
+Test-Receipt OldKey $oldKey $manifest $sig 0.2.3 $payload $trust
+Test-Receipt Zero $newKey $manifest $zero 0.2.3 $payload $trust
+Test-Receipt Missing $newKey $manifest "$Root/absent.sig" 0.2.3 $payload 'REJECT manifest: The release has an invalid update signature.'
+Test-Receipt Platform $newKey "$Files/Backtracking-update-macos-arm64.json" "$Files/Backtracking-update-macos-arm64.json.sig" 0.2.3 $payload $wrong
+Test-Receipt Version $newKey $manifest $sig 0.2.4 $payload $wrong
+Test-Receipt Payload $newKey $manifest $sig 0.2.3 "$Files/$new" 'REJECT artifact: The update download is incomplete.'
 Gate 'W4 browser-zone specimen'
 $specimen=Join-Path $Root 'Backtracking-W4.exe'
 Copy-Item "$Files/$new" $specimen
