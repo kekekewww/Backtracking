@@ -33,7 +33,22 @@ jobs:
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -u tools/transaction-verification/windows.py build
+      - name: Configure desktop OpenGL in the disposable runner
+        run: |
+          $mesa = New-Item -ItemType Directory "$env:RUNNER_TEMP/mesa"
+          Push-Location $mesa
+          try {
+            $archive='mesa3d-26.3.1-release-msvc.7z'
+            Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/$archive" -OutFile $archive
+            if ((Get-FileHash $archive).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') { throw 'Mesa package digest mismatch' }
+            7z x -bso0 $archive
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            .\systemwidedeploy.cmd 1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
       - name: Exercise native apply, rejection and health commitment
+        env:
+          GALLIUM_DRIVER: llvmpipe
         run: python -u tools/transaction-verification/windows.py test
       - uses: actions/upload-artifact@v4
         if: always()

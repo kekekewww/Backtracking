@@ -107,11 +107,13 @@ def scenario(label):
     out = evidence / label
     out.mkdir()
     record = dict(inputs=inputs,before=original,target=str(target),fixture_version="0.2.2")
-    parent = subprocess.Popen([target],env=env)
+    parent_error = home / "parent-error.txt"
+    parent = subprocess.Popen([target],env=dict(env,BT_FIXTURE_ERROR_FILE=str(parent_error)))
     helper = None
     boot = None
     try:
         time.sleep(4)
+        assert not parent_error.exists(), parent_error.read_text(encoding="utf8")
         assert parent.poll() is None
         note = f"native transaction {txn.name}"
         request = dict(target=str(target),parent_pid=parent.pid,version="0.2.3",notes=note)
@@ -158,7 +160,8 @@ def scenario(label):
         record["after"] = snapshot(install)
         record["signals"] = {name:(txn/name).exists() for name in ("attached","healthy","committed","recovered")}
         save(out/"result.json",record)
-        shutil.copy2(txn/"request.json",out) if (txn/"request.json").exists() else None
+        if (txn/"request.json").exists():
+            shutil.copy2(txn/"request.json",out)
         print(json.dumps(record),flush=True)
         for process in (helper,parent):
             if process and process.poll() is None:
