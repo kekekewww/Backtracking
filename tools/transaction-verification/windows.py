@@ -52,7 +52,12 @@ def build():
     assert text.count(needle) == 1
     main.write_text(text.replace(needle, needle + '''
         if let Some(path) = std::env::var_os("BT_FIXTURE_ERROR_FILE") {
-            let _ = std::fs::write(path, error.to_string());
+            let report = serde_json::json!({
+                "pid": std::process::id(),
+                "role": if std::env::args().nth(1).as_deref() == Some("--backtracking-apply-update") { "helper" } else { "desktop" },
+                "message": error.to_string()
+            });
+            let _ = std::fs::write(path, report.to_string());
         }'''), encoding="utf-8")
     fixtures = {}
     for label, key in (("trusted", new_key), ("old", old_key)):
@@ -263,7 +268,12 @@ def scenario(label):
                         restarted.wait(10)
         else:
             until(lambda: error.exists() and error.stat().st_size,20,"real helper rejection")
-            message = error.read_text(encoding="utf8")
+            diagnostic = json.loads(error.read_text(encoding="utf8"))
+            assert diagnostic["pid"] == helper.pid and diagnostic["role"] == "helper"
+            assert not parent_error.exists()
+            record.update(helper_diagnostic=diagnostic, helper_pid=helper.pid, parent_pid=parent.pid,
+                          parent_error_present=parent_error.exists())
+            message = diagnostic["message"]
             expected = {"version":"The manifest does not match the requested Windows update.",
                         "payload":"The update download failed its SHA-256 integrity check."}
             assert message == expected.get(label,"The release signature does not match the trusted key."), message
