@@ -1,0 +1,13 @@
+[package]
+name = "win-protocol-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Test program: compiles the unmodified v0.2.1 desktop/windows/src/update_protocol.rs with the
+# dependency versions pinned in v0.2.2's desktop/windows/Cargo.lock.
+[dependencies]
+ed25519-dalek = "=2.2.0"
+semver = "=1.0.28"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"

@@ -1,0 +1,42 @@
+name: Audit exact native transition candidates
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+    paths: ['tools/transition-audit/**', '.github/workflows/transition-audit.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  native:
+    name: ${{ matrix.test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: mac-helper, os: macos-15, run: '47771929393', artifact: '16039371709'}
+          - {test: mac-migration, os: macos-15, run: '47771929393', artifact: '16039371709'}
+          - {test: mac-quarantine, os: macos-15, run: '47771929393', artifact: '16039371709'}
+          - {test: windows-migration, os: windows-2025, run: '47770255804', artifact: '16037234249'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          artifact-ids: ${{ matrix.artifact }}
+          merge-multiple: true
+          path: candidates
+      - name: Verify inputs and run isolated cases
+        shell: bash
+        run: |
+          mkdir -p evidence
+          python -u tools/transition-audit/audit.py ${{ matrix.test }} 2>&1 | tee evidence/transcript.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-${{ matrix.test }}
+          path: evidence/
