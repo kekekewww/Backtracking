@@ -124,7 +124,9 @@ def helper(zero=False):
     dead.wait()
     (txn / "transaction.json").write_text(json.dumps(dict(installedApp=app.as_uri()+"/", previousVersion=version,
         nextVersion="0.2.3", parentPID=dead.pid, notes="Isolated transition validation")))
-    run(binary, "--backtracking-apply-update", txn, required=False)
+    with (ev / (label + "-helper-output.txt")).open("wb") as log:
+        result = subprocess.run([binary, "--backtracking-apply-update", txn], stdout=log, stderr=subprocess.STDOUT, timeout=90)
+    print("helper exit", result.returncode)
     time.sleep(3)
     child = run("pgrep", "-fx", str(exe) + " --backtracking-skip-update", required=False)
     print("skip-update restart", bool(child.stdout.strip()), "transaction consumed", not txn.exists())
@@ -148,8 +150,10 @@ def quarantine():
         run("xattr", "-w", "com.apple.quarantine", tag, app)
     run("xattr", "-l", app)
     run("spctl", "-a", "-t", "execute", "-vv", app, required=False)
-    run("open", "-n", app, required=False)
-    time.sleep(15)
+    with (ev / "launchservices.txt").open("wb") as output:
+        launch = subprocess.Popen(["open", "-n", app], stdout=output, stderr=subprocess.STDOUT)
+        time.sleep(15)
+        print("LaunchServices exit after 15 seconds", launch.poll())
     process = run("pgrep", "-fl", "Contents/MacOS/Backtracking", required=False)
     print("process observation after 15 seconds", process.returncode)
     run("xattr", "-l", app)
@@ -184,7 +188,7 @@ if mac:
         assert info()["CFBundleShortVersionString"] == "0.2.3"
         assert info()["BacktrackingUpdatePublicKey"] == Path("desktop/update-public-key.hex").read_text().strip()
         run("codesign", "--verify", "--deep", "--strict", app)
-        run("lipo", "-verify_arch", "arm64", exe)
+        run("lipo", exe, "-verify_arch", "arm64")
         run("ditto", "-x", "-k", files / (stem + ".zip"), root / "zip")
         run("diff", "-qr", app, root / "zip" / app.name)
         fingerprint("M4-final")
