@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 import uuid
+import wave
+import tempfile
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and sys.platform == "win32"
 root = Path(os.environ["RUNNER_TEMP"]) / "transaction-integration"
@@ -88,6 +90,57 @@ def boot_process(target):
         'ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress'], env=env,text=True)
     return json.loads(result) if result.strip() else None
 
+def seed_data(home, updates):
+    token = str(uuid.uuid4())
+    saved = home / "saved"
+    output = home / "output"
+    settings = updates.parent / "Settings"
+    for directory in (saved, output, settings):
+        directory.mkdir()
+    keys = {"retain-silence":"1","always-on-top":"1","show-bar-lines":"1","wav-force-mono":"1",
+            "history-seconds":"60","show-level-meters":"0","output-folder-cleanup-days":"7",
+            "saved-snapshots-folder":str(saved),"output-folder":str(output)}
+    paths = []
+    for name, value in keys.items():
+        path = settings / name
+        path.write_text(value, encoding="utf8")
+        paths.append(path)
+    policy = updates / "policy.json"
+    save(policy, {"mode":"automatic","skipped":None})
+    marker = saved / "marker.txt"
+    marker.write_text(token, encoding="utf8")
+    paths.extend([policy,marker])
+    for folder in (saved,output):
+        path = folder / (token + ".wav")
+        with wave.open(str(path),"wb") as audio:
+            audio.setparams((1,2,8000,0,"NONE","not compressed"))
+            audio.writeframes(uuid.UUID(token).bytes * 100)
+        paths.append(path)
+    return paths
+
+def stage_negative(label, txn):
+    sig = txn / "manifest.sig"
+    if label == "wrong-signature":
+        value = bytearray(sig.read_bytes())
+        value[0] ^= 1
+        sig.write_bytes(value)
+    elif label == "zero":
+        sig.write_bytes(bytes(64))
+    elif label == "test-key":
+        # Only an ephemeral test key; no production signing capability on this runner.
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            key = Path(tmp) / "test.pem"
+            subprocess.run(["openssl","genpkey","-algorithm","ED25519","-out",key],check=True)
+            subprocess.run(["openssl","pkeyutl","-sign","-rawin","-inkey",key,
+                            "-in",txn/"manifest.json","-out",sig],check=True)
+    elif label == "payload":
+        path = txn / "download.exe"
+        with path.open("r+b") as f:
+            f.seek(-1,2)
+            b = f.read(1)
+            f.seek(-1,2)
+            f.write(bytes([b[0] ^ 1]))
+
 def scenario(label):
     inputs = check_inputs()
     home = root / label
@@ -101,12 +154,15 @@ def scenario(label):
     updates = profile / "Backtracking/Updates"
     txn = updates / ("txn-" + str(uuid.uuid4()))
     txn.mkdir(parents=True)
-    save(updates / "policy.json", {"mode":"manual","skipped":None})
+    data = seed_data(home,updates)
+    def data_hashes():
+        return {str(p.relative_to(home)):sha(p) for p in data}
+    seeded = data_hashes()
     error = home / "fixture-error.txt"
     env = dict(os.environ, LOCALAPPDATA=str(profile),BT_FIXTURE_ERROR_FILE=str(error))
     out = evidence / label
     out.mkdir()
-    record = dict(inputs=inputs,before=original,target=str(target),fixture_version="0.2.2")
+    record = dict(inputs=inputs,before=original,target=str(target),fixture_version="0.2.2", data={"seeded":seeded})
     parent_error = home / "parent-error.txt"
     parent = subprocess.Popen([target],env=dict(env,BT_FIXTURE_ERROR_FILE=str(parent_error)))
     helper = None
@@ -115,15 +171,14 @@ def scenario(label):
         time.sleep(4)
         assert not parent_error.exists(), parent_error.read_text(encoding="utf8")
         assert parent.poll() is None
+        record["data"]["before-apply"] = data_hashes()
+        assert record["data"]["before-apply"] == seeded
         note = f"native transaction {txn.name}"
-        request = dict(target=str(target),parent_pid=parent.pid,version="0.2.3",notes=note)
+        request = dict(target=str(target),parent_pid=parent.pid,version=("0.2.4" if label == "version" else "0.2.3"),notes=note)
         save(txn / "request.json",request)
         for path,name in ((candidate,"download.exe"),(receipt,"manifest.json"),(signature,"manifest.sig"),(target,"helper.exe")):
             shutil.copy2(path,txn/name)
-        if label == "wrong-signature":
-            sig = bytearray((txn/"manifest.sig").read_bytes())
-            sig[0] ^= 1
-            (txn/"manifest.sig").write_bytes(sig)
+        stage_negative(label,txn)
         record["staged"] = snapshot(txn)
         assert record["staged"]["helper.exe"] == original["Backtracking.exe"]
         helper = subprocess.Popen([txn/"helper.exe","--backtracking-apply-update",txn], env=env)
@@ -147,18 +202,51 @@ def scenario(label):
                 shutil.copy2(txn/name,out/name)
             shutil.copy2(updates/"last-update.json",out)
             record.update(boot=boot,alive_seconds_after_commit=12,health="0.2.3",last_update=last)
+            record["data"]["after-commit"] = data_hashes()
+            assert record["data"]["after-commit"] == seeded
+            subprocess.run(["taskkill","/PID",str(boot["ProcessId"]),"/F"],check=True)
+            boot = None
+            record["restarts"] = []
+            for i in range(2):
+                with subprocess.Popen([target],env=env) as restarted:
+                    try:
+                        time.sleep(12)
+                        assert restarted.poll() is None
+                        live = boot_process(target)
+                        assert live and live["ProcessId"] == restarted.pid
+                        record["restarts"].append(live)
+                        record["data"][f"restart-{i+1}"] = data_hashes()
+                        assert data_hashes() == seeded and snapshot(install) == {"Backtracking.exe":inputs[candidate.name]}
+                    finally:
+                        if restarted.poll() is None:
+                            restarted.terminate()
+                        restarted.wait(10)
         else:
             until(lambda: error.exists() and error.stat().st_size,20,"real helper rejection")
             message = error.read_text(encoding="utf8")
-            assert message == "The release signature does not match the trusted key.", message
+            expected = {"version":"The manifest does not match the requested Windows update.",
+                        "payload":"The update download failed its SHA-256 integrity check."}
+            assert message == expected.get(label,"The release signature does not match the trusted key."), message
             assert parent.poll() is None and snapshot(install) == original
             assert not any((txn/n).exists() for n in ("attached","healthy","committed","recovered"))
             assert not (updates/"last-update.json").exists()
             record.update(error=message,parent_alive=True)
+            assert snapshot(txn) == record["staged"]
+            record["data"]["after-rejection"] = data_hashes()
+            assert data_hashes() == seeded
         record["passed"] = True
     finally:
         record["after"] = snapshot(install)
         record["signals"] = {name:(txn/name).exists() for name in ("attached","healthy","committed","recovered")}
+        record["transaction_after"] = snapshot(txn)
+        record["install_residue"] = [p.name for p in install.iterdir() if p.suffix in (".old",".new")]
+        assert not record["install_residue"]
+        if helper is not None:
+            forced = helper.poll() is None
+            if forced:
+                helper.terminate()
+            record["helper_exit"] = helper.wait(10)
+            record["helper_stopped_by_harness"] = forced
         save(out/"result.json",record)
         if (txn/"request.json").exists():
             shutil.copy2(txn/"request.json",out)
@@ -173,5 +261,5 @@ def scenario(label):
 if sys.argv[1] == "build":
     build()
 else:
-    for case in ("wrong-signature","old-key","positive"):
+    for case in ("zero","wrong-signature","old-key","test-key","version","payload","positive"):
         scenario(case)
