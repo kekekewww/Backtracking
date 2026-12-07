@@ -1,0 +1,49 @@
+name: Windows ordinary desktop initialization
+on:
+  push:
+    branches: [openbot/v0.2.3-windows-validation]
+    paths: ['.github/workflows/windows-readiness.yml', 'tools/windows-readiness/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ordinary:
+    strategy:
+      fail-fast: false
+      matrix:
+        previous: [fresh, '0.2.1', '0.2.2']
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47770255804
+          artifact-ids: 16037234249
+          merge-multiple: true
+          path: candidates
+      - name: Configure desktop OpenGL in the disposable runner
+        run: |
+          $mesa = New-Item -ItemType Directory "$env:RUNNER_TEMP/mesa"
+          Push-Location $mesa
+          try {
+            $archive='mesa3d-26.3.1-release-msvc.7z'
+            Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/$archive" -OutFile $archive
+            if ((Get-FileHash $archive).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') { throw 'Mesa package digest mismatch' }
+            7z x -bso0 $archive
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            .\systemwidedeploy.cmd 1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+      - name: Observe ordinary launches
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: python -u tools/windows-readiness/run.py ${{ matrix.previous }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-ordinary-${{ matrix.previous }}
+          path: evidence/
