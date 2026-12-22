@@ -594,10 +594,14 @@ followed by the id is a request Backtracking makes to its own plug-in; an add-on
 
 **Channels.** A Sender carries 1 to 64 channels at 8 000 to 384 000 Hz. A packet holds at most
 65 536 samples, so at most `65536 / channels` frames when that is below 8192. Changing the channel
-count or sample rate re-registers the Sender; Backtracking reconnects and starts a new capture,
-which clears the audio it was holding in both lanes because they share one history layout.
-When a source disappears, both lanes keep their retained audio and the affected lane reports that
-the source is gone. Capture resumes when it returns with the same sample rate and channel count.
+count or sample rate re-registers the Sender; Backtracking reconnects and goes on in the history it
+holds. A lane keeps its channels while each of the new ones has a place among them, by its label and
+group. Otherwise it takes the new channels, and the audio it holds goes on in those of the same
+label and group. Only a lane whose channels cannot be matched either way starts over, so keep the
+labels of channels that stay the same. Backtracking 0.2.2 and earlier start a new capture instead,
+which clears the audio held in every lane.
+When a source disappears, every lane keeps its audio and the affected lane reports that the source
+is gone. It records on when the source returns.
 Changing only groups or channel labels updates the display without clearing audio.
 Backtracking 0.2.0 and earlier list only 1- and 2-channel Senders.
 

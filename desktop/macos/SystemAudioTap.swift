@@ -625,7 +625,33 @@ private enum InputIdentity: Equatable {
     case syntheticSystem(String)
     case microphone(AudioObjectID, Double)
     case application([AudioObjectID], AudioObjectID, Double)
-    case sender(String, UInt32, UInt32, [String]?)
+    /// Its id, rate and channels, and the groups that an add-on puts the channels in.
+    case sender(String, UInt32, UInt32, [AddonChannelGroup])
+}
+
+/// The channels that a lane has in the history, or takes from its source.
+private struct LaneChannels: Equatable {
+    var route: CaptureRoute
+    var width: UInt32
+    /// The names of more than two channels, and the groups that an add-on puts them in.
+    var names: [String] = []
+    var groups: [AddonChannelGroup] = []
+
+    /// The channels as `bt_tracks_continue` compares them.
+    var line: String {
+        if width <= 2 { return width == 1 ? "Merged" : "L\tR" }
+        func plain(_ text: String) -> String {
+            let scalars = text.unicodeScalars.map { scalar -> Unicode.Scalar in scalar.value < 0x20 ? " " : scalar }
+            return String(String.UnicodeScalarView(scalars))
+        }
+        let owners: [String] = groups.flatMap { group in
+            [String](repeating: plain(group.id) + "\u{1f}", count: group.channels.count)
+        }
+        let channels: [String] = names.enumerated().map { index, name in
+            (owners.indices.contains(index) ? owners[index] : "") + plain(name)
+        }
+        return channels.joined(separator: "\t")
+    }
 }
 
 @MainActor
@@ -633,18 +659,17 @@ private func identity(for source: CaptureSource) -> InputIdentity? {
     switch source {
     case .sender(let id):
         return senderDescriptors(audioOnly: true).first { $0.id == id }
-            .map { .sender(id, $0.sampleRate, $0.channels, nil) }
+            .map { .sender(id, $0.sampleRate, $0.channels, []) }
     case .addon(let addonID, let sourceID):
         guard let (_, addonSource) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID) else {
             return nil
         }
-        let groupLabels = addonSource.allChannelLabels
         return senderDescriptors(audioOnly: true).first { $0.id == addonSource.sender }
-            .map {
-                let labels = groupLabels.count == Int($0.channels) ? groupLabels : nil
-                return .sender(addonSource.sender, $0.sampleRate, $0.channels, labels)
-            }
+            .map { .sender(addonSource.sender, $0.sampleRate, $0.channels, addonSource.groups ?? []) }
     case .system:
+        #if BACKTRACKING_CAPTURE_VERIFY
+        if let spec = SystemAudioTap.verifySystemFormat { return .syntheticSystem(spec) }
+        #endif
         if let spec = TestCopyConfig.current.syntheticSystemFormat {
             return .syntheticSystem(spec)
         }
@@ -706,6 +731,8 @@ private struct InputFormat {
     let mix: [(channel: Int, left: Float, right: Float)]
     let mixScale: Float
     let channelNames: [String]
+    /// The groups that an add-on puts the channels in.
+    var groups: [AddonChannelGroup] = []
 
     init(syntheticChannelNames: [String], sampleRate: Double = 48_000) {
         channels = syntheticChannelNames.count
@@ -922,10 +949,13 @@ private final class LaneProducer {
         while offset < frames {
             let count = min(Self.chunkFrames, frames - offset)
             let packetTime = time &+ UInt64(Double(offset) * 1_000_000_000 / format.sampleRate)
+            func push(_ samples: UnsafePointer<Float>) {
+                _ = bt_tracks_push_packet(timeline.core, lane, UInt32(outputChannels), samples,
+                                          UInt32(count), packetTime, format.sampleRate)
+            }
             if (route == .merged || route == .allChannels) && format.channels == outputChannels {
                 if !format.planar || outputChannels == 1 {
-                    let start = buffers[0].mData!.assumingMemoryBound(to: Float.self).advanced(by: offset * outputChannels)
-                    _ = bt_tracks_push_interleaved(timeline.core, lane, start, UInt32(count), packetTime, format.sampleRate)
+                    push(buffers[0].mData!.assumingMemoryBound(to: Float.self).advanced(by: offset * outputChannels))
                     offset += count
                     continue
                 }
@@ -940,7 +970,7 @@ private final class LaneProducer {
                                 format.sample(buffers, frame: offset + frame, channel: channel)
                         }
                     }
-                    _ = bt_tracks_push_interleaved(timeline.core, lane, scratch, UInt32(count), packetTime, format.sampleRate)
+                    push(scratch)
                 }
                 offset += count
                 continue
@@ -971,7 +1001,7 @@ private final class LaneProducer {
                 case .allChannels: break
                 }
             }
-            _ = bt_tracks_push_interleaved(timeline.core, lane, scratch, UInt32(count), packetTime, format.sampleRate)
+            push(scratch)
             offset += count
         }
     }
@@ -1009,6 +1039,8 @@ private final class SyntheticSystemInput: NativeInput {
         guard activity == "all" || activity == "stereo" else { return nil }
         let labels: [String]
         switch parts[0] {
+        case "1.0": labels = ["FC"]
+        case "2.0": labels = ["FL", "FR"]
         case "5.1": labels = ["FL", "FR", "FC", "LFE", "Ls", "Rs"]
         case "7.1": labels = ["FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs"]
         case "7.1.4": labels = ["FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs", "TFL", "TFR", "TBL", "TBR"]
@@ -1098,9 +1130,18 @@ private final class SenderInput: NativeInput {
     private let id: String
     private var producers: [LaneProducer] = []
 
-    init(id: String, rate: UInt32, channels: UInt32, overrideLabels: [String]? = nil) {
+    init(id: String, rate: UInt32, channels: UInt32, groups: [AddonChannelGroup]) throws {
+        let labels = groups.flatMap(\.channels)
+        // An add-on that opens another file gives its Sender the new channels first and describes
+        // them after, so the two can differ for a moment.
+        guard groups.isEmpty || labels.count == Int(channels) else {
+            throw CaptureError("Add-on groups describe \(labels.count) channels, but its Sender has \(channels) / 附加元件說明的聲道共有 \(labels.count) 個，但它的 Sender 有 \(channels) 個")
+        }
         self.id = id
-        format = InputFormat(senderID: id, senderChannels: channels, sampleRate: rate, overrideLabels: overrideLabels)
+        var format = InputFormat(senderID: id, senderChannels: channels, sampleRate: rate,
+                                 overrideLabels: groups.isEmpty ? nil : labels)
+        format.groups = groups
+        self.format = format
     }
 
     func bind(_ producers: [LaneProducer]) throws { self.producers = producers }
@@ -1267,10 +1308,40 @@ private final class MicrophoneInput: NativeInput {
     func stop() throws { engine.stop() }
 }
 
+/// Watches a capture of System audio or an app that gets nothing but silence while an app plays.
+/// macOS reports no error when it does not allow the capture: it starts, and each sample is zero.
+struct SilenceWatch {
+    static let patience = 10.0
+    private var since: Double?
+
+    mutating func record(playing: Bool, at now: Double) { since = playing ? since ?? now : nil }
+
+    func hasLasted(at now: Double) -> Bool { since.map { now - $0 >= Self.patience } ?? false }
+}
+
+/// Whether another app has its output open. It can play silence too, as a DAW does between takes.
+private func anotherAppPlays(among processes: [AudioObjectID]) -> Bool {
+    let own = ProcessInfo.processInfo.processIdentifier
+    return processes.contains { process in
+        (audioUInt32(process, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0 && processID(process) != own
+    }
+}
+
 /// Owns one producer per distinct physical source and one timestamped core lane per output.
 @MainActor
 final class SystemAudioTap {
     nonisolated static let timelineRate = 48_000.0
+
+    /// What a look at the sources changed.
+    enum SourceChange {
+        /// Every lane shows the channels it had.
+        case unchanged
+        /// A lane shows other channels from now on, and the history goes on in them.
+        case channels
+        /// Nothing that is held can go on in the channels that the sources have now, so it takes
+        /// another capture to record them.
+        case restart
+    }
 
     private struct Slot {
         let source: CaptureSource
@@ -1279,13 +1350,26 @@ final class SystemAudioTap {
         var input: NativeInput? = nil
         var error: String? = nil
         var retryAt = 0.0
+        var silence = SilenceWatch()
     }
 
+    /// System audio or an app has been heard, so macOS allows this version to record them.
+    static var hasHeardPlayback = false
     private let timeline: TimelineHandle
     private let lanes: [CaptureLane]
-    private let widths: [UInt32]
-    private let routes: [CaptureRoute]
-    private let laneCapErrors: [String?]
+    /// The channels that each lane has in the history. A lane keeps them while those of its source
+    /// have a place among them, so they can be others than its packets have.
+    private var held: [LaneChannels]
+    /// The channels that each lane takes from its source, once it starts.
+    private var sources: [LaneChannels]
+    /// Lanes that have kept their channels, and not taken those of their source.
+    private var keepsChannels: [Bool]
+    /// Lanes that have had an input, and so may hold audio.
+    private var hasRecorded: [Bool]
+    /// The frame at which a lane started over, because its source came back in channels that
+    /// nothing it held could go on in.
+    private var startedOver: [UInt64?]
+    private var laneCapErrors: [String?]
     private var slots: [Slot]
     private var running = false
     private let captureQueue = DispatchQueue(label: "Backtracking.capture")
@@ -1301,15 +1385,18 @@ final class SystemAudioTap {
     var core: OpaquePointer { timeline.core }
     var laneCount: Int { lanes.count }
     /// The channels of the lanes that start; a lane past the limit holds none (Windows `track_channels`).
-    var totalChannelCount: UInt32 { Self.channelsInUse(widths: widths, capErrors: laneCapErrors) }
+    var totalChannelCount: UInt32 { Self.channelsInUse(widths: held.map(\.width), capErrors: laneCapErrors) }
 
     /// Whether source `lane` was refused for the 64-channel limit, whatever language the window shows.
     func laneCannotStart(_ lane: Int) -> Bool {
         laneCapErrors.indices.contains(lane) && laneCapErrors[lane] != nil
     }
 
-    /// Channels the capture core holds for sources that cannot start: one each (Windows holds none).
-    var channelsKeptForRefusedLanes: UInt32 { UInt32(laneCapErrors.filter { $0 != nil }.count) }
+    /// Channels the capture core holds for sources that cannot start: those of the audio such a
+    /// lane still has, or one (Windows holds none).
+    var channelsKeptForRefusedLanes: UInt32 {
+        zip(held, laneCapErrors).reduce(0) { $0 + ($1.1 == nil ? 0 : $1.0.width) }
+    }
 
     /// The Sources page's count, in English and Traditional Chinese: the channels in use, and the
     /// ones kept for sources that cannot start, which count toward the 64 too.
@@ -1348,6 +1435,8 @@ final class SystemAudioTap {
     /// (`captureOverLimitMessage`).
     #if BACKTRACKING_CAPTURE_VERIFY
     static var verifyRequestedWidths: [UInt32]?
+    /// Stands in for System audio, as a test copy's synthetic format does.
+    static var verifySystemFormat: String?
     #endif
 
     nonisolated static func acceptLanes(_ requested: [UInt32]) -> (widths: [UInt32], errors: [String?]) {
@@ -1385,32 +1474,19 @@ final class SystemAudioTap {
         return "Lane \(letter) cannot start: \(english) would contain \(total) channels; the limit is 64 / 來源 \(letter) 無法開始：\(chinese) 合計會有 \(total) 個聲道，上限為 64。"
     }
     var retainedSeconds: Double { Double(bt_tracks_retention_frames(core)) / Self.timelineRate }
-    var captureRoutes: [CaptureRoute] { routes }
-    var captureChannelNames: [[String]] {
-        lanes.indices.map { index in
-            guard widths[index] > 2 else { return [] }
-            if case .addon(let addonID, let sourceID) = lanes[index].source,
-               let (_, src) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID) {
-                let labels = src.allChannelLabels
-                if labels.count == Int(widths[index]) {
-                    return labels
-                }
-            }
-            return slots.first(where: { $0.indexes.contains(index) })?.input?.format.channelNames
-                ?? (1...Int(widths[index])).map { "Channel \($0)" }
-        }
+    /// The frames that are held now. The window's picture is behind them while it is hidden, or
+    /// shows the copy that a selection was made of.
+    var heldFrames: Range<UInt64> {
+        let first = bt_tracks_first_frame(core)
+        return first..<max(first, bt_tracks_end_frame(core))
     }
+    // What the window shows and files are written with belongs to the audio in the history, and
+    // not to what a source has now.
+    var captureRoutes: [CaptureRoute] { held.map(\.route) }
+    var captureChannelNames: [[String]] { held.map(\.names) }
 
     func channelGroups(for lane: Int) -> [AddonChannelGroup] {
-        guard lanes.indices.contains(lane), widths.indices.contains(lane), widths[lane] > 2 else { return [] }
-        guard case .addon(let addonID, let sourceID) = lanes[lane].source,
-              let (_, src) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID),
-              let groups = src.groups, !groups.isEmpty else {
-            return []
-        }
-        let total = groups.reduce(0) { $0 + $1.channels.count }
-        guard total == Int(widths[lane]) else { return [] }
-        return groups
+        held.indices.contains(lane) ? held[lane].groups : []
     }
 
     func ingestAddonPositions(_ events: [AddonPositionEvent]) -> Bool {
@@ -1448,7 +1524,7 @@ final class SystemAudioTap {
         return overflowed
     }
 
-    func clearPositionTracks() {
+    private func clearPositionTracks() {
         for buf in positionBuffers {
             buf?.clear()
         }
@@ -1465,19 +1541,26 @@ final class SystemAudioTap {
     }
 
     func channelCount(for lane: Int) -> UInt32? {
-        widths.indices.contains(lane) ? widths[lane] : nil
+        held.indices.contains(lane) ? held[lane].width : nil
     }
 
     /// Only wide (>2 ch) system, microphone, and application sources hide silent channels.
     /// Sender and add-on sources always show every channel.
     func canHideSilentChannels(for lane: Int) -> Bool {
-        guard lanes.indices.contains(lane), widths.indices.contains(lane) else { return false }
-        return widths[lane] > 2 && !lanes[lane].source.isSenderBacked
+        guard lanes.indices.contains(lane) else { return false }
+        return held[lane].width > 2 && !lanes[lane].source.isSenderBacked
     }
 
+    /// The channels that lane `lane` takes from its source now, which are not always the ones in
+    /// the history that it goes on in.
+    func sourceChannelCount(for lane: Int) -> UInt32? {
+        sources.indices.contains(lane) ? sources[lane].width : nil
+    }
+
+    /// Whether source `lane` is a Sender or an add-on that has more than two channels now.
     func isWideSender(lane: Int) -> Bool {
-        guard lanes.indices.contains(lane), widths.indices.contains(lane) else { return false }
-        return lanes[lane].source.isSenderBacked && widths[lane] > 2
+        guard lanes.indices.contains(lane) else { return false }
+        return lanes[lane].source.isSenderBacked && sources[lane].width > 2
     }
 
     func liveActiveMask(for lane: Int, hideSilent: Bool) -> UInt64? {
@@ -1517,40 +1600,31 @@ final class SystemAudioTap {
                 slots[index].retryAt = ProcessInfo.processInfo.systemUptime + 2
             }
         }
-        let formats = lanes.indices.map { index in
-            slots.first(where: { $0.indexes.contains(index) })?.input?.format
-        }
-        let routes = lanes.enumerated().map { index, lane -> CaptureRoute in
-            // CAP-10: A wide Sender or add-on source (>2 channels) always captures all native channels.
-            if lane.source.isSenderBacked, let format = formats[index], format.channels > 2 {
-                return .allChannels
-            }
-            return lane.route == .allChannels && formats[index]?.supports(.allChannels) == false ? .merged : lane.route
-        }
-        var requestedWidths = lanes.enumerated().map { index, lane -> UInt32 in
-            let route = routes[index]
-            guard let format = formats[index], format.supports(route) else {
-                return route == .merged && !lane.source.isMicrophone ? 2 : 1
-            }
-            return format.width(for: route)
+        var sources = lanes.enumerated().map { index, lane in
+            Self.channels(of: lane, from: slots.first(where: { $0.indexes.contains(index) })?.input?.format)
         }
         #if BACKTRACKING_CAPTURE_VERIFY
         // Stands in for sources whose formats a verification cannot open.
-        if let widths = Self.verifyRequestedWidths, widths.count == requestedWidths.count { requestedWidths = widths }
+        if let widths = Self.verifyRequestedWidths, widths.count == sources.count {
+            for (index, width) in widths.enumerated() {
+                sources[index].width = width
+                sources[index].names = width > 2 ? (1...Int(width)).map { "Channel \($0)" } : []
+            }
+        }
         #endif
-        let (acceptedWidths, capErrors) = Self.acceptLanes(requestedWidths)
+        let (acceptedWidths, capErrors) = Self.acceptLanes(sources.map(\.width))
         if let overLimit = Self.captureOverLimitMessage(acceptedWidths) { throw CaptureError(overLimit) }
-        self.routes = routes
-        self.widths = acceptedWidths
+        self.sources = sources
+        held = zip(sources, capErrors).map { source, refusal in
+            refusal == nil ? source : LaneChannels(route: source.route, width: 1)
+        }
+        keepsChannels = Array(repeating: false, count: lanes.count)
+        hasRecorded = Array(repeating: false, count: lanes.count)
+        startedOver = Array(repeating: nil, count: lanes.count)
         self.laneCapErrors = capErrors
         self.timeline = try TimelineHandle(history: history, widths: acceptedWidths, retainSilence: retainSilence)
         self.slots = slots
-        // Enable frame clock & position tracking for wide add-on lanes (Pkg 19).
-        for (index, lane) in lanes.enumerated() where lane.source.isAddon && acceptedWidths[index] > 2 {
-            if bt_tracks_enable_frame_clock(timeline.core, UInt32(index)) != 0 {
-                self.positionBuffers[index] = LanePositionBuffer()
-            }
-        }
+        enablePositions()
         // A selection preview from any Backtracking is heard in System playback. Those lanes
         // record silence while it plays, so the preview never enters the history.
         // A test copy neither plays previews nor joins the shared preview gate.
@@ -1560,6 +1634,37 @@ final class SystemAudioTap {
             }
         }
         for index in self.slots.indices { bind(index) }
+    }
+
+    /// The channels that `lane` takes from a source in `format`. Without one, and for a route that
+    /// the format does not have, they are the ones that such a source usually has, so that most
+    /// sources start in the lane as it is.
+    private static func channels(of lane: CaptureLane, from format: InputFormat?) -> LaneChannels {
+        var route = lane.route
+        if let format {
+            if lane.source.isSenderBacked, format.channels > 2 {
+                // CAP-10: A wide Sender or add-on source (>2 channels) always captures all native channels.
+                route = .allChannels
+            } else if route == .allChannels, !format.supports(route) {
+                route = .merged
+            }
+        }
+        guard let format, format.supports(route) else {
+            return LaneChannels(route: route, width: route == .merged && !lane.source.isMicrophone ? 2 : 1)
+        }
+        let width = format.width(for: route)
+        guard width > 2 else { return LaneChannels(route: route, width: width) }
+        return LaneChannels(route: route, width: width, names: format.channelNames, groups: format.groups)
+    }
+
+    /// Keeps the positions that an add-on sends for the channels of a wide lane (Pkg 19).
+    private func enablePositions() {
+        for (index, lane) in lanes.enumerated()
+            where lane.source.isAddon && held[index].width > 2 && positionBuffers[index] == nil {
+            if bt_tracks_enable_frame_clock(timeline.core, UInt32(index)) != 0 {
+                positionBuffers[index] = LanePositionBuffer()
+            }
+        }
     }
 
     static var requiresMicrophonePrompt: Bool {
@@ -1593,21 +1698,29 @@ final class SystemAudioTap {
         case .application(let processes, let device, _):
             try PlaybackTap(processes: processes, device: device, preferNativeLayout: preferNative)
         case .microphone(let device, _): try MicrophoneInput(device: device)
-        case .sender(let id, let rate, let channels, let labels):
-            SenderInput(id: id, rate: rate, channels: channels, overrideLabels: labels)
+        case .sender(let id, let rate, let channels, let groups):
+            try SenderInput(id: id, rate: rate, channels: channels, groups: groups)
         case nil: nil
         }
     }
 
+    /// Whether `lane` takes the packets of an input in `format`.
+    private func records(_ lane: Int, from format: InputFormat) -> Bool {
+        laneCapErrors[lane] == nil && format.supports(sources[lane].route)
+    }
+
     private func bind(_ index: Int) {
         guard let input = slots[index].input else { return }
-        let available = slots[index].indexes.filter { laneCapErrors[$0] == nil && input.format.supports(routes[$0]) }
-        let producers = available.map { lane in
-            LaneProducer(timeline: timeline, lane: UInt32(lane), route: routes[lane], outputChannels: widths[lane])
+        let recording = slots[index].indexes.filter { records($0, from: input.format) }
+        let producers = recording.map { lane in
+            LaneProducer(timeline: timeline, lane: UInt32(lane), route: sources[lane].route,
+                         outputChannels: sources[lane].width)
         }
         guard !producers.isEmpty else { return }
-        do { try input.bind(producers) }
-        catch {
+        do {
+            try input.bind(producers)
+            for lane in recording { hasRecorded[lane] = true }
+        } catch {
             slots[index].error = error.localizedDescription
             slots[index].input = nil
             slots[index].retryAt = ProcessInfo.processInfo.systemUptime + 2
@@ -1668,13 +1781,28 @@ final class SystemAudioTap {
             return "waiting for the source"
         }
         if let input = slot.input, !lanes[lane].source.isSenderBacked, !input.format.supports(lanes[lane].route) {
-            if lanes[lane].route == .allChannels, routes[lane] == .merged {
+            if lanes[lane].route == .allChannels, sources[lane].route == .merged {
                 return "capturing in Merged because this source has fewer than three channels"
             }
             return "this source has no \(lanes[lane].route.label) channel"
         }
+        if !Self.hasHeardPlayback, slot.silence.hasLasted(at: ProcessInfo.processInfo.systemUptime) {
+            return localizedBilingual(Self.onlySilenceNote)
+        }
+        // Until the history holds only audio from after it (Windows `SourceStatus::from_session`).
+        if let start = startedOver[lane], heldFrames.upperBound < start + bt_tracks_retention_frames(core) {
+            return localizedBilingual(Self.startedOverNote)
+        }
         return nil
     }
+
+    nonisolated static let onlySilenceNote = "Only silence arrives. If you can hear the sound, allow Backtracking in System Settings > Privacy & Security > Screen & System Audio Recording. / 只收到無聲的訊號。如果你聽得到聲音，請到「系統設定 > 隱私權與安全性 > 螢幕與系統錄音」允許 Backtracking。"
+
+    nonisolated static let startedOverNote = "This source came back in another format, so its history started over. / 此來源的音訊格式已改變，歷史從這裡重新開始。"
+
+    /// This capture took the place of one whose audio could not go on in the channels that the
+    /// sources have now, and says so.
+    func noteStartedOver() { startedOver = Array(repeating: 0, count: laneCount) }
 
     var sourceMessage: String? {
         let problems: [(Int, String)] = lanes.indices.compactMap { lane in
@@ -1697,7 +1825,7 @@ final class SystemAudioTap {
 
     private func start(_ index: Int) {
         guard let input = slots[index].input,
-              slots[index].indexes.contains(where: { laneCapErrors[$0] == nil && input.format.supports(routes[$0]) }) else { return }
+              slots[index].indexes.contains(where: { records($0, from: input.format) }) else { return }
         do {
             try input.start()
             slots[index].error = nil
@@ -1782,13 +1910,39 @@ final class SystemAudioTap {
         captureQueue.async { timeline.setRetainSilence(enabled) }
     }
 
-    func resume() throws {
+    @discardableResult
+    func resume() throws -> SourceChange {
         if running { try pause() }
         telemetryVersion &+= 1
+        let change = giveUpOutlivedChannels()
         bt_tracks_resume(core)
-        for index in slots.indices { start(index) }
+        for index in slots.indices {
+            slots[index].silence = SilenceWatch()
+            start(index)
+        }
         running = true
         cachedState = 0
+        return change
+    }
+
+    /// Lets go of all audio. Lanes that had kept their channels for it take those of their sources.
+    @discardableResult
+    func clear() -> SourceChange {
+        captureQueue.sync { bt_tracks_clear(timeline.core) }
+        clearPositionTracks()
+        startedOver = Array(repeating: nil, count: laneCount)
+        // A lane that cannot start keeps nothing any more either.
+        for lane in lanes.indices where laneCapErrors[lane] != nil { hasRecorded[lane] = false }
+        return giveUpOutlivedChannels()
+    }
+
+    /// Lanes that kept their channels take those of their sources once nothing they hold needs the
+    /// others, which is best done where the recording stops for a moment anyway.
+    private func giveUpOutlivedChannels() -> SourceChange {
+        guard bt_tracks_has_outlived_channels(core) != 0 else { return .unchanged }
+        let change = goOn(with: sources)
+        // They stay as they are where that fails.
+        return change == .restart ? .unchanged : change
     }
 
     func pause() throws {
@@ -1806,56 +1960,173 @@ final class SystemAudioTap {
         running = false
     }
 
-    /// A native channel-count change requires a new timeline. Process restarts with the
-    /// same format can replace their tap without disturbing the other source or its history.
-    func refreshSources() -> Bool {
-        guard running else { return false }
+    /// Looks for sources that came, went or changed. One that comes back in the same channels only
+    /// gets another input, as when a program starts again, and disturbs neither the other sources
+    /// nor the history. One that comes back in others changes what its lanes take from it.
+    func refreshSources() -> SourceChange {
+        guard running else { return .unchanged }
         let now = ProcessInfo.processInfo.systemUptime
-        let identities = lanes.map { identity(for: $0.source) }
+        watchForSilence(at: now)
+        var next = sources
+        var opened: [Int] = []
         for index in slots.indices {
-            let next = identities[slots[index].indexes[0]]
-            let unchanged = next == slots[index].identity
-            if unchanged {
-                guard next != nil, slots[index].error != nil, now >= slots[index].retryAt else { continue }
+            let found = identity(for: slots[index].source)
+            if found == slots[index].identity {
+                guard found != nil, slots[index].error != nil, now >= slots[index].retryAt else { continue }
                 if slots[index].input != nil {
                     start(index)
                     continue
                 }
-            }
-            do { try slots[index].input?.stop() }
-            catch {
-                slots[index].error = error.localizedDescription
-                slots[index].retryAt = now + 2
+            } else if rename(index, to: found) {
                 continue
             }
-            slots[index].input = nil
-            slots[index].identity = next
-            slots[index].error = nil
-            do {
-                let input = try Self.makeInput(
-                    next, preferNative: slots[index].indexes.contains { [.center, .allChannels].contains(lanes[$0].route) }
-                )
-                if let input, slots[index].indexes.contains(where: {
-                    let wanted = lanes[$0].route
-                    let route: CaptureRoute
-                    if lanes[$0].source.isSenderBacked, input.format.channels > 2 {
-                        route = .allChannels
-                    } else {
-                        route = wanted == .allChannels && !input.format.supports(wanted) ? .merged : wanted
-                    }
-                    return route != routes[$0] || (input.format.supports(route) && input.format.width(for: route) != widths[$0])
-                }) {
-                    return true
-                }
-                slots[index].input = input
-                bind(index)
-                start(index)
-            } catch {
-                slots[index].error = error.localizedDescription
-                slots[index].retryAt = now + 2
+            guard reopen(index, found) else { continue }
+            opened.append(index)
+            for lane in slots[index].indexes {
+                next[lane] = Self.channels(of: lanes[lane], from: slots[index].input?.format)
             }
         }
-        return false
+        guard !opened.isEmpty else { return .unchanged }
+        let refusals = laneCapErrors
+        let change = goOn(with: next)
+        if change == .restart { return change }
+        // A lane that starts or stops, as the channels of another leave room for it or do not,
+        // needs its input bound again.
+        for index in slots.indices where !opened.contains(index) && slots[index].input != nil
+            && slots[index].indexes.contains(where: { (refusals[$0] == nil) != (laneCapErrors[$0] == nil) }) {
+            if reopen(index, slots[index].identity) { opened.append(index) }
+        }
+        for index in opened {
+            bind(index)
+            start(index)
+        }
+        return change
+    }
+
+    private func watchForSilence(at now: Double) {
+        guard !Self.hasHeardPlayback else { return }
+        for index in slots.indices where slots[index].input is PlaybackTap && slots[index].error == nil {
+            // The center and the side of a sound can be silent by themselves.
+            let heard = slots[index].indexes.filter { ![.center, .side].contains(sources[$0].route) }
+            guard !heard.isEmpty else { continue }
+            if heard.contains(where: { cachedMeters[$0].peak_dbfs > -Float.infinity }) {
+                Self.hasHeardPlayback = true
+                return
+            }
+            var processes: [AudioObjectID] = []
+            if case .application(let own, _, _)? = slots[index].identity { processes = own }
+            else { processes = audioObjects(kAudioHardwarePropertyProcessObjectList) }
+            slots[index].silence.record(playing: anotherAppPlays(among: processes), at: now)
+        }
+    }
+
+    /// Puts an input of `source` in the place of the one that slot `index` has. Returns false while
+    /// there is none.
+    private func reopen(_ index: Int, _ source: InputIdentity?) -> Bool {
+        do {
+            try slots[index].input?.stop()
+            slots[index].input = nil
+            slots[index].identity = source
+            slots[index].error = nil
+            slots[index].input = try Self.makeInput(
+                source, preferNative: slots[index].indexes.contains { [.center, .allChannels].contains(lanes[$0].route) }
+            )
+        } catch {
+            slots[index].error = error.localizedDescription
+            slots[index].retryAt = ProcessInfo.processInfo.systemUptime + 2
+            return false
+        }
+        return slots[index].input != nil
+    }
+
+    /// Takes the names or groups that an add-on gives the channels of a Sender which goes on.
+    /// Returns false when `found` is anything else.
+    private func rename(_ index: Int, to found: InputIdentity?) -> Bool {
+        guard slots[index].input != nil, slots[index].error == nil,
+              case .sender(let id, let rate, let count, let groups)? = found,
+              case .sender(let oldID, let oldRate, let oldCount, _)? = slots[index].identity,
+              id == oldID, rate == oldRate, count == oldCount else { return false }
+        let names = groups.flatMap(\.channels)
+        guard names.count == Int(count) else { return false }
+        slots[index].identity = found
+        for lane in slots[index].indexes where sources[lane].width > 2 {
+            sources[lane].names = names
+            sources[lane].groups = groups
+            if keepsChannels[lane] {
+                sources[lane].line.withCString { bt_tracks_rename_source(core, UInt32(lane), $0) }
+            } else if laneCapErrors[lane] == nil {
+                held[lane] = sources[lane]
+            }
+        }
+        return true
+    }
+
+    /// Lets the history go on while the lanes take the channels `next` from their sources. Each
+    /// lane keeps the channels it has while the new ones have a place among them, and takes the
+    /// new ones otherwise. The inputs of lanes that take others must have stopped.
+    private func goOn(with next: [LaneChannels]) -> SourceChange {
+        let refusals = Self.acceptLanes(next.map(\.width)).errors
+        let starts = refusals.map { $0 == nil }
+        guard lanes.indices.contains(where: { starts[$0] ? next[$0] != sources[$0] || laneCapErrors[$0] != nil : laneCapErrors[$0] == nil })
+            || bt_tracks_has_outlived_channels(core) != 0 else {
+            sources = next
+            laneCapErrors = refusals
+            return .unchanged
+        }
+        // Nothing to go on with: the lanes only take what their sources have.
+        if heldFrames.isEmpty { captureQueue.sync { bt_tracks_poll(timeline.core) } }
+        guard !heldFrames.isEmpty || bt_tracks_has_outlived_channels(core) != 0 else { return .restart }
+
+        // A lane past the limit keeps what it holds while there is room for it, or else one
+        // channel, as at the start.
+        var goesOn = hasRecorded
+        var fresh = next
+        var total: UInt32 = lanes.indices.reduce(0) { $0 + (starts[$1] ? next[$1].width : 0) }
+        for lane in lanes.indices where !starts[lane] {
+            goesOn[lane] = hasRecorded[lane] && total + held[lane].width <= 64
+            fresh[lane] = LaneChannels(route: next[lane].route, width: 1)
+            total += goesOn[lane] ? held[lane].width : 1
+        }
+        let earlier = lanes.indices.map { goesOn[$0] ? held[$0].line : "" }.joined(separator: "\n")
+        let now = lanes.indices.map { !starts[$0] && goesOn[$0] ? "" : fresh[$0].line }.joined(separator: "\n")
+        var keeps = [UInt32](repeating: 0, count: laneCount)
+        var places = [UInt32](repeating: 0, count: 64)
+        var moved = places
+        let core = timeline.core
+        let channels: UInt32 = captureQueue.sync {
+            earlier.withCString { earlier in
+                now.withCString { now in bt_tracks_continue(core, earlier, now, &keeps, &places, &moved) }
+            }
+        }
+        guard channels > 0 else { return .restart }
+
+        telemetryVersion &+= 1
+        sources = next
+        laneCapErrors = refusals
+        let end = heldFrames.upperBound
+        var change = SourceChange.unchanged
+        var first = 0
+        for lane in lanes.indices {
+            let before = held[lane]
+            let hadAudio = hasRecorded[lane]
+            keepsChannels[lane] = keeps[lane] != 0
+            if !keepsChannels[lane] { held[lane] = fresh[lane] }
+            let range = first..<(first + Int(held[lane].width))
+            first = range.upperBound
+            let inPlace = Array(0..<held[lane].width)
+            let source = Array(places[range])
+            let from = Array(moved[range])
+            hasRecorded[lane] = goesOn[lane]
+            if goesOn[lane], from.allSatisfy({ $0 == .max }) { startedOver[lane] = end }
+            if from != inPlace { positionBuffers[lane]?.move(from) }
+            positionBuffers[lane]?.places = source == inPlace ? nil : source
+            if held[lane] != before || (hadAudio && from != inPlace) {
+                activeTrackers[lane] = ChannelActivityTracker()
+                change = .channels
+            }
+        }
+        enablePositions()
+        return change
     }
 }
 

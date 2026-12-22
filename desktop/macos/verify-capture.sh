@@ -76,6 +76,7 @@ enum Verify {
         try verifyFrequencyColors()
         try verifyRecorderHotkeys()
         try verifyRowStackAndActivity()
+        try verifySilenceWatch()
         try verifyThemeAndReadability()
         try verifyStageBAddonsAndLook()
         try AddonHostClient.verifyTicketCompletions()
@@ -83,9 +84,11 @@ enum Verify {
         try verifyMacControlBatchSnapshotSync()
         try verifyMacClipExportedAtExportRate()
         try verifyMacSelectWaitsForFreeze()
+        try verifyMacSelectTakesNewestAudio()
+        try verifyMacSourceChannelChange()
         try verifyMacControlSaveReply()
         try verifyMacSavedFilesReadHeadersOnly()
-        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, control save reply, look readability and positions passed.")
+        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
     }
 
     static func verifyFrequencyColors() throws {
@@ -214,6 +217,21 @@ enum Verify {
         }
     }
 
+    static func verifySilenceWatch() throws {
+        var watch = SilenceWatch()
+        let before = watch.hasLasted(at: 100)
+        watch.record(playing: true, at: 100)
+        watch.record(playing: true, at: 105)
+        let early = watch.hasLasted(at: 109)
+        let late = watch.hasLasted(at: 110)
+        // It counts anew when nothing played for a while.
+        watch.record(playing: false, at: 111)
+        watch.record(playing: true, at: 112)
+        guard !before, !early, late, !watch.hasLasted(at: 121), watch.hasLasted(at: 122) else {
+            throw VerificationError("The silence of a capture that is not allowed was reported at the wrong time")
+        }
+    }
+
     static func verifyThemeAndReadability() throws {
         // Package 8: complement selection color vs 80-delta white fallback.
         guard WaveformTheme.defaultAccentRGB == 0x67E7B5,
@@ -279,6 +297,25 @@ enum Verify {
         let count = bt_frozen_positions_read(frozen.pointer, 3, 0, 1000, &outKey, 1)
         guard count == 1, outKey.frame == 100, abs(outKey.x - 0.25) < 1e-6 else {
             throw VerificationError("Frozen positions readback mismatch")
+        }
+        // The lane goes on in other channels: channel 3 becomes channel 1, also for a position that
+        // waits, and channel 0 of its source fills channel 2 from then on.
+        func position(_ channel: UInt32, x: Double) -> AddonChannelPosition {
+            AddonChannelPosition(channel: channel, x: x, y: 0, z: 0, size: nil, gain: nil)
+        }
+        posBuf.enqueue(timeNs: 2_000_000_000, channels: [position(3, x: 0.5)])
+        posBuf.move([UInt32.max, 3, UInt32.max])
+        posBuf.places = [UInt32.max, UInt32.max, 0]
+        posBuf.enqueue(timeNs: 3_000_000_000, channels: [position(0, x: 0.75), position(1, x: 1)])
+        posBuf.drain(evictedBefore: nil, retainedRange: 0..<1000) { time in (1, time / 10_000_000) }
+        guard let moved = posBuf.freeze() else { throw VerificationError("The moved positions could not be frozen") }
+        let placed = (0..<4).map { (channel: UInt32) -> [String] in
+            var keys = [BtPositionKey](repeating: outKey, count: 4)
+            let found = bt_frozen_positions_read(moved.pointer, channel, 0, 1000, &keys, 4)
+            return keys.prefix(Int(found)).map { "\($0.frame) \($0.x)" }
+        }
+        guard placed == [[], ["100 0.25", "200 0.5"], ["300 0.75"], []] else {
+            throw VerificationError("Positions of a lane that goes on in other channels: \(placed)")
         }
 
         // Pkg 16: AddonHostClient isolated root startup & clean shutdown.
