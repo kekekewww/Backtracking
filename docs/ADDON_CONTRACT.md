@@ -9,8 +9,7 @@ An add-on can be written in any language. Rust authors can use the `backtracking
 `backtracking-core` for the audio stream. `crates/backtracking-addon/examples/test_tone.rs` is a
 complete add-on in one file.
 
-Status: contract 1 is implemented by the Windows desktop app. The macOS app does not host add-ons
-yet.
+Status: contract 1 is implemented by the Windows and macOS desktop apps.
 
 ## 1. What an add-on can do
 
@@ -78,7 +77,8 @@ entries. A package that breaks a rule is refused and nothing is written.
 
 Installing unpacks the package to `<data>/addons/<id>/`, replacing an earlier version of the same
 `id`; if installing fails, the earlier version stays. `<data>` is `%LOCALAPPDATA%\Backtracking` on
-Windows. Removing an add-on deletes that folder.
+Windows and `~/Library/Application Support/Backtracking` on macOS. Removing an add-on deletes that
+folder.
 The add-on's own files go in `<data>/addon-data/<id>/`, which survives updates and is deleted only
 when the user removes the add-on and chooses to delete its data.
 
@@ -423,8 +423,10 @@ change the sources. This is how an assistant or a script works with Backtracking
 
 **Consent.** Declaring `control` is not enough. Each add-on that declares it gets its own switch
 on the Add-ons page, "Let this add-on control Backtracking (start and pause recording, select,
-save files, change sources)", which is off when the add-on is installed. While it is off every
-request is refused with `not_allowed`, and the Add-ons page notes that the add-on asked. The
+save files, change sources)", which is off when the add-on is installed. A line under it says that
+the add-on can then also clear the audio held, play audio, save to any folder and add sources such
+as a microphone. While the switch is off every request is refused with `not_allowed`, and the
+Add-ons page notes that the add-on asked. The
 choice is kept per add-on id across restarts and updates, and forgotten when the add-on is
 removed. The install screen lists the capability. The host tells the add-on where it stands with
 `control_access`, right after `welcome` and again whenever the user changes the switch:
@@ -465,7 +467,7 @@ tooltips do.
 | `start_capture` | none | Starts or resumes capture, as the toolbar's start button does. |
 | `pause_capture` | none | Pauses capture; the audio held stays. |
 | `clear_history` | none | Throws the audio held away, as Clear does. |
-| `select` | `from_seconds_ago` and optional `to_seconds_ago` (default 0), or `start_frame` and `end_frame` | Selects that stretch, as a drag across the waveform does. Seconds count back from the newest audio held. A stretch longer than what is held is cut to it; the reply says what was selected. |
+| `select` | `from_seconds_ago` and optional `to_seconds_ago` (default 0), or `start_frame` and `end_frame` | Selects that stretch, as a drag across the waveform does. Seconds count back from the newest audio held when the request is answered, also while an earlier selection is open. A stretch longer than what is held is cut to it; the reply says what was selected. |
 | `clear_selection` | none | Drops the selection, as Escape does. |
 | `choose_rows` | `lane`, or `first` and `last` (each `{"lane":"A","row":1}`), or neither | Which rows the selection covers: every row of one lane, the rows from `first` to `last`, or with neither every row ("Edit separately" off). Turns "Edit separately" on when needed. |
 | `set_view` | `seconds`, or `start_frame` and `end_frame`, or neither | Shows the newest `seconds`, those frames, or everything held. |
@@ -511,6 +513,12 @@ Sources page does: the audio held until then is gone. Their reply says so with
  "busy":null}
 ```
 
+`history` is the audio held now. `view` is what the window shows, which stands still while a
+selection is open. (The macOS app and Windows versions up to 0.2.2 do not tell the two apart:
+`history` and the seconds of `select` count from the audio the window showed last, which is old
+while a selection is open or the window is hidden. There, keep the window on screen, and send
+`clear_selection` and wait for its reply before `select`.)
+
 `capturing` is true when capture is on, `recording` when audio is also arriving. `problem` says
 what stops capture. `sample_rate` is 0 before any audio has arrived. A lane's `source.kind` is
 `system`, `default-microphone`, `microphone`, `application`, `sender` or `addon`, and `route` is
@@ -529,7 +537,7 @@ selection covers while `separate_rows` is on (`lane`, `row`, `label`); empty mea
 | `unknown_command` | This Backtracking does not know the command. |
 | `too_many_requests` | 8 requests from this add-on are already waiting for replies. |
 | `duplicate_id` | A request with this `id` is still waiting for its reply. |
-| `busy` | A drag in the window, a drag-out or a save is under way. `get_state`, `list_sources` and `stop_preview` are answered anyway. |
+| `busy` | A drag in the window, a drag-out or a save is under way, or the capture could not say what it holds just then. `get_state`, `list_sources` and `stop_preview` are answered anyway. |
 | `not_found` | No such lane, row or source, or frames outside the audio held. |
 | `no_audio` | Nothing has been captured yet, or the stretch holds no audio. |
 | `no_selection` | `play_preview` without a selection. |
@@ -603,6 +611,15 @@ packet whose time is more than about two frames away from where the previous pac
 the start of a new stretch, and fades the audio out and in for 2 ms around it: with a clock
 read per packet that happens at every packet. And `positions` stamped with such times move
 with them.
+
+Audio paced by anything other than this clock, such as a sound card, drifts away from it: at 100
+parts per million the count is a second off after about three hours. Read the clock again, which
+starts a new stretch, once the two are 80 ms apart. The plug-in does the same.
+
+Backtracking closes the connection when a packet is stamped more than 10 seconds ahead of the
+clock. The source shows the error on Windows, and that it is waiting for sound on macOS. The usual
+cause is a wall-clock time in its place, such as Python's `time.time_ns()`. Version 0.2.2 and
+earlier take such a packet, and every source captured beside it stops recording.
 
 ## 6. Being a good guest
 
