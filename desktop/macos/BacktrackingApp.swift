@@ -2255,6 +2255,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var notice: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !independentWindow, !testCopy, startupUpdater.installWaitingUpdate() {
+            NSApp.terminate(nil)
+            return
+        }
         if let saved = unsignedSetting("history"), timeChoices.contains(saved) {
             history = saved
         }
@@ -2332,6 +2336,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if independentWindow || testCopy {
             openAndRecord()
         } else {
+            startupUpdater.notify = { [weak self] in self?.setNotice($0) }
             startupUpdater.checkAtLaunch { [weak self] in self?.openAndRecord() }
         }
     }

@@ -150,6 +150,27 @@ private extension Data {
     }
 }
 
+/// Where a package that was downloaded while Backtracking ran waits for its next start. macOS empties
+/// the temporary folder when the Mac restarts, so it is not kept there.
+private let waitingUpdateFolder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+    .appendingPathComponent(updateBundleID, isDirectory: true)
+    .appendingPathComponent("Update", isDirectory: true)
+
+/// The update in `directory`, when it is whole, signed and newer than `installed`.
+private func readWaitingUpdate(_ directory: URL, publicKey: String?, installed: String) throws -> UpdateTransaction {
+    // Written last, so a download that was cut short has none.
+    let transaction = try UpdateTransaction.read(directory)
+    let manifest = try UpdateManifest.verify(
+        Data(contentsOf: directory.appendingPathComponent(UpdateManifest.name)),
+        signature: Data(contentsOf: directory.appendingPathComponent(UpdateManifest.name + ".sig")),
+        publicKey: publicKey
+    )
+    guard manifest.version == transaction.nextVersion, let next = UpdateVersion(manifest.version),
+          let current = UpdateVersion(installed), next > current else { throw UpdateFailure.invalidRelease }
+    try manifest.verifyArchive(directory.appendingPathComponent(manifest.artifact))
+    return transaction
+}
+
 private struct UpdateTransaction: Codable {
     let installedApp: URL
     let previousVersion: String
@@ -185,6 +206,8 @@ final class StartupUpdater: NSObject {
     private var confirmingInstall = false
     private var releaseNotesExpanded = true
     private var lastUpdateExpanded = false
+    /// Says in Backtracking's window what goes on.
+    var notify: ((String) -> Void)?
     private weak var modePopup: NSPopUpButton?
     private weak var checkButton: NSButton?
     private weak var status: NSTextField?
@@ -373,11 +396,7 @@ final class StartupUpdater: NSObject {
         status?.stringValue = "Downloading and verifying the update…"
         Task {
             do {
-                try await prepare(
-                    asset: update.asset, manifest: update.manifest,
-                    manifestBytes: update.manifestBytes, signature: update.signature, notes: update.notes
-                )
-                NSApp.terminate(nil)
+                try await installNow(update)
             } catch {
                 busy = false
                 checkButton?.isEnabled = true
@@ -420,6 +439,28 @@ final class StartupUpdater: NSObject {
         }
     }
 
+    /// Starts installing the update that an earlier run downloaded. True means that this copy should
+    /// quit now, and the new version opens in its place.
+    func installWaitingUpdate() -> Bool {
+        let started = [updateReceiptFlag, updateRecoveryFlag, skipUpdateFlag]
+        guard !isTestCopy, !CommandLine.arguments.contains(where: { started.contains($0) }),
+              let waitingUpdateFolder else { return false }
+        let fm = FileManager.default
+        let directory = Self.temporaryFolder()
+        // It leaves its place first, so one that cannot be installed is not tried at each start.
+        guard (try? fm.moveItem(at: waitingUpdateFolder, to: directory)) != nil else { return false }
+        do {
+            guard preference == .automatic else { throw UpdateFailure.invalidRelease }
+            let waiting = try readWaitingUpdate(directory, publicKey: publicKey, installed: version)
+            try install(directory, nextVersion: waiting.nextVersion, notes: waiting.notes)
+            return true
+        } catch {
+            try? fm.removeItem(at: directory)
+            return false
+        }
+    }
+
+    /// Calls `ready` to open Backtracking and start recording, and looks for an update after that.
     func checkAtLaunch(ready: @escaping @MainActor () -> Void) {
         let arguments = CommandLine.arguments
         if arguments.count == 3, arguments[1] == updateRecoveryFlag {
@@ -427,6 +468,9 @@ final class StartupUpdater: NSObject {
             let recoveredURL = directory.appendingPathComponent("recovered")
             let message = (try? String(contentsOf: recoveredURL, encoding: .utf8))
                 ?? pick("The previous version was started again.", "已啟動原版本。")
+            if let failed = try? UpdateTransaction.read(directory) {
+                defaults?.set(failed.nextVersion, forKey: "failedUpdateVersion")
+            }
             try? FileManager.default.removeItem(at: directory)
             ready()
             showNotes(title: pick("The update was not completed", "更新未完成"), notes: message, buttons: ["OK"])
@@ -452,14 +496,10 @@ final class StartupUpdater: NSObject {
             }
             return
         }
+        ready()
         Self.cleanOldTransactions()
-        guard !arguments.contains(skipUpdateFlag), preference != .manual, publicKey != nil else {
-            ready()
-            return
-        }
-        Task {
-            if !(await check(startup: true)) { ready() }
-        }
+        guard !arguments.contains(skipUpdateFlag), preference != .manual, publicKey != nil else { return }
+        Task { await check(startup: true) }
     }
 
     @objc private func modeChanged(_ popup: NSPopUpButton) {
@@ -467,10 +507,11 @@ final class StartupUpdater: NSObject {
         preference = Self.modes[popup.indexOfSelectedItem]
         // A new choice forgets the version that was skipped, as on Windows.
         defaults?.removeObject(forKey: "skippedUpdateVersion")
+        defaults?.removeObject(forKey: "failedUpdateVersion")
     }
 
     @objc private func checkManually() {
-        Task { _ = await check(startup: false) }
+        Task { await check(startup: false) }
     }
 
     @objc private func openReleases() {
@@ -482,21 +523,24 @@ final class StartupUpdater: NSObject {
         showNotes(title: "Last update  v\(version)", notes: defaults?.string(forKey: "lastUpdateNotes") ?? "", buttons: ["OK"])
     }
 
-    private func check(startup: Bool) async -> Bool {
-        guard !busy, !isTestCopy else { return false }
+    /// Looks for a newer release. At a start it also acts on it, as the update mode says.
+    private func check(startup: Bool) async {
+        guard !busy, !isTestCopy else { return }
         busy = true
         checkButton?.isEnabled = false
         status?.stringValue = "Checking GitHub Releases…"
         defer { busy = false; checkButton?.isEnabled = true }
+        var accepted = false
         do {
             guard let publicKey else { throw UpdateFailure.unconfigured }
             let data = try await updateData(releaseEndpoint, timeout: 4, limit: 1_048_576)
             let release = try JSONDecoder().decode(GitHubUpdate.self, from: data)
+            let passedOver = ["skippedUpdateVersion", "failedUpdateVersion"].compactMap { defaults?.string(forKey: $0) }
             guard let newVersion = release.version, let candidate = UpdateVersion(newVersion),
                   let current = UpdateVersion(version), candidate > current,
-                  !(startup && defaults?.string(forKey: "skippedUpdateVersion") == newVersion) else {
+                  !(startup && passedOver.contains(newVersion)) else {
                 status?.stringValue = "There is no newer stable update."
-                return false
+                return
             }
             let manifestAsset = try release.asset(UpdateManifest.name)
             let signatureAsset = try release.asset(UpdateManifest.name + ".sig")
@@ -506,77 +550,130 @@ final class StartupUpdater: NSObject {
             let manifest = try UpdateManifest.verify(manifestBytes, signature: signature, publicKey: publicKey)
             let asset = try release.asset(manifest.artifact)
             guard manifest.version == newVersion, asset.size == manifest.size else { throw UpdateFailure.invalidRelease }
-            let notes = normalizedReleaseNotes(release.body)
-            if !startup {
-                availableUpdate = AvailableUpdate(
-                    version: newVersion, notes: notes, asset: asset,
-                    manifest: manifest, manifestBytes: manifestBytes, signature: signature
-                )
+            let update = AvailableUpdate(
+                version: newVersion, notes: normalizedReleaseNotes(release.body), asset: asset,
+                manifest: manifest, manifestBytes: manifestBytes, signature: signature
+            )
+            guard startup else {
+                availableUpdate = update
                 confirmingInstall = false
                 releaseNotesExpanded = true
                 rebuildAvailableSection()
                 status?.stringValue = "A signed update is available."
-                return false
+                return
             }
-            if preference == .ask {
-                let buttons = ["Update and turn on automatic updates", "Ask again for the next version", "Stop asking"]
-                switch showNotes(title: "Backtracking v\(newVersion) is available", notes: notes, buttons: buttons) {
-                case .alertFirstButtonReturn:
-                    preference = .automatic
-                case .alertThirdButtonReturn:
-                    preference = .manual
-                    status?.stringValue = ""
-                    return false
-                default:
-                    defaults?.set(newVersion, forKey: "skippedUpdateVersion")
-                    status?.stringValue = ""
-                    return false
-                }
+            if preference == .automatic, let waitingUpdateFolder {
+                // Recording goes on, and a restart would clear what it holds.
+                status?.stringValue = "Downloading and verifying the update…"
+                try await download(update, into: waitingUpdateFolder)
+                status?.stringValue = "v\(newVersion) is downloaded. It is installed the next time Backtracking starts."
+                return
             }
+            let buttons = ["Update and turn on automatic updates", "Ask again for the next version", "Stop asking"]
+            switch await ask(title: "Backtracking v\(newVersion) is available",
+                             detail: "Backtracking restarts when the update is downloaded, and begins a new capture history.",
+                             notes: update.notes, buttons: buttons) {
+            case .alertFirstButtonReturn:
+                preference = .automatic
+            case .alertThirdButtonReturn:
+                preference = .manual
+                status?.stringValue = ""
+                return
+            default:
+                defaults?.set(newVersion, forKey: "skippedUpdateVersion")
+                status?.stringValue = ""
+                return
+            }
+            accepted = true
             status?.stringValue = "Downloading and verifying the update…"
-            try await prepare(asset: asset, manifest: manifest, manifestBytes: manifestBytes, signature: signature, notes: notes)
-            NSApp.terminate(nil)
-            return true
+            notify?("Downloading v\(newVersion). Backtracking restarts when it is ready.")
+            try await installNow(update)
         } catch {
             status?.stringValue = error.localizedDescription
-            return false
+            if accepted {
+                notify?("The update was not completed")
+                _ = await ask(title: pick("The update was not completed", "更新未完成"),
+                              notes: error.localizedDescription, buttons: ["OK"])
+            }
         }
     }
 
-    private func prepare(
-        asset: GitHubUpdate.Asset, manifest: UpdateManifest, manifestBytes: Data, signature: Data, notes: String
-    ) async throws {
-        let installed = Bundle.main.bundleURL.resolvingSymlinksInPath()
-        guard let binary = Bundle.main.executableURL, installed.pathExtension == "app" else {
-            throw UpdateFailure.invalidRelease
+    private static func temporaryFolder() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("backtracking-update-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    /// Downloads the update, installs it and quits. The new version starts by itself.
+    private func installNow(_ update: AvailableUpdate) async throws {
+        let directory = Self.temporaryFolder()
+        try await download(update, into: directory)
+        do {
+            try install(directory, nextVersion: update.version, notes: update.notes)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
         }
+        NSApp.terminate(nil)
+    }
 
+    /// Puts the update's checked package into `directory`, with all else that `install` needs.
+    private func download(_ update: AvailableUpdate, into directory: URL) async throws {
         let fm = FileManager.default
-        let directory = fm.temporaryDirectory.appendingPathComponent("backtracking-update-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        var dispatched = false
-        defer { if !dispatched { try? fm.removeItem(at: directory) } }
+        let installed = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        // Told now, not after a download that is of no use.
+        guard installed.pathExtension == "app",
+              fm.isWritableFile(atPath: installed.deletingLastPathComponent().path) else { throw UpdateFailure.installation }
+        try? fm.removeItem(at: directory)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var complete = false
+        defer { if !complete { try? fm.removeItem(at: directory) } }
 
+        let manifest = update.manifest
         let package = directory.appendingPathComponent(manifest.artifact)
-        try await downloadUpdate(asset.browser_download_url, to: package, expectedSize: manifest.size)
+        try await downloadUpdate(update.asset.browser_download_url, to: package, expectedSize: manifest.size)
         try await Task.detached(priority: .utility) { try manifest.verifyArchive(package) }.value
-        try manifestBytes.write(to: directory.appendingPathComponent(UpdateManifest.name), options: .atomic)
-        try signature.write(to: directory.appendingPathComponent(UpdateManifest.name + ".sig"), options: .atomic)
+        try update.manifestBytes.write(to: directory.appendingPathComponent(UpdateManifest.name), options: .atomic)
+        try update.signature.write(to: directory.appendingPathComponent(UpdateManifest.name + ".sig"), options: .atomic)
+        try writeTransaction(in: directory, nextVersion: update.version, notes: update.notes)
+        complete = true
+    }
+
+    private func writeTransaction(in directory: URL, nextVersion: String, notes: String) throws {
         let transaction = UpdateTransaction(
-            installedApp: installed, previousVersion: version, nextVersion: manifest.version,
-            parentPID: getpid(), notes: notes
+            installedApp: Bundle.main.bundleURL.resolvingSymlinksInPath(), previousVersion: version,
+            nextVersion: nextVersion, parentPID: getpid(), notes: notes
         )
         try JSONEncoder().encode(transaction).write(to: directory.appendingPathComponent(UpdateTransaction.name), options: .atomic)
+    }
+
+    /// Starts the helper, which waits for this copy to quit, puts the version in `directory` in its
+    /// place and starts it.
+    private func install(_ directory: URL, nextVersion: String, notes: String) throws {
+        guard let binary = Bundle.main.executableURL else { throw UpdateFailure.installation }
+        // The app can have moved since the download, and it has another process now.
+        try writeTransaction(in: directory, nextVersion: nextVersion, notes: notes)
         let helper = directory.appendingPathComponent("BacktrackingUpdater")
-        try fm.copyItem(at: binary, to: helper)
+        try FileManager.default.copyItem(at: binary, to: helper)
         _ = try launch(helper, [applyUpdateFlag, directory.path])
-        dispatched = true
+    }
+
+    /// `showNotes` for an async function. It runs from the run loop: a dialog inside a job of the main
+    /// queue holds that queue up, and the waveform behind the dialog would stand still.
+    private func ask(title: String, detail: String = "", notes: String, buttons: [String]) async -> NSApplication.ModalResponse {
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    continuation.resume(returning: self.showNotes(title: title, detail: detail, notes: notes, buttons: buttons))
+                }
+            }
+        }
     }
 
     @discardableResult
-    private func showNotes(title: String, notes: String, buttons: [String]) -> NSApplication.ModalResponse {
+    private func showNotes(title: String, detail: String = "", notes: String, buttons: [String]) -> NSApplication.ModalResponse {
         let alert = NSAlert()
         alert.messageText = title
+        alert.informativeText = detail
         for title in buttons { alert.addButton(withTitle: title) }
         if !notes.isEmpty {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 230))
@@ -694,13 +791,16 @@ private func applyUpdate(at directory: URL) {
     guard kill(transaction.parentPID, 0) != 0, errno == ESRCH else { return }
 
     let installed = transaction.installedApp
-    let lockURL = installed.deletingLastPathComponent().appendingPathComponent(".Backtracking-update.lock")
-    let lock = open(lockURL.path, O_CREAT | O_NOFOLLOW | O_RDWR, S_IRUSR | S_IWUSR)
-    guard lock >= 0 else { _ = try? launch(originalBinary, [skipUpdateFlag]); return }
-    defer { close(lock) }
-    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
     var keepTransactionDir = false
     defer { if !keepTransactionDir { try? fm.removeItem(at: directory) } }
+    let lockURL = installed.deletingLastPathComponent().appendingPathComponent(".Backtracking-update.lock")
+    let lock = open(lockURL.path, O_CREAT | O_NOFOLLOW | O_RDWR, S_IRUSR | S_IWUSR)
+    guard lock >= 0 else {
+        keepTransactionDir = startAgain(originalBinary, directory, note: UpdateFailure.installation.localizedDescription)
+        return
+    }
+    defer { close(lock) }
+    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
     guard original.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == transaction.previousVersion else { return }
 
     var replacementDirectory: URL?
@@ -747,8 +847,7 @@ private func applyUpdate(at directory: URL) {
         }
         throw UpdateFailure.installation
     } catch {
-        var recoveryNote = pick("The previous version was started again.", "已啟動原版本。")
-            + "\n\n\(error.localizedDescription)"
+        var recoveryNote = error.localizedDescription
         if swapped, let replacementDirectory {
             let backup = replacementDirectory.appendingPathComponent("Backtracking.app")
             do { try swap(installed, backup) }
@@ -761,14 +860,18 @@ private func applyUpdate(at directory: URL) {
                 return
             }
         }
-        let recoveredURL = directory.appendingPathComponent("recovered")
-        if (try? Data(recoveryNote.utf8).write(to: recoveredURL, options: .atomic)) != nil,
-           (try? launch(originalBinary, [updateRecoveryFlag, directory.path])) != nil {
-            keepTransactionDir = true
-        } else {
-            _ = try? launch(originalBinary, [skipUpdateFlag])
-        }
+        keepTransactionDir = startAgain(originalBinary, directory, note: recoveryNote)
     }
+}
+
+/// Starts the version that is still installed, which says why. True means that it reads and removes
+/// the folder.
+private func startAgain(_ binary: URL, _ directory: URL, note: String) -> Bool {
+    let text = pick("The previous version was started again.", "已啟動原版本。") + "\n\n\(note)"
+    if (try? Data(text.utf8).write(to: directory.appendingPathComponent("recovered"), options: .atomic)) != nil,
+       (try? launch(binary, [updateRecoveryFlag, directory.path])) != nil { return true }
+    _ = try? launch(binary, [skipUpdateFlag])
+    return false
 }
 
 private func swap(_ first: URL, _ second: URL) throws {
@@ -805,9 +908,11 @@ enum StartupUpdaterVerification {
             _ = try UpdateManifest.verify(manifest, signature: signature, publicKey: nil)
         }
 
+        try testWaitingUpdate(key: key)
         try testApplicationReplacement(key: key, succeeds: true)
         try testApplicationReplacement(key: key, succeeds: false)
-        print("macOS updater: signature, version, native application replacement and rollback passed")
+        try testApplicationReplacement(key: key, succeeds: false, writable: false)
+        print("macOS updater: signature, version, waiting update, native application replacement, rollback and read-only folder passed")
     }
 
     static func respondToChildInvocation() throws -> Bool {
@@ -836,12 +941,45 @@ enum StartupUpdaterVerification {
         return true
     }
 
-    private static func testApplicationReplacement(key: Curve25519.Signing.PrivateKey, succeeds: Bool) throws {
+    private static func testWaitingUpdate(key: Curve25519.Signing.PrivateKey) throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent("BacktrackingUpdaterTest-\(UUID().uuidString)")
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: directory) }
+        let publicKey = hex(key.publicKey.rawRepresentation)
+        let archive = directory.appendingPathComponent(UpdateManifest.artifactName)
+        let package = Data("abc".utf8)
+        try package.write(to: archive)
+        let manifest = try JSONEncoder().encode(UpdateManifest(
+            version: "0.1.6", platform: UpdateManifest.platform, artifact: UpdateManifest.artifactName,
+            size: package.count, sha256: hex(Data(SHA256.hash(data: package)))
+        ))
+        try manifest.write(to: directory.appendingPathComponent(UpdateManifest.name))
+        try key.signature(for: manifest).write(to: directory.appendingPathComponent(UpdateManifest.name + ".sig"))
+        // A download that was cut short has no transaction yet.
+        expectFailure { _ = try readWaitingUpdate(directory, publicKey: publicKey, installed: "0.1.5") }
+        let transaction = UpdateTransaction(
+            installedApp: directory, previousVersion: "0.1.5", nextVersion: "0.1.6", parentPID: 2, notes: "Test notes"
+        )
+        try JSONEncoder().encode(transaction).write(to: directory.appendingPathComponent(UpdateTransaction.name))
+        let waiting = try readWaitingUpdate(directory, publicKey: publicKey, installed: "0.1.5")
+        precondition(waiting.nextVersion == "0.1.6" && waiting.notes == "Test notes")
+        expectFailure { _ = try readWaitingUpdate(directory, publicKey: publicKey, installed: "0.1.6") }
+        let otherKey = hex(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        expectFailure { _ = try readWaitingUpdate(directory, publicKey: otherKey, installed: "0.1.5") }
+        try Data("abd".utf8).write(to: archive)
+        expectFailure { _ = try readWaitingUpdate(directory, publicKey: publicKey, installed: "0.1.5") }
+    }
+
+    private static func testApplicationReplacement(
+        key: Curve25519.Signing.PrivateKey, succeeds: Bool, writable: Bool = true
+    ) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("BacktrackingUpdaterTest-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
-        let installed = root.appendingPathComponent("Backtracking.app")
+        let folder = root.appendingPathComponent("Applications")
+        let installed = folder.appendingPathComponent("Backtracking.app")
         let build = root.appendingPathComponent("build")
         let candidate = build.appendingPathComponent("Backtracking.app")
         let transactionDirectory = root.appendingPathComponent("transaction")
@@ -867,6 +1005,8 @@ enum StartupUpdaterVerification {
             parentPID: finishedParent.processIdentifier, notes: "Test notes"
         )
         try JSONEncoder().encode(transaction).write(to: transactionDirectory.appendingPathComponent(UpdateTransaction.name))
+        if !writable { try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path) }
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
         applyUpdate(at: transactionDirectory)
         // A failed update starts the original app with the recovery flag; that child reads the
         // transaction folder and then removes it. Wait for it before this test removes the root.
