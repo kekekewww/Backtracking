@@ -1159,6 +1159,14 @@ impl Language {
         )
     }
 
+    /// Under the switch: what allowing it gives beyond what the switch's own line names.
+    pub(crate) fn control_scope(self) -> &'static str {
+        self.pick(
+            "Allowed, it can also clear the audio held, play audio, save to any folder and add sources such as a microphone.",
+            "允許後，它也能清除保留的音訊、播放音訊、存檔到任何資料夾，以及加入麥克風等來源。",
+        )
+    }
+
     /// Under the switch while it is off, once the add-on has asked.
     pub(crate) fn control_asked(self) -> &'static str {
         self.pick(

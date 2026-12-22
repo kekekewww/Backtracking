@@ -10,6 +10,7 @@ use ed25519_dalek::VerifyingKey;
 use eframe::egui;
 use semver::Version;
 
+use crate::messages::pick;
 use crate::update_protocol::{
     ARTIFACT, MANIFEST, MAX_MANIFEST, Manifest, Mode, Policy, Release, SIGNATURE, hex_array,
     stable_version,
@@ -28,6 +29,14 @@ struct Available {
     manifest: Vec<u8>,
     signature: Vec<u8>,
     verified: Manifest,
+}
+
+/// What the latest GitHub Release means for this copy.
+enum Found {
+    Nothing,
+    /// Newer, but without the signed files this app needs to install it by itself.
+    ByHand(Version),
+    Signed(Available),
 }
 
 struct Download {
@@ -56,7 +65,7 @@ fn get_asset(
     http::get("github.com", &path, limit, deadline)
 }
 
-fn check() -> Result<Option<Available>, String> {
+fn check() -> Result<Found, String> {
     let key = key().ok_or("This build does not have a trusted update signing key.")?;
     let deadline = Instant::now() + CHECK_TIMEOUT;
     let bytes = http::get(
@@ -70,12 +79,10 @@ fn check() -> Result<Option<Available>, String> {
     let current =
         stable_version(CURRENT).ok_or("The installed Backtracking version is invalid.")?;
     let Some(version) = release.update_version(&current) else {
-        return Ok(None);
+        return Ok(Found::Nothing);
     };
     if !release.has_update_assets() {
-        return Err(format!(
-            "GitHub Release v{version} has no signed Windows update package."
-        ));
+        return Ok(Found::ByHand(version));
     }
     let manifest = get_asset(&version, MANIFEST, MAX_MANIFEST, deadline)?;
     let signature = get_asset(&version, SIGNATURE, 64, deadline)?;
@@ -84,8 +91,8 @@ fn check() -> Result<Option<Available>, String> {
         .body
         .filter(|body| !body.trim().is_empty())
         .map(|body| body.chars().take(MAX_NOTES).collect())
-        .unwrap_or_else(|| "這個版本沒有附上更新內容。".into());
-    Ok(Some(Available {
+        .unwrap_or_else(|| pick("This release has no notes.", "這個版本沒有附上更新內容。").into());
+    Ok(Found::Signed(Available {
         version,
         notes,
         manifest,
@@ -139,7 +146,7 @@ pub(crate) fn install_before_start() -> bool {
     if policy.mode == Mode::Manual {
         return false;
     }
-    let Ok(Some(update)) = timed(CHECK_TIMEOUT, check) else {
+    let Ok(Found::Signed(update)) = timed(CHECK_TIMEOUT, check) else {
         return false;
     };
     if policy.mode == Mode::Ask {
@@ -158,7 +165,13 @@ pub(crate) fn install_before_start() -> bool {
             }
         }
         if let Err(error) = install::save_state(POLICY, &policy) {
-            dialog::recovered(&format!("無法儲存更新偏好設定。\n\n{error}"));
+            dialog::recovered(&format!(
+                "{}\n\n{error}",
+                pick(
+                    "Could not save the update preference.",
+                    "無法儲存更新偏好設定。"
+                )
+            ));
             return false;
         }
         if policy.mode != Mode::Automatic {
@@ -181,7 +194,7 @@ pub(crate) fn app_ready() {
 }
 
 enum Work {
-    Checked(Result<Option<Available>, String>),
+    Checked(Result<Found, String>),
     Installed(Result<(), String>),
 }
 
@@ -224,14 +237,18 @@ impl UpdateOptions {
         };
         self.work = None;
         match result {
-            Work::Checked(Ok(update)) => {
-                self.message = if update.is_some() {
-                    "A signed update is available.".into()
-                } else {
-                    "There is no newer stable update.".into()
-                };
-                self.available = update;
+            Work::Checked(Ok(found)) => {
                 self.confirm = false;
+                (self.available, self.message) = match found {
+                    Found::Signed(update) => (Some(update), "A signed update is available.".into()),
+                    Found::ByHand(version) => (
+                        None,
+                        format!(
+                            "Backtracking v{version} is available. Download it from GitHub Releases and install it over this version."
+                        ),
+                    ),
+                    Found::Nothing => (None, "There is no newer stable update.".into()),
+                };
             }
             Work::Checked(Err(error)) | Work::Installed(Err(error)) => self.message = error,
             Work::Installed(Ok(())) => return true,
@@ -359,5 +376,41 @@ impl UpdateOptions {
         }
         ui.hyperlink_to("Open GitHub Releases", RELEASES);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(found: Result<Found, String>) -> UpdateOptions {
+        let (send, receive) = mpsc::sync_channel(1);
+        send.send(Work::Checked(found)).unwrap();
+        let mut options = UpdateOptions {
+            policy: Policy::default(),
+            last_update: None,
+            available: None,
+            work: Some(receive),
+            confirm: true,
+            message: "Checking GitHub Releases…".into(),
+        };
+        assert!(!options.poll());
+        assert!(options.work.is_none());
+        options
+    }
+
+    /// A release without the signed files is still news: the user has to fetch it.
+    #[test]
+    fn a_newer_release_without_an_update_package_points_to_the_download() {
+        let options = checked(Ok(Found::ByHand(Version::new(9, 1, 0))));
+        assert!(options.available.is_none());
+        assert!(!options.confirm);
+        assert!(options.message.contains("v9.1.0 is available"));
+        assert!(options.message.contains("GitHub Releases"));
+
+        let options = checked(Ok(Found::Nothing));
+        assert_eq!(options.message, "There is no newer stable update.");
+        let options = checked(Err("Offline.".into()));
+        assert_eq!(options.message, "Offline.");
     }
 }

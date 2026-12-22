@@ -19,6 +19,7 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 
+use crate::messages::{chinese, pick};
 use crate::update_protocol::{MAX_ARTIFACT, MAX_MANIFEST, Manifest, stable_version};
 
 use super::{CURRENT, Download, dialog, key};
@@ -335,7 +336,7 @@ fn apply(dir: &Path) -> Result<(), String> {
             if read_bounded(&request.target, MAX_ARTIFACT as u64).as_ref() != Ok(&original) {
                 return Err(error);
             }
-            let info = format!("已啟動原版本。\n\n{error}");
+            let info = format!("{}\n\n{error}", previous_started());
             write_new(&dir.join("recovered"), info.as_bytes())?;
             Command::new(&request.target)
                 .arg(RECOVERY)
@@ -392,13 +393,24 @@ fn replace(target: &Path, incoming: &Path, backup: Option<&Path>) -> io::Result<
     Ok(())
 }
 
+fn previous_started() -> &'static str {
+    pick("The previous version was started again.", "已啟動原版本。")
+}
+
 fn rollback(target: &Path, backup: &Path) -> Result<(), String> {
     let result = if target.exists() {
         replace(target, backup, None)
     } else {
         fs::rename(backup, target)
     };
-    result.map_err(|error| format!("無法還原原版本。備份位於 {}。\n{error}", backup.display()))
+    result.map_err(|error| {
+        let place = backup.display();
+        if chinese() {
+            format!("無法還原原版本。備份位於 {place}。\n{error}")
+        } else {
+            format!("Could not restore the previous version. Its backup is {place}.\n{error}")
+        }
+    })
 }
 
 fn replace_and_launch(dir: &Path, request: &Request, bytes: &[u8]) -> Result<(), String> {
@@ -466,7 +478,7 @@ pub(super) fn app_ready() {
             .name("update-notice".into())
             .spawn(move || {
                 let message = fs::read_to_string(dir.join("recovered"))
-                    .unwrap_or_else(|_| "已啟動原版本。".into());
+                    .unwrap_or_else(|_| previous_started().into());
                 dialog::recovered(&message);
             });
         return;

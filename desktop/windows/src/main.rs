@@ -24,6 +24,8 @@ mod lane_key;
 #[cfg(target_os = "windows")]
 mod loopback;
 #[cfg(target_os = "windows")]
+mod messages;
+#[cfg(target_os = "windows")]
 mod playback;
 #[cfg(target_os = "windows")]
 mod preferences;
@@ -86,7 +88,10 @@ fn main() {
             eprintln!("Backtracking test copy could not start: {error}");
             std::process::exit(2);
         }
-        let message = HSTRING::from(format!("無法開啟 Backtracking。\n\n{error}"));
+        let message = HSTRING::from(format!(
+            "{}\n\n{error}",
+            messages::pick("Backtracking could not start.", "無法開啟 Backtracking。")
+        ));
         unsafe {
             MessageBoxW(
                 None,

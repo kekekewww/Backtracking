@@ -7510,9 +7510,14 @@ impl Recorder {
     }
 
     fn set_visible_frames(&mut self, start: u64, count: u64) {
-        let range = fit_frame_range(&self.history_frames, start, count);
-        if self.zoom_frames.as_ref().unwrap_or(&self.history_frames) != &range {
-            self.zoom_frames = (range != self.history_frames).then_some(range);
+        self.show_frames(&self.history_frames.clone(), start, count);
+    }
+
+    /// Shows `count` frames from `start` on, as far as `history` has them.
+    fn show_frames(&mut self, history: &Range<u64>, start: u64, count: u64) {
+        let range = fit_frame_range(history, start, count);
+        if self.zoom_frames.as_ref().unwrap_or(history) != &range {
+            self.zoom_frames = (range != *history).then_some(range);
             self.live_revision = None;
             self.next_refresh = Instant::now();
             self.last_interaction = Instant::now();
@@ -8532,9 +8537,11 @@ impl eframe::App for Recorder {
         // Add-ons' control requests, after the state above is current.
         self.run_control_calls(ctx);
         self.clean_output_folder();
-        if self
-            .auto_resume_remaining()
-            .is_some_and(|remaining| remaining.is_zero())
+        // A driver that hangs keeps the worker busy, and every command would wait for it again.
+        if !self.controller_busy
+            && self
+                .auto_resume_remaining()
+                .is_some_and(|remaining| remaining.is_zero())
         {
             self.resume();
         }

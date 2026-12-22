@@ -188,7 +188,7 @@ fn a_changed_channel_view_cancels_old_work_and_clear_rejects_old_audio() {
 }
 
 #[test]
-#[ignore = "release timing experiment: ten minutes at 48 kHz, up to 3.3 GB of audio"]
+#[ignore = "release timing experiment: ten minutes at 48 kHz, up to 3.3 GB of audio, on a computer that has been on for longer"]
 fn wide_waveform_capture_latency() {
     const RATE: usize = 48_000;
     const PACKET_FRAMES: usize = 480;
