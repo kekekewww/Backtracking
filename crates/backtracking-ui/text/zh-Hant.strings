@@ -16,7 +16,6 @@
 "Undo clear" = "復原清除";
 "Hide Backtracking" = "隱藏 Backtracking";
 "Show Backtracking" = "顯示 Backtracking";
-"Options" = "選項";
 "Start with Windows" = "隨 Windows 啟動";
 
 /* The window, its messages and Options */
@@ -50,6 +49,8 @@
 "Could not start selection cleanup: {error}" = "無法啟動選區清理：{error}";
 "A test copy does not change the Windows startup entry." = "測試用的程式不會變更 Windows 開機啟動設定。";
 "Could not change the startup setting: {error}" = "無法變更開機啟動設定：{error}";
+"Backtracking is still running" = "Backtracking 仍在執行";
+"Click its icon here to show the window again. Right-click the icon for more, such as Quit." = "點一下這裡的圖示可再次顯示視窗。在圖示上按右鍵有更多選項，例如結束。";
 "Could not show the icon in the notification area: {error}" = "無法在通知區域顯示圖示：{error}";
 "Editing separately needs more than one row." = "分開編輯需要一列以上的波形。";
 "Selection cleanup stopped unexpectedly." = "選區清理意外停止。";
@@ -61,6 +62,7 @@
 "Capture cleared." = "已清除擷取內容。";
 "Loudness is measured for mono and stereo sources only." = "響度只量測單聲道與立體聲來源。";
 "Stop keeping on top" = "取消保持在最上層";
+"Options" = "選項";
 "Backtracking Options" = "Backtracking 選項";
 "Backtracking Capture Options" = "Backtracking 擷取視窗選項";
 "Snapshots" = "快照";

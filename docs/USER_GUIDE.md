@@ -91,9 +91,9 @@ Windows 和 macOS 桌面版採用無邊框視窗。以下手勢可自由移動�
 
 Windows 桌面版啟用 **保持在最上層／Keep on top** 時，若工作列等同一桌面的視窗蓋住 Backtracking，程式會重新提升自身層級，並保留目前的輸入焦點。安全桌面與受保護的系統畫面由 Windows 管理。
 
-Windows 桌面版可從工作列右側的系統匣顯示或隱藏視窗。隱藏視窗後，錄音仍可在背景繼續。要停止程式，可從系統匣或設定選擇 **結束／Quit**。先將 `Backtracking.exe` 放在固定位置，再開啟 **隨 Windows 啟動／Start with Windows**。Backtracking 會在登入 Windows 時開啟並還原上次的視窗位置。
+Windows 桌面版沒有工作列按鈕，圖示在工作列右側的系統匣（圖示較多時會收在 **^** 裡）。點一下圖示可顯示視窗；按右鍵可顯示或隱藏視窗、暫停或繼續擷取、儲存快照、開啟「選項」，或結束程式。隱藏視窗後，錄音仍在背景繼續；第一次用 `Alt` + `F4` 或「選項」隱藏視窗時，Windows 通知會說明圖示的位置。視窗隱藏時，用選單或全系統快速鍵儲存快照，結果也會以通知顯示。這些通知都沒有聲音，若已在 Windows 設定中關閉通知就不會出現。要停止程式，可從系統匣或設定選擇 **結束／Quit**。先將 `Backtracking.exe` 放在固定位置，再開啟 **隨 Windows 啟動／Start with Windows**。Backtracking 會在登入 Windows 時開啟並還原上次的視窗位置。
 
-macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。
+macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、儲存快照、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。
 
 | 動作 | Windows 桌面版 | macOS 桌面版 |
 | --- | --- | --- |
@@ -453,9 +453,9 @@ The Windows and macOS desktop apps use a frameless window. The gestures below mo
 
 With **Keep on top** enabled on Windows, Backtracking reasserts its position when the taskbar or another window on the same desktop covers it, while leaving input focus where it is. Windows manages the secure desktop and protected system surfaces.
 
-Use the Windows system tray icon to show or hide the window. Capture can continue while the window is hidden. Choose **Quit** from the tray or Settings to exit. Place `Backtracking.exe` in a permanent location and enable **Start with Windows** to open Backtracking at its last window position when you sign in.
+The Windows app has no taskbar button. Its icon is in the system tray at the right end of the taskbar, or behind the **^** there when the tray is full. Click the icon to show the window. Right-click it to show or hide the window, pause or resume capture, save a snapshot, open Options or quit. Capture goes on while the window is hidden. The first time you hide the window with `Alt` + `F4` or from Options, a Windows notification says where the icon is, and a snapshot saved from the menu or with the system-wide shortcut while the window is hidden is reported the same way. These notifications are silent, and they do not appear when notifications are off in Windows Settings. Choose **Quit** from the tray or Settings to exit. Place `Backtracking.exe` in a permanent location and enable **Start with Windows** to open Backtracking at its last window position when you sign in.
 
-On macOS, use the menu bar item to show or hide the window, pause or resume capture, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings.
+On macOS, use the menu bar item to show or hide the window, pause or resume capture, save a snapshot, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings.
 
 | Action | Windows desktop | macOS desktop |
 | --- | --- | --- |

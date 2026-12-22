@@ -1094,6 +1094,21 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_asked_for_from_anywhere_waits_for_the_drag_under_way() {
+        let mut recorder = recorder();
+        hold(&recorder, 5);
+        recorder.gesture = Some(super::super::Gesture::Export { preparing: false });
+        recorder.snapshot_asked = true;
+        recorder.poll_snapshot_hotkey();
+        assert!(recorder.snapshot_asked && recorder.pending_snapshot_reads.is_empty());
+
+        recorder.gesture = None;
+        recorder.poll_snapshot_hotkey();
+        assert!(!recorder.snapshot_asked);
+        assert_eq!(recorder.pending_snapshot_reads.len(), 1);
+    }
+
+    #[test]
     fn a_view_shows_the_audio_held_whatever_the_window_drew_last() {
         let mut recorder = recorder();
         let second = u64::from(RATE);

@@ -313,6 +313,12 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
             }
             let mut recorder = Recorder::new(controller, preferences, settings, primary);
             recorder.test_copy = test_copy;
+            recorder.uses_tray = if test_copy {
+                std::env::var_os(harness::TRAY).is_some()
+            } else {
+                // A window made to be looked at stays where it is, with its button in the taskbar.
+                !show_options_on_start
+            };
             recorder.auto_grow = test_size.is_none();
             recorder.harness = test_copy.then(harness::Harness::from_environment).flatten();
             // Below the main window and as far off screen, so neither window appears.
@@ -340,12 +346,12 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
                     Err(error) => recorder.hotkey_error = Some(error.to_string()),
                 }
             }
-            if test_copy {
-                if let Some(window) = context.winit_window() {
+            if let Some(window) = context.winit_window() {
+                if recorder.uses_tray {
+                    recorder.attach_tray(window, &context.egui_ctx);
+                } else if test_copy {
                     tray::suppress_taskbar(window);
                 }
-            } else if !show_options_on_start && let Some(window) = context.winit_window() {
-                recorder.attach_tray(window, &context.egui_ctx);
             }
             if primary && !test_copy {
                 match startup::enabled() {
@@ -477,8 +483,12 @@ struct Recorder {
     preference_writer: Option<PreferenceWriter>,
     retirement: Option<UiRetirement>,
     primary: bool,
+    /// Whether this window has an icon in the notification area to hide to.
+    uses_tray: bool,
     tray: Option<Tray>,
     tray_available: bool,
+    /// The user was told where the window goes when it hides.
+    tray_explained: bool,
     next_tray_attach: Instant,
     launch_at_login: bool,
     quitting: bool,
@@ -646,6 +656,8 @@ struct Recorder {
     snapshot_targets: Vec<backtracking_core::SenderInfo>,
     snapshot_target_scan: Instant,
     plugin_snapshot_request: Option<JoinHandle<io::Result<()>>>,
+    /// The system-wide shortcut asked for a snapshot that is not begun yet.
+    snapshot_asked: bool,
     pending_plugin_snapshots: VecDeque<String>,
     clip_revision: u64,
     exported: Option<ExportedWav>,
@@ -2727,7 +2739,9 @@ impl Recorder {
             retirement,
             primary,
             tray: None,
+            uses_tray: true,
             tray_available: false,
+            tray_explained: settings.tray_explained,
             next_tray_attach: Instant::now(),
             launch_at_login: false,
             quitting: false,
@@ -2846,6 +2860,7 @@ impl Recorder {
             snapshot_targets: Vec::new(),
             snapshot_target_scan: Instant::now(),
             plugin_snapshot_request: None,
+            snapshot_asked: false,
             pending_plugin_snapshots: VecDeque::new(),
             clip_revision: 0,
             exported: None,
@@ -2942,6 +2957,26 @@ impl Recorder {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
+    /// Hides the window for a command other than the icon's own, and the first time says where
+    /// it went: it has no button in the taskbar.
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hide(ctx);
+        if !self.tray_explained
+            && self.tray.as_ref().is_some_and(|tray| {
+                tray.notify(
+                    tr("Backtracking is still running"),
+                    tr(
+                        "Click its icon here to show the window again. Right-click the icon for \
+                        more, such as Quit.",
+                    ),
+                )
+            })
+        {
+            self.tray_explained = true;
+            self.save_preference(Key::TrayExplained, "1");
+        }
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2969,8 +3004,7 @@ impl Recorder {
     fn update_tray(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         // Diagnostic taskbar windows remain directly targetable. Tray subclassing
         // otherwise restores WS_EX_TOOLWINDOW whenever winit updates native styles.
-        // A test copy has no tray icon at all.
-        if self.options_in_taskbar || self.test_copy {
+        if !self.uses_tray {
             return;
         }
         if self.tray.is_none()
@@ -3002,6 +3036,12 @@ impl Recorder {
         match action {
             Some(tray::Action::Show) => self.show(ctx),
             Some(tray::Action::Hide) => self.hide(ctx),
+            Some(tray::Action::ToggleCapture) => {
+                self.run_command(WindowCommand::ToggleCapture, ctx, frame);
+            }
+            Some(tray::Action::SaveSnapshot) => {
+                self.run_command(WindowCommand::SaveSnapshot, ctx, frame);
+            }
             Some(tray::Action::Options) => {
                 if frame
                     .winit_window()
@@ -3025,7 +3065,7 @@ impl Recorder {
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.hide(ctx);
+            self.hide_to_tray(ctx);
         }
     }
 
@@ -3850,7 +3890,7 @@ impl Recorder {
                     .editing
                     .as_ref()
                     .is_some_and(|edit| edit.activity_job.is_some()),
-            tray_retry: if self.options_in_taskbar || self.test_copy {
+            tray_retry: if !self.uses_tray {
                 None
             } else if let Some(tray) = &self.tray {
                 tray.retry_in()
@@ -4585,15 +4625,20 @@ impl Recorder {
         response.on_hover_text(&status);
     }
 
+    /// What the menus call the command that pauses and resumes capture.
+    fn menu_transport(&self) -> context_menu::Transport {
+        if self.controller.error().is_some() {
+            context_menu::Transport::Retry
+        } else if self.controller.is_paused() {
+            context_menu::Transport::Resume
+        } else {
+            context_menu::Transport::Pause
+        }
+    }
+
     fn menu_state(&self) -> context_menu::State {
         context_menu::State {
-            transport: if self.controller.error().is_some() {
-                context_menu::Transport::Retry
-            } else if self.controller.is_paused() {
-                context_menu::Transport::Resume
-            } else {
-                context_menu::Transport::Pause
-            },
+            transport: self.menu_transport(),
             capture_controls: self.gesture.is_none(),
             can_undo_clear: self.controller.can_undo_clear(),
             waveform_only: self.waveform_only,
@@ -5075,7 +5120,7 @@ impl Recorder {
             Some(OptionsAction::PickAddonFile) => self.pick_addon_file(frame),
             Some(OptionsAction::OpenAddonFile(id)) => self.pick_file_for_addon(frame, &id),
             Some(OptionsAction::OpenLink(link)) => self.open_link(&link),
-            Some(OptionsAction::Hide) => self.hide(ctx),
+            Some(OptionsAction::Hide) => self.hide_to_tray(ctx),
             Some(OptionsAction::Show) => self.show(ctx),
             Some(OptionsAction::Quit) => self.quit(ctx),
             Some(OptionsAction::Close) => self.options_open = false,
@@ -6411,11 +6456,12 @@ impl Recorder {
             .is_some_and(|job| job.is_finished())
             && let Some(job) = self.plugin_snapshot_request.take()
         {
-            self.message = match job.join() {
+            let message = match job.join() {
                 Ok(Ok(())) => tr("The selected plug-in was asked to save a snapshot.").into(),
                 Ok(Err(error)) => plugin_not_asked(&error),
                 Err(_) => tr("Asking the plug-in for a snapshot stopped unexpectedly.").into(),
             };
+            self.say_of_snapshot(true, message);
         }
         while let Some(event) = self.hotkey.as_ref().and_then(SnapshotHotkey::try_next) {
             match event {
@@ -6426,10 +6472,15 @@ impl Recorder {
                     if let Some(target) = self.snapshot_target.clone() {
                         self.pending_plugin_snapshots.push_back(target);
                     } else {
-                        self.save_snapshot();
+                        self.snapshot_asked = true;
                     }
                 }
             }
+        }
+        // A drag across the waveform ends first. What it selects is then what is saved.
+        if self.snapshot_asked && self.gesture.is_none() {
+            self.snapshot_asked = false;
+            self.save_snapshot();
         }
         if self.plugin_snapshot_request.is_none()
             && let Some(target) = self.pending_plugin_snapshots.pop_front()
@@ -6444,8 +6495,17 @@ impl Recorder {
             .spawn(move || backtracking_core::request_sender_snapshot(&target))
         {
             Ok(job) => self.plugin_snapshot_request = Some(job),
-            Err(error) => self.message = plugin_not_asked(&error),
+            Err(error) => self.say_of_snapshot(true, plugin_not_asked(&error)),
         }
+    }
+
+    /// Says on the status line how a snapshot went, and in a notification too while the window
+    /// is hidden. For one that an add-on asked for, the add-on is told instead.
+    fn say_of_snapshot(&mut self, by_user: bool, message: String) {
+        if by_user && let Some(tray) = &self.tray {
+            tray.notify_while_hidden(tr("Snapshots"), &message);
+        }
+        self.message = message;
     }
 
     fn save_snapshot(&mut self) {
@@ -6638,6 +6698,18 @@ impl Recorder {
             .collect()
     }
 
+    /// Queues the files of `saves` that `snapshot` has the audio for.
+    fn save_frozen(&mut self, saves: Vec<SnapshotSpec>, snapshot: &EditSnapshot) {
+        for spec in saves {
+            let by_user = spec.tag.is_none();
+            if let Some(clip) = spec.frozen_clip(snapshot) {
+                self.pending_snapshot_saves.push_back(clip);
+            } else {
+                self.say_of_snapshot(by_user, selection_unavailable().into());
+            }
+        }
+    }
+
     fn collect_snapshot_saves(&mut self) {
         let mut index = 0;
         while index < self.pending_edit_save_reads.len() {
@@ -6653,17 +6725,12 @@ impl Recorder {
             if let Some(snapshot) =
                 result.and_then(|snapshot| self.accept_edit_snapshot(snapshot, read.generation))
             {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    } else {
-                        self.message = selection_unavailable().into();
-                    }
-                }
+                self.save_frozen(read.saves, &snapshot);
                 self.retire(snapshot);
             } else {
-                self.message =
-                    tr("The capture source changed before this selection was ready.").into();
+                let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
+                let changed = tr("The capture source changed before this selection was ready.");
+                self.say_of_snapshot(by_user, changed.into());
             }
         }
         let mut index = 0;
@@ -6678,16 +6745,11 @@ impl Recorder {
             };
             let read = self.pending_snapshot_reads.remove(index);
             if let Some(snapshot) = result {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    } else {
-                        self.message = selection_unavailable().into();
-                    }
-                }
+                self.save_frozen(read.saves, &snapshot);
                 self.retire(snapshot);
             } else {
-                self.message = tr("No audio captured yet.").into();
+                let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
+                self.say_of_snapshot(by_user, tr("No audio captured yet.").into());
             }
         }
         if self
@@ -6700,7 +6762,7 @@ impl Recorder {
         if let Some(worker) = self.snapshot_save.take() {
             let tag = self.snapshot_save_tag.take();
             let mut saved = None;
-            self.message = match worker.join() {
+            let message = match worker.join() {
                 Ok(Ok(mut file)) => {
                     if let Some(flags) = file.flags.take() {
                         self.apply_flags(flags);
@@ -6715,6 +6777,7 @@ impl Recorder {
                 Ok(Err(error)) => snapshot_not_saved(&error),
                 Err(_) => tr("Saving the snapshot stopped unexpectedly.").into(),
             };
+            self.say_of_snapshot(tag.is_none(), message);
             if let Some(tag) = tag {
                 let outcome = saved.ok_or_else(|| self.message.clone());
                 self.finish_control_save(tag, outcome);
@@ -6734,7 +6797,7 @@ impl Recorder {
                 }
                 Err((error, clip)) => {
                     self.retire(clip);
-                    self.message = snapshot_not_saved(&error);
+                    self.say_of_snapshot(tag.is_none(), snapshot_not_saved(&error));
                 }
             }
         }
@@ -8736,6 +8799,12 @@ impl eframe::App for Recorder {
                 .is_some_and(|remaining| remaining.is_zero())
         {
             self.resume();
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_capture(tray::Capture {
+                transport: self.menu_transport(),
+                controls: self.gesture.is_none(),
+            });
         }
         // The window is not always drawn after this, so ask for the next pass here too.
         self.schedule_wake(ctx, frame);

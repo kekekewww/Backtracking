@@ -7,6 +7,7 @@ use std::process::Command;
 const ICON: &str = "../../assets/backtracking.ico";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 const RT_MANIFEST: u16 = 24;
 const APPLICATION_MANIFEST: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -125,7 +126,83 @@ fn icon_resource(icon: &[u8]) -> Vec<u8> {
     }
     append_resource(&mut resource, RT_GROUP_ICON, 1, 0x0409, &group);
     append_resource(&mut resource, RT_MANIFEST, 1, 0, APPLICATION_MANIFEST);
+    append_resource(&mut resource, RT_VERSION, 1, 0x0409, &version_info());
     resource
+}
+
+/// The name that Windows shows for the program, in the Task Manager and above its notifications
+/// for example, and its version. Without them it shows the name of the file.
+fn version_info() -> Vec<u8> {
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let part = |name| {
+        let part = env::var(format!("CARGO_PKG_VERSION_{name}")).unwrap();
+        part.parse::<u32>().unwrap()
+    };
+    let [high, low] = [part("MAJOR") << 16 | part("MINOR"), part("PATCH") << 16];
+    // VS_FIXEDFILEINFO: a program (1) for Windows NT with 32-bit windows (0x40004).
+    let fixed = [
+        0xfeef_04bd,
+        0x10000,
+        high,
+        low,
+        high,
+        low,
+        0x3f,
+        0,
+        0x40004,
+        1,
+        0,
+        0,
+        0,
+    ];
+    let fixed: Vec<u8> = fixed.into_iter().flat_map(u32::to_le_bytes).collect();
+    let strings = [
+        ("FileDescription", "Backtracking"),
+        ("FileVersion", &version),
+        ("OriginalFilename", "Backtracking.exe"),
+        ("ProductName", "Backtracking"),
+        ("ProductVersion", &version),
+    ]
+    .map(|(name, text)| version_block(name, true, &utf16(text), &[]));
+    // US English in UTF-16, which is what 0409 and 04B0 (1200) stand for.
+    let table = version_block("040904B0", true, &[], &strings);
+    let language = version_block("Translation", false, &[0x09, 0x04, 0xb0, 0x04], &[]);
+    version_block(
+        "VS_VERSION_INFO",
+        false,
+        &fixed,
+        &[
+            version_block("StringFileInfo", true, &[], &[table]),
+            version_block("VarFileInfo", true, &[], &[language]),
+        ],
+    )
+}
+
+/// A block of a version resource: its name, its value, and the blocks inside it, each of them at
+/// a multiple of four bytes.
+fn version_block(name: &str, text: bool, value: &[u8], inside: &[Vec<u8>]) -> Vec<u8> {
+    let mut block = vec![0; 6];
+    block.extend(utf16(name));
+    for part in std::iter::once(value).chain(inside.iter().map(Vec::as_slice)) {
+        block.resize(block.len().next_multiple_of(4), 0);
+        block.extend_from_slice(part);
+    }
+    // The length of a text counts its letters.
+    let length = if text { value.len() / 2 } else { value.len() };
+    for (at, number) in [block.len(), length, usize::from(text)]
+        .into_iter()
+        .enumerate()
+    {
+        block[at * 2..][..2].copy_from_slice(&(number as u16).to_le_bytes());
+    }
+    block
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 fn append_resource(out: &mut Vec<u8>, kind: u16, id: u16, language: u16, data: &[u8]) {

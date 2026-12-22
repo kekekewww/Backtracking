@@ -103,6 +103,9 @@ const SCREENSHOT_DELAY: &str = "BACKTRACKING_TEST_SCREENSHOT_DELAY_MS";
 const VIEW: &str = "BACKTRACKING_TEST_VIEW";
 /// Where a test copy puts its window, in physical pixels: `<x>,<y>`.
 pub(super) const WINDOW_POSITION: &str = "BACKTRACKING_TEST_WINDOW_POSITION";
+/// Set to anything, it gives a test copy an icon in the notification area, which it has none of
+/// otherwise. It works without a picture too.
+pub(super) const TRAY: &str = "BACKTRACKING_TEST_TRAY";
 /// Frames drawn while the app starts are left out of the timings.
 const WARM_UP: Duration = Duration::from_millis(1500);
 /// Time for a step's effect (a new waveform, a frozen selection) to reach the screen.

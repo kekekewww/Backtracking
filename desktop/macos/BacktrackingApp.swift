@@ -2138,6 +2138,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var lastHarnessDragFiles: [URL] = []
     private var lastHarnessDragStatus: String = ""
     private lazy var snapshotShortcut = SnapshotShortcut { [weak self] in self?.dispatchSnapshotShortcut() }
+    /// The system-wide shortcut asked for a snapshot that is not begun yet.
+    private var snapshotAsked = false
     private var hotkeys = RecorderHotkeys()
     private var recordingShortcut: (action: RecorderAction, index: Int)?
     private var hotkeyErrorAction: RecorderAction?
@@ -5242,7 +5244,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let visibility = NSMenuItem(title: title, action: #selector(togglePanelVisibility), keyEquivalent: "")
         visibility.target = self
         menu.addItem(visibility)
+        menu.addItem(.separator())
         menu.addItem(captureMenuItem())
+        let save = NSMenuItem(title: tr("Save snapshot"), action: #selector(saveCurrentSnapshot), keyEquivalent: "")
+        save.target = self
+        menu.addItem(save)
+        menu.addItem(.separator())
         let options = NSMenuItem(title: tr("Options…"), action: #selector(showOptions), keyEquivalent: "")
         options.target = self
         menu.addItem(options)
@@ -5791,8 +5798,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 setNotice(tr("The plug-in did not accept the request for a snapshot."))
             }
         } else {
-            saveCurrentSnapshot()
+            snapshotAsked = true
+            saveAskedSnapshot()
         }
+    }
+
+    /// Saves what the system-wide shortcut asked for. A drag across the waveform ends first, and
+    /// what it selects is then what is saved.
+    private func saveAskedSnapshot() {
+        guard snapshotAsked, !editing else { return }
+        snapshotAsked = false
+        saveCurrentSnapshot()
     }
 
     private func refreshShortcutPermission() {
@@ -8301,6 +8317,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             // Recording goes on behind a hidden window.
             tap.pollCapture()
         }
+        saveAskedSnapshot()
         if shouldAutoResume(now: ProcessInfo.processInfo.systemUptime) {
             registerClick()
             resume()
