@@ -279,6 +279,11 @@ impl BaseviewView {
         this.window_handler.use_handler(|h| h.on_event(event)).unwrap_or(EventStatus::Ignored)
     }
 
+    /// Backtracking: gives the handler a key event, or returns `false`: it is the host's.
+    fn offer_key(this: ViewRef<Self>, event: KeyboardEvent) -> bool {
+        this.state.key_owner.offer(event, |event| Self::trigger_event(this, Event::Keyboard(event)))
+    }
+
     fn trigger_frame(this: ViewRef<Self>) {
         let result = this.window_handler.use_handler(|h| {
             this.state.redraw_requested.set(false);
@@ -728,11 +733,6 @@ impl ViewImpl for BaseviewView {
         } else {
             false
         }
-    }
-
-    /// Backtracking: gives the handler a key event, or returns `false`: it is the host's.
-    fn offer_key(this: ViewRef<Self>, event: KeyboardEvent) -> bool {
-        this.state.key_owner.offer(event, |event| Self::trigger_event(this, Event::Keyboard(event)))
     }
 
     fn key_down(this: ViewRef<Self>, event: &NSEvent) {
