@@ -260,14 +260,14 @@ impl Design {
         // A running mean until there are enough blocks for the time constant.
         let mean = chain.smoothed_blocks as f32 / (chain.smoothed_blocks as f32 + 1.0);
         chain.smoothed_blocks = chain.smoothed_blocks.saturating_add(1);
-        for band in 0..BANDS {
+        for (band, &energy) in squares.iter().enumerate() {
             let keep = if frames == BLOCK {
                 self.smoothing[band]
             } else {
                 (-(frames as f64) * self.centre[band] / self.rate).exp() as f32
             }
             .min(mean);
-            let value = keep * chain.smoothed[band] + (1.0 - keep) * squares[band];
+            let value = keep * chain.smoothed[band] + (1.0 - keep) * energy;
             chain.smoothed[band] = if value < 1e-30 { 0.0 } else { value };
         }
         chain.flush();

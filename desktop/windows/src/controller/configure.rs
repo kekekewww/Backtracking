@@ -200,17 +200,17 @@ impl CaptureSession {
             next.capture_mut().pause();
         }
         let end = next.capture().frame_range().end;
-        for lane in 0..self.lane_count() {
+        for (lane, groups) in groups.iter().enumerate() {
             let Some(physical) = self.capture_lanes[lane] else {
                 self.positions[lane].clear();
                 continue;
             };
             let continued = &continued[physical];
             if !continued.keeps_channels {
-                self.groups[lane] = groups[lane].clone();
+                self.groups[lane] = groups.clone();
             }
             if !self.waiting[lane] {
-                self.source_groups[lane] = groups[lane].clone();
+                self.source_groups[lane] = groups.clone();
             }
             if previous(lane).is_none() {
                 self.positions[lane].clear();
