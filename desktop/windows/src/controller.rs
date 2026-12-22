@@ -15,9 +15,11 @@ use backtracking_core::{
     discover_senders,
 };
 
+use backtracking_ui::text::{tr, tr_with};
+
 use crate::addons::{AddonHandle, AddonPositions, AddonSnapshot, AddonState};
 use crate::addons::position_timeline::PositionTimeline;
-use crate::messages::pick;
+use crate::messages::with_detail;
 use crate::preferences::{
     Key, PreferenceWriter, Preferences, SourceGroupChoices, serialize_shown_groups,
     source_preference_key,
@@ -317,7 +319,7 @@ impl Stream {
                     || next.info.channels != format.channels
                     || (format.channels > 2 && next.labels() != format.sender_labels())
                 {
-                    return Err("Sender format changed".into());
+                    return Err(tr("The Sender changed its audio format").into());
                 }
                 *receiver = Some(next);
                 Ok(())
@@ -543,10 +545,19 @@ impl SourceStatus {
                     });
                     state.statuses[lane]
                         .clone()
-                        .or_else(|| started_over.map(|_| STARTED_OVER.into()))
+                        .or_else(|| {
+                            state.falls_back_to_merged(lane).then(|| {
+                                tr("All channels is unavailable. Using Merged.").into()
+                            })
+                        })
+                        .or_else(|| {
+                            started_over.map(|_| {
+                                tr("This source came back in another format, so its history started over.").into()
+                            })
+                        })
                         .or_else(|| {
                         state.position_overflowed[lane].then(|| {
-                            "Position history was trimmed to its memory limit. / 位置歷史已依記憶體上限刪減。".into()
+                            tr("Position history was trimmed to its memory limit.").into()
                         })
                     })
                 })
@@ -762,13 +773,13 @@ impl Controller {
 
     pub(crate) fn select_group(&mut self, lane: usize, id: &str) -> Result<(), String> {
         if !self.lane_groups(lane).iter().any(|group| group.id == id) {
-            return Err("This channel group is not available".into());
+            return Err(tr("This channel group is not available").into());
         }
         let source = &self
             .sources
             .get(lane)
             .and_then(Option::as_ref)
-            .ok_or("This lane has no source")?
+            .ok_or_else(|| tr("This lane has no source"))?
             .source;
         self.shown_groups
             .insert(source_preference_key(source), id.into());
@@ -1202,7 +1213,7 @@ impl Controller {
                 // replaces this.
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     self.source_status.error =
-                        Some(pick("The audio device is not responding", "音訊裝置沒有回應").into());
+                        Some(tr("The audio device is not responding").into());
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {}
             }
@@ -1619,15 +1630,18 @@ impl CaptureSession {
             .addon_snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.addon(addon_id))
-            .ok_or_else(|| "Add-on is not installed".to_string())?;
+            .ok_or_else(|| tr("The add-on is not installed").to_string())?;
         let reason = match &addon.state {
             AddonState::Running => None,
-            AddonState::Starting => Some("Add-on is starting".into()),
-            AddonState::Stopping => Some("Add-on is stopping".into()),
-            AddonState::Stopped => Some("Add-on is stopped".into()),
-            AddonState::NotResponding => Some("Add-on is not responding".into()),
+            AddonState::Starting => Some(tr("The add-on is starting").into()),
+            AddonState::Stopping => Some(tr("The add-on is stopping").into()),
+            AddonState::Stopped => Some(tr("The add-on is stopped").into()),
+            AddonState::NotResponding => Some(tr("The add-on is not responding").into()),
             AddonState::Failed(reason) | AddonState::BrokenPackage(reason) => {
-                Some(format!("Add-on unavailable: {reason}"))
+                Some(tr_with(
+                    "The add-on is not available: {reason}",
+                    &[("reason", reason)],
+                ))
             }
         };
         if let Some(reason) = reason {
@@ -1637,7 +1651,7 @@ impl CaptureSession {
             .sources
             .iter()
             .find(|source| source.id == *source_id)
-            .ok_or_else(|| "Add-on source is not available".to_string())?;
+            .ok_or_else(|| tr("The add-on does not offer this source now").to_string())?;
         Ok(CaptureSource::Sender {
             id: source.sender.clone(),
             name: source.name.clone(),
@@ -1845,7 +1859,7 @@ impl CaptureSession {
             if let Err(reason) = self.resolved_source(&source) {
                 self.set_source_status(&source, reason);
             } else if input_changed {
-                self.set_source_status(&source, "Waiting for add-on audio".into());
+                self.set_source_status(&source, tr("Waiting for the add-on's audio").into());
             }
         }
         if reconnect {
@@ -1873,8 +1887,11 @@ impl CaptureSession {
                 Some(sender)
                     if sender.channels == format.channels
                         && sender.sample_rate == format.sample_rate => {}
-                Some(_) => changed.push((input.source.clone(), "Waiting for Sender audio layout")),
-                None => changed.push((input.source.clone(), "Sender audio is unavailable")),
+                Some(_) => changed.push((
+                    input.source.clone(),
+                    tr("Waiting for the Sender's channels"),
+                )),
+                None => changed.push((input.source.clone(), tr("The Sender is not running"))),
             }
         }
         if changed.is_empty() {
@@ -1936,12 +1953,12 @@ impl CaptureSession {
     fn groups_for_lane(&self, lane: usize) -> Result<Vec<LaneGroup>, String> {
         let settings = self.sources[lane]
             .as_ref()
-            .ok_or("This lane has no source")?;
+            .ok_or_else(|| tr("This lane has no source"))?;
         let format = self.formats[lane]
             .as_ref()
-            .ok_or("Waiting for source audio layout")?;
+            .ok_or_else(|| tr("Waiting for the source's channels"))?;
         let channels = capture_channels(&settings.source, format, settings.route)
-            .ok_or("The selected channel is unavailable")?;
+            .ok_or_else(|| tr("The source does not have the selected channel"))?;
         if matches!(settings.source, CaptureSource::Addon { .. })
             && self.addon_source(&settings.source).is_none()
             && !self.source_groups[lane].is_empty()
@@ -2022,7 +2039,7 @@ impl CaptureSession {
                     continue;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Err(pick("The audio source connection was lost", "音訊來源連線已中斷").into())
+                    Err(tr("The audio source connection was lost").into())
                 }
             };
             let PendingInput { source, .. } = self.pending.remove(index);
@@ -2066,13 +2083,19 @@ impl CaptureSession {
         }
     }
 
+    /// All channels was chosen for a source of one or two channels, which Merged records whole.
+    fn falls_back_to_merged(&self, lane: usize) -> bool {
+        let (Some(settings), Some(format)) = (&self.sources[lane], &self.formats[lane]) else {
+            return false;
+        };
+        effective_route(format, settings.route) != settings.route
+    }
+
     fn update_error(&mut self) {
         let active = self.sources.iter().enumerate().any(|(lane, settings)| {
             settings.as_ref().is_some_and(|settings| {
-                matches!(
-                    self.statuses[lane].as_deref(),
-                    None | Some(FALLBACK_TO_MERGED)
-                ) && self
+                self.statuses[lane].is_none()
+                    && self
                     .inputs
                     .iter()
                     .any(|input| input.source.same_source(&settings.source))
@@ -2458,7 +2481,9 @@ impl CaptureSession {
             self.mode_error = failures
                 .into_iter()
                 .next()
-                .map(|(_, error)| format!("Could not change quiet-section capture: {error}"));
+                .map(|(_, error)| {
+                    with_detail("Could not change what happens to quiet sections", error)
+                });
             self.next_mode_retry = Instant::now() + RETRY_DELAY;
             return;
         }
@@ -2503,22 +2528,11 @@ fn positioned_lane_channel(
     }
 }
 
-const STARTED_OVER: &str = "This source came back in another format, so its history started over. / 此來源的音訊格式已改變，歷史從這裡重新開始。";
-
-const FALLBACK_TO_MERGED: &str =
-    "All channels is unavailable. Using Merged. / 目前無法擷取所有聲道，已改用合併聲道。";
-
 fn missing_channel(format: &Format, route: ChannelRoute) -> Option<String> {
-    if effective_route(format, route) != route {
-        return Some(FALLBACK_TO_MERGED.into());
-    }
-    format.route_channels(route).is_none().then(|| {
-        pick(
-            "The source does not have the selected channel",
-            "目前的來源沒有提供所選聲道",
-        )
-        .into()
-    })
+    format
+        .route_channels(effective_route(format, route))
+        .is_none()
+        .then(|| tr("The source does not have the selected channel").into())
 }
 
 fn missing_capture_channel(
@@ -2795,11 +2809,7 @@ mod tests {
         assert_eq!(capture_channels(&source, &wide, route), Some(8));
         assert_eq!(capture_channels(&source, &stereo, route), Some(2));
         assert!(missing_capture_channel(&source, &wide, route).is_none());
-        assert!(
-            missing_capture_channel(&source, &stereo, route)
-                .unwrap()
-                .contains("Merged")
-        );
+        assert!(missing_capture_channel(&source, &stereo, route).is_none());
         let mut result = Vec::new();
         route_samples(&source, &stereo, route, &[0.25, -0.5], &mut result);
         assert_eq!(result, [0.25, -0.5]);
@@ -3012,7 +3022,12 @@ mod tests {
         // Headphones take over from the receiver.
         reopen(&mut session, CaptureSource::System, device(48_000, 2));
         assert_eq!(session.shape, Some((48_000, vec![8])));
-        assert!(session.statuses[0].as_deref().unwrap().contains("Merged"));
+        assert_eq!(
+            SourceStatus::from_session(&session).statuses[0].as_deref(),
+            Some("All channels is unavailable. Using Merged.")
+        );
+        session.update_error();
+        assert_eq!(session.error, None);
         record(&mut session, &[0.5, -0.5]);
         assert_eq!(recorded(&session, 0, 0), wide);
         assert_eq!(
@@ -3089,9 +3104,10 @@ mod tests {
             device(48_000, 1),
         );
         assert!(!session.holds_audio());
-        assert_eq!(status(&session)[0].as_deref(), Some(STARTED_OVER));
+        let started_over = "This source came back in another format, so its history started over.";
+        assert_eq!(status(&session)[0].as_deref(), Some(started_over));
         record(&mut session, &[0.25]);
-        assert_eq!(status(&session)[0].as_deref(), Some(STARTED_OVER));
+        assert_eq!(status(&session)[0].as_deref(), Some(started_over));
         for _ in 0..500 {
             record(&mut session, &[0.25]);
         }
@@ -3488,11 +3504,9 @@ mod tests {
             assert_eq!(retained_samples(&session), samples);
             assert_eq!(session.generation, generation);
             assert!(session.inputs.is_empty());
-            assert!(
-                session.statuses[0]
-                    .as_ref()
-                    .unwrap()
-                    .contains("unavailable")
+            assert_eq!(
+                session.statuses[0].as_deref(),
+                Some("The Sender is not running")
             );
             reopen_retained_sender(&mut session, 48_000, 6);
             assert_eq!(retained_samples(&session), samples);
@@ -3632,7 +3646,10 @@ mod tests {
         assert!(!session.source_missing());
         session.request_missing();
         assert!(session.pending.is_empty());
-        assert_eq!(session.statuses[0].as_deref(), Some("Add-on is stopped"));
+        assert_eq!(
+            session.statuses[0].as_deref(),
+            Some("The add-on is stopped")
+        );
         session.update_error();
         assert!(session.error.is_none());
     }
@@ -3793,14 +3810,17 @@ mod tests {
             [Some(0), Some(1), None, Some(2), None]
         );
         assert_eq!(
-            session.statuses[2].as_deref().unwrap().split(" / ").next(),
-            Some("Lane C cannot start: lanes A to C would contain 68 channels; the limit is 64")
+            session.statuses[2].as_deref(),
+            Some(
+                "Source C cannot start: the sources up to it would have 68 channels in all, and \
+                 the limit is 64."
+            )
         );
         assert!(
             session.statuses[4]
                 .as_deref()
                 .unwrap()
-                .starts_with("Lane E cannot start: lanes A to E would contain 66 channels"),
+                .starts_with("Source E cannot start: the sources up to it would have 66 channels"),
             "{:?}",
             session.statuses[4]
         );
@@ -3931,7 +3951,7 @@ mod tests {
             session.statuses[0]
                 .as_ref()
                 .unwrap()
-                .contains("Sender has 12")
+                .contains("but sends 12")
         );
     }
 

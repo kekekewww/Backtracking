@@ -35,17 +35,18 @@ use backtracking_core::{
 };
 use backtracking_core::{FrozenPositionTrack, spatial::HeadModel};
 use backtracking_ui::stack::{self, LaneBox};
+use backtracking_ui::text::LanguageChoice;
 use backtracking_ui::{
     FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, RECORDING_DIM, RECORDING_LIT, Theme,
     TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, accent_color,
-    add_system_font_fallbacks, configure_options_menu, configure_options_style, dragged_fades,
-    fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, icon_button, meter_number,
-    muted_accent, options_choice, options_control_right, options_control_width, options_field,
-    options_group_heading,
+    add_system_font_fallbacks, auto_resume_label, cleanup_age_label, configure_options_menu,
+    configure_options_style, dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range,
+    flag_handle_at, history_label, icon_button, meter_number, muted_accent, options_choice,
+    options_control_right, options_control_width, options_field, options_group_heading,
     options_heading_text, options_list, options_menu_height, options_navigation_item, options_note,
     options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines, paint_playhead,
-    paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, status_led, trace_bin,
-    waveform_press,
+    paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
+    status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -82,7 +83,7 @@ use addons_page::{AddonsPage, PageRequest};
 use hotkeys_page::HotkeysPage;
 use look::AddonLook;
 use spectrum::WaveformColors;
-use text::Language;
+use text::{Language, Words, tr, tr_with};
 
 /// How often the window looks at work that only reports progress when asked.
 const REFRESH: Duration = Duration::from_millis(80);
@@ -190,7 +191,6 @@ const COMPACT_PAUSED: Color32 = Color32::from_gray(214);
 const COMPACT_WAITING: Color32 = Color32::from_gray(132);
 // Centre of the waveform-only status mark, measured from the plot's top-left corner.
 const COMPACT_STATUS_OFFSET: Vec2 = Vec2::new(12.0, 11.0);
-const NO_AUDIO_HINT: &str = "No captured audio";
 const TOOLBAR_BUTTON_SIZE: f32 = 24.0;
 const TRANSPORT_GLYPH: TransportGlyph = TransportGlyph {
     play: [
@@ -228,9 +228,15 @@ const PAIR_DIVIDER: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 const PAIR_BACKING: Color32 = Color32::from_rgba_premultiplied(7, 7, 7, 7);
 /// The selected waveform takes the accent's complement when it differs by at least this much.
 const SELECTION_CONTRAST: u8 = 80;
-const PREPARING_WAV: &str = "Preparing WAV…";
+
+fn preparing_wav() -> &'static str {
+    tr("Preparing WAV…")
+}
+
 /// Shown when Space comes before the selected audio is ready to play.
-const PREPARING_SELECTION: &str = "Preparing selection…";
+fn preparing_selection() -> &'static str {
+    tr("Preparing selection…")
+}
 
 pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
     let show_options_on_start = std::env::args_os().any(|arg| arg == "--show-options");
@@ -345,7 +351,10 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
                 match startup::enabled() {
                     Ok(enabled) => recorder.launch_at_login = enabled,
                     Err(error) => {
-                        recorder.message = format!("Could not read startup setting: {error}")
+                        recorder.message = tr_with(
+                            "Could not read the startup setting: {error}",
+                            &[("error", &error)],
+                        )
                     }
                 }
                 crate::updater::app_ready();
@@ -521,6 +530,7 @@ struct Recorder {
     theme: Theme,
     /// The add-on whose look `theme` is, when the user chose one.
     look: AddonLook,
+    language: LanguageChoice,
     /// The waveform's colour: one colour, or by frequency (see `spectrum`).
     waveform_coloring: WaveformColoring,
     /// The user's own gradient for colouring by frequency, and the one last written.
@@ -687,39 +697,29 @@ enum OptionsSection {
 }
 
 impl OptionsSection {
-    const ALL: [(Self, &'static str); 8] = [
-        // One short word each, so the list never wraps and a page is easy to name.
-        (Self::Actions, "Actions"),
-        (Self::Hotkeys, "Hotkeys"),
-        (Self::Capture, "Capture"),
-        (Self::Sources, "Sources"),
-        (Self::Appearance, "Appearance"),
-        (Self::Export, "Export"),
-        (Self::Addons, "Add-ons"),
-        (Self::Updates, "Updates"),
+    const ALL: [Self; 8] = [
+        Self::Actions,
+        Self::Hotkeys,
+        Self::Capture,
+        Self::Sources,
+        Self::Appearance,
+        Self::Export,
+        Self::Addons,
+        Self::Updates,
     ];
 
-    fn title(self) -> &'static str {
-        // The Add-ons and Hotkeys pages are written in both languages (see `text`).
-        if self == Self::Addons {
-            return Language::current().addons_section();
+    /// One short word each, so the list never wraps and a page is easy to name.
+    fn title(self, language: Language) -> &'static str {
+        match self {
+            Self::Actions => language.tr("Actions"),
+            Self::Hotkeys => language.tr("Hotkeys"),
+            Self::Capture => language.tr("Capture"),
+            Self::Sources => language.tr("Sources"),
+            Self::Appearance => language.tr("Appearance"),
+            Self::Export => language.tr("Export"),
+            Self::Addons => language.tr("Add-ons"),
+            Self::Updates => language.tr("Updates"),
         }
-        if self == Self::Hotkeys {
-            return Language::current().hotkeys_section();
-        }
-        Self::ALL
-            .iter()
-            .find(|(section, _)| *section == self)
-            .unwrap()
-            .1
-    }
-}
-
-/// "Off" leaves a paused capture paused. It is stored as 0 seconds, which never meant "at once".
-fn auto_resume_label(value: AutoResumeDelay) -> String {
-    match value.delay() {
-        Some(delay) => format!("{} seconds", delay.as_secs()),
-        None => "Off".into(),
     }
 }
 
@@ -747,10 +747,10 @@ impl CaptureIndicator {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Unavailable => "Capture unavailable",
-            Self::Paused => "Paused",
-            Self::Recording => "Recording",
-            Self::Waiting => "Waiting for sound",
+            Self::Unavailable => tr("Capture unavailable"),
+            Self::Paused => tr("Paused"),
+            Self::Recording => tr("Recording"),
+            Self::Waiting => tr("Waiting for sound"),
         }
     }
 
@@ -787,7 +787,7 @@ fn capture_problem<'a>(
     lanes.into_iter().enumerate().find_map(|(lane, status)| {
         let status = status?;
         Some(if dual {
-            format!("Source {}: {status}", lane_name(lane))
+            Language::current().lane_problem(lane_name(lane), status)
         } else {
             status.to_owned()
         })
@@ -825,9 +825,9 @@ fn paused_status(remaining: Option<Duration>) -> String {
     match remaining {
         Some(remaining) => {
             let seconds = (remaining.as_secs_f64().ceil() as u64).max(1);
-            format!("Paused · resumes in {seconds} s")
+            tr_with("Paused · resumes in {seconds} s", &[("seconds", &seconds)])
         }
-        None => "Paused".into(),
+        None => tr("Paused").into(),
     }
 }
 
@@ -921,18 +921,32 @@ fn menu_entries(
     language: Language,
     hotkeys: &Hotkeys,
 ) -> Vec<context_menu::Entry> {
-    context_menu::entries(state, |command| {
+    context_menu::entries(state, language, |command| {
         hotkeys_page::shortcut_label(language, hotkeys, command.action())
     })
 }
 
-fn history_label(value: DurationChoice) -> String {
-    let seconds = value.seconds();
-    if seconds <= 60 {
-        format!("{seconds} seconds")
-    } else {
-        format!("{} minutes", seconds / 60)
-    }
+fn unusable_folder() -> io::Error {
+    io::Error::other(tr("The folder's path cannot be stored."))
+}
+
+fn folder_not_opened(error: &io::Error) -> String {
+    tr_with("Could not open the folder: {error}", &[("error", error)])
+}
+
+fn snapshot_not_saved(error: &io::Error) -> String {
+    tr_with("Could not save the snapshot: {error}", &[("error", error)])
+}
+
+fn wav_not_prepared(error: &io::Error) -> String {
+    tr_with("Could not prepare the WAV: {error}", &[("error", error)])
+}
+
+fn plugin_not_asked(error: &io::Error) -> String {
+    tr_with(
+        "Could not ask the plug-in for a snapshot: {error}",
+        &[("error", error)],
+    )
 }
 
 #[derive(Clone)]
@@ -2285,9 +2299,9 @@ impl MeterMode {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Dbfs => "Peak level",
-            Self::Vu => "VU level",
-            Self::Lufs => "Momentary loudness",
+            Self::Dbfs => tr("Peak level"),
+            Self::Vu => tr("VU level"),
+            Self::Lufs => tr("Momentary loudness"),
         }
     }
 }
@@ -2634,7 +2648,10 @@ impl ExportedWav {
         };
         let saved = language.saved(snapshot, &files);
         if self.objects_in_mono {
-            language.with_objects_in_mono(&saved)
+            language.tr_with(
+                "Objects without positions were written in mono. {saved}",
+                &[("saved", &saved)],
+            )
         } else {
             saved
         }
@@ -2668,7 +2685,13 @@ impl Recorder {
         let (preference_writer, mut preference_error) = if primary {
             match PreferenceWriter::new(preferences) {
                 Ok(writer) => (Some(writer), String::new()),
-                Err(error) => (None, format!("Could not start settings writer: {error}")),
+                Err(error) => (
+                    None,
+                    tr_with(
+                        "Could not start saving settings: {error}",
+                        &[("error", &error)],
+                    ),
+                ),
             }
         } else {
             (None, String::new())
@@ -2677,7 +2700,10 @@ impl Recorder {
             if !preference_error.is_empty() {
                 preference_error.push_str("; ");
             }
-            preference_error.push_str(&format!("Could not load channel group settings: {error}"));
+            preference_error.push_str(&tr_with(
+                "Could not read the channel group settings: {error}",
+                &[("error", &error)],
+            ));
         }
         let retirement = match UiRetirement::new() {
             Ok(retirement) => Some(retirement),
@@ -2685,7 +2711,10 @@ impl Recorder {
                 if !preference_error.is_empty() {
                     preference_error.push_str("; ");
                 }
-                preference_error.push_str(&format!("Could not start selection cleanup: {error}"));
+                preference_error.push_str(&tr_with(
+                    "Could not start selection cleanup: {error}",
+                    &[("error", &error)],
+                ));
                 None
             }
         };
@@ -2740,6 +2769,7 @@ impl Recorder {
             saved_accent: accent_color(settings.accent),
             theme: Theme::default(),
             look: AddonLook::new(settings.addon_look),
+            language: settings.language,
             waveform_coloring: settings.waveform_coloring,
             saved_waveform_gradient: settings.waveform_gradient.clone(),
             waveform_gradient: settings.waveform_gradient,
@@ -2832,7 +2862,7 @@ impl Recorder {
 
     fn save_preference(&mut self, key: Key, value: impl AsRef<str>) {
         if let Err(error) = self.write_preference(key, value.as_ref()) {
-            self.message = format!("Could not save settings: {error}");
+            self.message = settings_not_saved(&error);
         }
     }
 
@@ -2873,13 +2903,16 @@ impl Recorder {
 
     fn set_launch_at_login(&mut self, enabled: bool, frame: &eframe::Frame) {
         if self.test_copy {
-            self.message = Language::current().test_copy_startup().into();
+            self.message = tr("A test copy does not change the Windows startup entry.").into();
             return;
         }
         match startup::set_enabled(enabled) {
             Ok(()) => self.launch_at_login = enabled,
             Err(error) => {
-                self.message = format!("Could not update startup setting: {error}");
+                self.message = tr_with(
+                    "Could not change the startup setting: {error}",
+                    &[("error", &error)],
+                );
                 if self.waveform_only
                     || frame.winit_window().and_then(|window| window.is_visible()) == Some(false)
                 {
@@ -2917,7 +2950,12 @@ impl Recorder {
                 self.tray_available = tray.is_active();
                 self.tray = Some(tray);
             }
-            Err(error) => self.message = format!("System tray unavailable: {error}"),
+            Err(error) => {
+                self.message = tr_with(
+                    "Could not show the icon in the notification area: {error}",
+                    &[("error", &error)],
+                );
+            }
         }
         if !self.options_in_taskbar {
             tray::suppress_taskbar(window);
@@ -3088,7 +3126,9 @@ impl Recorder {
         }
         let language = Language::current();
         if self.row_count() < 2 {
-            self.message = language.separate_needs_rows().into();
+            self.message = language
+                .tr("Editing separately needs more than one row.")
+                .into();
             return;
         }
         self.separate_rows = !self.separate_rows;
@@ -3147,7 +3187,7 @@ impl Recorder {
     fn retire<T: Send + 'static>(&mut self, value: T) {
         if let Some(retirement) = &self.retirement {
             if let Err(error) = retirement.retire(value) {
-                self.message = "Selection cleanup worker stopped unexpectedly.".into();
+                self.message = tr("Selection cleanup stopped unexpectedly.").into();
                 drop(error.0);
             }
         } else {
@@ -3224,7 +3264,7 @@ impl Recorder {
             self.selection = None;
             self.gesture = None;
             self.export_requested = false;
-            self.message = "No audio available for this selection.".into();
+            self.message = tr("No audio available for this selection.").into();
             return;
         };
         let export_options = ExportOptions {
@@ -3271,7 +3311,7 @@ impl Recorder {
         if let Some((_, arrived)) = &mut self.edit_opening {
             *arrived = Some(Instant::now());
         }
-        if self.message == PREPARING_SELECTION {
+        if self.message == preparing_selection() {
             self.message.clear();
         }
         self.next_refresh = Instant::now();
@@ -3388,9 +3428,9 @@ impl Recorder {
         };
         let Some(edit) = self.editing.as_ref() else {
             self.message = if self.edit_request.is_some() {
-                PREPARING_SELECTION
+                preparing_selection()
             } else {
-                "The selected audio is unavailable."
+                selection_unavailable()
             }
             .into();
             return;
@@ -3427,10 +3467,10 @@ impl Recorder {
         parts: &[PreviewPart],
         frames: Range<u64>,
     ) -> Result<Preview, &'static str> {
-        let edit = self.editing.as_ref().ok_or(SELECTION_UNAVAILABLE)?;
+        let edit = self.editing.as_ref().ok_or_else(selection_unavailable)?;
         let (first, last) = match (parts.first(), parts.last()) {
             (Some(first), Some(last)) => (first.index, last.index),
-            _ => return Err(SELECTION_UNAVAILABLE),
+            _ => return Err(selection_unavailable()),
         };
         if parts
             .iter()
@@ -3439,10 +3479,10 @@ impl Recorder {
             let tracks = edit
                 .snapshots
                 .get(first..=last)
-                .ok_or(SELECTION_UNAVAILABLE)?;
+                .ok_or_else(selection_unavailable)?;
             let routes: Vec<_> = parts.iter().map(|part| part.route).collect();
             return Preview::new(tracks, frames, &routes, self.wav_force_mono, self.fades)
-                .ok_or(SELECTION_UNAVAILABLE);
+                .ok_or_else(selection_unavailable);
         }
         let positions: Vec<Option<&FrozenPositionTrack>> = parts
             .iter()
@@ -3468,7 +3508,7 @@ impl Recorder {
         let positions: Vec<Option<FrozenPositionTrack>> =
             positions.into_iter().map(|track| track.cloned()).collect();
         let model = match rate {
-            Some(rate) => Some(self.head_model(rate).ok_or(SELECTION_UNAVAILABLE)?),
+            Some(rate) => Some(self.head_model(rate).ok_or_else(selection_unavailable)?),
             None => None,
         };
         let lanes: Vec<PreviewLane<'_>> = parts
@@ -3482,7 +3522,7 @@ impl Recorder {
                 })
             })
             .collect::<Option<_>>()
-            .ok_or(SELECTION_UNAVAILABLE)?;
+            .ok_or_else(selection_unavailable)?;
         let positions: Vec<Option<&FrozenPositionTrack>> =
             positions.iter().map(Option::as_ref).collect();
         Preview::with_lane_positions(
@@ -3493,7 +3533,7 @@ impl Recorder {
             self.fades,
             &positions,
         )
-        .ok_or(SELECTION_UNAVAILABLE)
+        .ok_or_else(selection_unavailable)
     }
 
     /// The head model for binaural preview at `rate`, made the first time it is needed.
@@ -3599,7 +3639,7 @@ impl Recorder {
     fn invalidate_export(&mut self) {
         self.clip_revision = self.clip_revision.wrapping_add(1);
         self.exported = None;
-        if self.message == PREPARING_WAV {
+        if self.message == preparing_wav() {
             self.message.clear();
         }
     }
@@ -3936,7 +3976,12 @@ impl Recorder {
             .spawn(move || edit_preview(&snapshots, &lanes, &render_key))
         {
             Ok(worker) => self.edit_preview = Some(EditPreviewJob { key, worker }),
-            Err(error) => self.message = format!("Could not prepare selection display: {error}"),
+            Err(error) => {
+                self.message = tr_with(
+                    "Could not draw the selection: {error}",
+                    &[("error", &error)],
+                );
+            }
         }
     }
 
@@ -4348,11 +4393,11 @@ impl Recorder {
         }
         let paused = self.controller.is_paused();
         let label = if self.controller.error().is_some() {
-            "Retry capture"
+            tr("Retry capture")
         } else if paused {
-            "Start capture"
+            tr("Resume capture")
         } else {
-            "Pause capture"
+            tr("Pause capture")
         };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_toggle, label));
         let response = response.on_hover_text(label);
@@ -4410,16 +4455,9 @@ impl Recorder {
     }
 
     fn capture_problem(&self) -> Option<String> {
-        let language = Language::current();
         capture_problem(
-            self.controller
-                .error()
-                .map(|error| language.source_message(error)),
-            (0..self.lane_count()).map(|lane| {
-                self.controller
-                    .source_status(lane)
-                    .map(|status| language.source_message(status))
-            }),
+            self.controller.error(),
+            (0..self.lane_count()).map(|lane| self.controller.source_status(lane)),
             self.dual_source(),
         )
     }
@@ -4427,39 +4465,34 @@ impl Recorder {
     /// The status line under the waveform in the full window.
     fn status_text(&self) -> String {
         if let Some(error) = self.controller.error() {
-            return Language::current().source_message(error).to_owned();
+            return error.to_owned();
         }
         let paused = self.controller.is_paused();
         if self.edit_request.is_some() {
-            "Preparing selection…".into()
+            preparing_selection().into()
         } else if self.editing.is_some() && self.export.is_none() && self.snapshot_save.is_none() {
             // A selection of some rows names them, as one of a lane did on the Mac.
             let selecting =
                 self.selection.is_some() || matches!(self.gesture, Some(Gesture::Select { .. }));
             let selection = match self.selected_rows().filter(|_| selecting) {
-                Some(rows) => format!("Selection · {}", self.rows_name(rows)),
-                None => "Selection".to_owned(),
+                Some(rows) => tr_with("Selection · {rows}", &[("rows", &self.rows_name(rows))]),
+                None => tr("Selection").to_owned(),
             };
             let selection = match self.selection_by.as_deref().filter(|_| selecting) {
                 Some(addon) => Language::current().by_addon(&selection, addon),
                 None => selection,
             };
             if paused {
-                format!("{selection} / Paused")
+                tr_with("{selection} / Paused", &[("selection", &selection)])
             } else {
                 selection
             }
         } else {
             // A lane's problem stays in view, before the last message, until it is solved.
-            let language = Language::current();
             let problem = lanes_problem(
-                (0..self.lane_count()).map(|lane| {
-                    self.controller
-                        .source_status(lane)
-                        .map(|status| language.source_message(status))
-                }),
+                (0..self.lane_count()).map(|lane| self.controller.source_status(lane)),
                 self.dual_source(),
-                language,
+                Language::current(),
             );
             let message = match problem {
                 Some(problem) if self.message.is_empty() => problem,
@@ -4521,7 +4554,6 @@ impl Recorder {
             keep_on_top: self.pinned,
             several_rows: self.row_count() > 1,
             separate_rows: self.separate_rows,
-            separate_label: Language::current().separate_rows(),
         }
     }
 
@@ -4570,9 +4602,9 @@ impl Recorder {
             self.clear_capture();
         }
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Clear capture")
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, tr("Clear capture"))
         });
-        let response = response.on_hover_text("Clear capture");
+        let response = response.on_hover_text(tr("Clear capture"));
         let center = response.rect.center();
         let stroke = Stroke::new(1.3, ui.style().interact(&response).fg_stroke.color);
         let point = |x, y| center + Vec2::new(x, y);
@@ -4617,7 +4649,7 @@ impl Recorder {
             response.on_hover_text(format!(
                 "{}\n{}",
                 mode.description(),
-                Language::current().no_loudness()
+                tr("Loudness is measured for mono and stereo sources only.")
             ));
         } else {
             response.on_hover_text(mode.description());
@@ -4746,12 +4778,13 @@ impl Recorder {
             self.apply_pinned(ui.ctx());
         }
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, !menu_open, self.pinned, "Keep on top")
+            let label = tr("Keep on top");
+            egui::WidgetInfo::selected(egui::Role::CheckBox, !menu_open, self.pinned, label)
         });
         let response = response.on_hover_text(if self.pinned {
-            "Disable keep on top"
+            tr("Stop keeping on top")
         } else {
-            "Keep on top"
+            tr("Keep on top")
         });
         let center = response.rect.center();
         let color = if self.pinned {
@@ -4799,8 +4832,9 @@ impl Recorder {
     fn options_button(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let response = ui
             .add_enabled(enabled, icon_button(TOOLBAR_BUTTON_SIZE))
-            .on_hover_text("Options");
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Options"));
+            .on_hover_text(tr("Options"));
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tr("Options")));
         let center = response.rect.center();
         let color = ui.style().interact(&response).fg_stroke.color;
         let mut teeth = Vec::with_capacity(32);
@@ -4875,9 +4909,9 @@ impl Recorder {
         let waveform_only = self.waveform_only;
         let old_window_inset = self.window_border_inset();
         let mut title = if self.primary {
-            tray::OPTIONS_TITLE.to_owned()
+            tr("Backtracking Options").to_owned()
         } else {
-            "Backtracking Capture Options".to_owned()
+            tr("Backtracking Capture Options").to_owned()
         };
         if self.test_copy {
             // The installed app's Options window has the plain title, and windows are found
@@ -4983,7 +5017,7 @@ impl Recorder {
                 let result = std::fs::create_dir_all(&self.output)
                     .and_then(|()| Command::new("explorer.exe").arg(&self.output).spawn());
                 if let Err(error) = result {
-                    self.message = format!("Could not open save folder: {error}");
+                    self.message = folder_not_opened(&error);
                 }
             }
             Some(OptionsAction::SelectSnapshotFolder) => self.select_saved_snapshot_folder(frame),
@@ -5012,13 +5046,14 @@ impl Recorder {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add_space(6.0);
-                for (section, _) in OptionsSection::ALL {
+                let language = Language::current();
+                for section in OptionsSection::ALL {
                     if !self.primary && section == OptionsSection::Updates {
                         continue;
                     }
                     let selected = self.options_section == section;
-                    if options_navigation_item(ui, section.title(), selected, self.accent).clicked()
-                    {
+                    let title = section.title(language);
+                    if options_navigation_item(ui, title, selected, self.accent).clicked() {
                         self.options_section = section;
                     }
                 }
@@ -5039,7 +5074,8 @@ impl Recorder {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(22))
             .show(ui, |ui| {
-                let title = options_heading_text(ui, self.options_section.title(), 20.0);
+                let title =
+                    options_heading_text(ui, self.options_section.title(Language::current()), 20.0);
                 ui.label(title);
                 ui.add_space(2.0);
                 ui.separator();
@@ -5084,12 +5120,12 @@ impl Recorder {
     }
 
     fn snapshot_options(&mut self, ui: &mut egui::Ui) {
-        options_group_heading(ui, "Snapshots");
+        options_group_heading(ui, tr("Snapshots"));
         let (save, new_window) = ui
             .horizontal_wrapped(|ui| {
                 (
-                    ui.button("Save snapshot").clicked(),
-                    ui.button("New capture window").clicked(),
+                    ui.button(tr("Save snapshot")).clicked(),
+                    ui.button(tr("New capture window")).clicked(),
                 )
             })
             .inner;
@@ -5100,7 +5136,10 @@ impl Recorder {
             let launched = std::env::current_exe()
                 .and_then(|exe| Command::new(exe).arg("--new-capture-window").spawn());
             if let Err(error) = launched {
-                self.message = format!("Could not open capture window: {error}");
+                self.message = tr_with(
+                    "Could not open a capture window: {error}",
+                    &[("error", &error)],
+                );
             }
         }
         if !self.primary {
@@ -5108,7 +5147,7 @@ impl Recorder {
         }
         // The Hotkeys page changes it; this line only names it.
         let language = Language::current();
-        options_field(ui, "Global shortcut", |ui| {
+        options_field(ui, tr("System-wide shortcut"), |ui| {
             options_value(
                 ui,
                 &hotkeys_page::bindings_text(
@@ -5117,7 +5156,13 @@ impl Recorder {
                 ),
             );
             if let Some(error) = &self.hotkey_error {
-                options_note(ui, language.could_not_register(error));
+                options_note(
+                    ui,
+                    language.tr_with(
+                        "Could not register the shortcut: {error}",
+                        &[("error", &error)],
+                    ),
+                );
             }
         });
         if Instant::now() >= self.snapshot_target_scan {
@@ -5127,15 +5172,15 @@ impl Recorder {
         let current = self
             .snapshot_target
             .as_deref()
-            .map_or("Desktop recorder", |id| {
+            .map_or(tr("Desktop recorder"), |id| {
                 self.snapshot_targets
                     .iter()
                     .find(|target| target.id == id)
-                    .map_or("Plugin unavailable", |target| target.name.as_str())
+                    .map_or(tr("Plug-in unavailable"), |target| target.name.as_str())
             })
             .to_owned();
         let mut target = self.snapshot_target.clone();
-        options_field(ui, "Shortcut target", |ui| {
+        options_field(ui, tr("Shortcut target"), |ui| {
             let width = options_control_width(ui);
             egui::ComboBox::from_id_salt("snapshot-target")
                 .width(width)
@@ -5144,7 +5189,7 @@ impl Recorder {
                 .truncate()
                 .show_ui(ui, |ui| {
                     configure_options_menu(ui, width);
-                    ui.selectable_value(&mut target, None, "Desktop recorder");
+                    ui.selectable_value(&mut target, None, tr("Desktop recorder"));
                     for plugin in &self.snapshot_targets {
                         let suffix = plugin
                             .id
@@ -5167,14 +5212,14 @@ impl Recorder {
     }
 
     fn capture_action_options(&mut self, ui: &mut egui::Ui) {
-        options_group_heading(ui, "Capture controls");
+        options_group_heading(ui, tr("Capture controls"));
         let can_toggle = self.gesture.is_none();
         let transport = if self.controller.error().is_some() {
-            "Retry capture"
+            tr("Retry capture")
         } else if self.controller.is_paused() {
-            "Play"
+            tr("Resume capture")
         } else {
-            "Pause"
+            tr("Pause capture")
         };
         let has_selection = self.selection.is_some();
         let (toggle, cancel, clear) = ui
@@ -5182,9 +5227,9 @@ impl Recorder {
                 (
                     ui.add_enabled(can_toggle, egui::Button::new(transport))
                         .clicked(),
-                    ui.add_enabled(has_selection, egui::Button::new("Cancel selection"))
+                    ui.add_enabled(has_selection, egui::Button::new(tr("Cancel selection")))
                         .clicked(),
-                    ui.add_enabled(can_toggle, egui::Button::new("Clear capture"))
+                    ui.add_enabled(can_toggle, egui::Button::new(tr("Clear capture")))
                         .clicked(),
                 )
             })
@@ -5219,22 +5264,18 @@ impl Recorder {
     /// When wide lanes leave room for less history than the setting asks for, says how much is
     /// kept.
     fn short_history_note(&self) -> Option<String> {
-        let requested = f64::from(self.controller.retention().seconds());
-        let effective = self.controller.effective_retention_seconds()?;
-        if !effective.is_finite() || effective >= requested - 0.5 {
-            return None;
-        }
-        let channels: usize = self
+        let kept = self.controller.effective_retention_seconds()?;
+        let channels = self
             .controller
             .active_lanes()
             .iter()
             .filter_map(|&lane| self.controller.track_channels(lane))
             .sum();
-        Some(Language::current().shorter_history(channels, effective))
+        short_history_note(self.controller.retention(), kept, channels)
     }
 
     fn capture_options(&mut self, ui: &mut egui::Ui) {
-        options_field(ui, "Retain the latest audio", |ui| {
+        options_field(ui, tr("Keep the latest audio"), |ui| {
             let mut retention = self.controller.retention();
             if options_choice(
                 ui,
@@ -5257,13 +5298,13 @@ impl Recorder {
         }
         let mut retain_silence = self.controller.retain_silence();
         if ui
-            .checkbox(&mut retain_silence, "Keep quiet sections")
+            .checkbox(&mut retain_silence, tr("Keep quiet sections"))
             .changed()
         {
             self.controller.set_retain_silence(retain_silence);
             self.save_preference(Key::RetainSilence, u8::from(retain_silence).to_string());
         }
-        options_field(ui, "Auto-resume delay", |ui| {
+        options_field(ui, tr("Auto-resume delay"), |ui| {
             if options_choice(
                 ui,
                 "auto-resume",
@@ -5283,9 +5324,9 @@ impl Recorder {
     fn multichannel_options(&mut self, ui: &mut egui::Ui) {
         let language = Language::current();
         ui.separator();
-        options_group_heading(ui, language.multichannel_group());
+        options_group_heading(ui, language.tr("Multichannel sources"));
         if ui
-            .checkbox(&mut self.hide_silent, language.hide_silent_field())
+            .checkbox(&mut self.hide_silent, language.tr("Hide silent channels"))
             .changed()
         {
             self.save_preference(
@@ -5297,8 +5338,8 @@ impl Recorder {
             // A lane written whole writes what it shows, so a prepared drag is out of date.
             self.invalidate_export();
         }
-        options_note(ui, language.hide_silent_note());
-        options_field(ui, language.pair_render_field(), |ui| {
+        options_note(ui, language.tr("System, application and microphone sources show below L and R only the channels that have sound. Add-on sources show every channel."));
+        options_field(ui, language.tr("L/R of multichannel sources"), |ui| {
             if options_choice(
                 ui,
                 "pair-render",
@@ -5311,14 +5352,29 @@ impl Recorder {
                 self.invalidate_export();
             }
         });
-        options_note(ui, language.pair_render_note());
+        options_note(ui, language.tr("How L and R sound in preview and on export. Binaural places each channel around your head, for headphones. The waveform is the same either way."));
     }
 
     fn appearance_options(&mut self, ui: &mut egui::Ui) {
-        options_group_heading(ui, "Window");
-        ui.checkbox(&mut self.waveform_only, "Show waveform only");
-        ui.checkbox(&mut self.pinned, "Keep on top");
-        options_field(ui, "Background transparency", |ui| {
+        options_group_heading(ui, tr("Window"));
+        options_field(ui, tr("Language"), |ui| {
+            if options_choice(
+                ui,
+                "language",
+                &mut self.language,
+                LanguageChoice::ALL
+                    .into_iter()
+                    .map(|choice| (choice, choice.label().to_owned())),
+            ) {
+                self.language.language().make_current();
+                self.save_preference(Key::Language, self.language.preference());
+                // What it says is still in the language it was written in.
+                self.message.clear();
+            }
+        });
+        ui.checkbox(&mut self.waveform_only, tr("Show waveform only"));
+        ui.checkbox(&mut self.pinned, tr("Keep on top"));
+        options_field(ui, tr("Background transparency"), |ui| {
             if options_choice(
                 ui,
                 "transparency",
@@ -5334,17 +5390,20 @@ impl Recorder {
         self.addon_look_settings(ui);
         self.waveform_color_settings(ui);
         ui.separator();
-        options_group_heading(ui, "Show");
+        options_group_heading(ui, tr("Show"));
         if ui
-            .checkbox(&mut self.show_title, "App name in the toolbar")
+            .checkbox(&mut self.show_title, tr("App name in the toolbar"))
             .changed()
         {
             self.save_preference(Key::ShowTitle, u8::from(self.show_title).to_string());
         }
-        if ui.checkbox(&mut self.show_meters, "Level meters").changed() {
+        if ui
+            .checkbox(&mut self.show_meters, tr("Level meters"))
+            .changed()
+        {
             self.save_preference(Key::ShowMeters, u8::from(self.show_meters).to_string());
         }
-        options_field(ui, "Capture status mark", |ui| {
+        options_field(ui, tr("Capture status mark"), |ui| {
             if options_choice(
                 ui,
                 "status-mark",
@@ -5357,41 +5416,37 @@ impl Recorder {
             }
         });
         ui.separator();
-        options_group_heading(ui, "Timeline guides");
-        if ui.checkbox(&mut self.bar_lines, "Show bar lines").changed() {
+        options_group_heading(ui, tr("Timeline guides"));
+        if ui
+            .checkbox(&mut self.bar_lines, tr("Show bar lines"))
+            .changed()
+        {
             self.save_preference(Key::BarLines, u8::from(self.bar_lines).to_string());
         }
         if ui
-            .checkbox(&mut self.second_lines, "Show seconds lines")
+            .checkbox(&mut self.second_lines, tr("Show seconds lines"))
             .changed()
         {
             self.save_preference(Key::SecondsLines, u8::from(self.second_lines).to_string());
         }
-        options_field(ui, "Seconds interval", |ui| {
+        options_field(ui, tr("Seconds interval"), |ui| {
             ui.add_enabled_ui(self.second_lines, |ui| {
                 if options_choice(
                     ui,
                     "seconds-interval",
                     &mut self.second_interval,
-                    [1, 5, 10].into_iter().map(|value| {
-                        (
-                            value,
-                            if value == 1 {
-                                "1 second".to_owned()
-                            } else {
-                                format!("{value} seconds")
-                            },
-                        )
-                    }),
+                    [1, 5, 10]
+                        .into_iter()
+                        .map(|value| (value, Language::current().seconds(value.into()))),
                 ) {
                     self.save_preference(Key::SecondsInterval, self.second_interval.to_string());
                 }
             });
         });
         ui.separator();
-        options_group_heading(ui, "Waveform border");
+        options_group_heading(ui, tr("Waveform border"));
         if ui
-            .checkbox(&mut self.waveform_border, "Show a border")
+            .checkbox(&mut self.waveform_border, tr("Show a border"))
             .changed()
         {
             self.save_preference(
@@ -5400,7 +5455,7 @@ impl Recorder {
             );
         }
         ui.add_enabled_ui(self.waveform_border, |ui| {
-            options_field(ui, "Border width", |ui| {
+            options_field(ui, tr("Border width"), |ui| {
                 if options_choice(
                     ui,
                     "border-width",
@@ -5417,10 +5472,10 @@ impl Recorder {
                 self.look_border_width_note(ui);
             });
             let mut theme = self.waveform_border_color.is_none();
-            let theme_changed = ui.checkbox(&mut theme, "Use theme color").changed();
+            let theme_changed = ui.checkbox(&mut theme, tr("Use theme color")).changed();
             let [r, g, b, _] = self.waveform_border_color.unwrap_or(self.accent).to_array();
             let mut color = [r, g, b];
-            let color_changed = options_field(ui, "Custom border color", |ui| {
+            let color_changed = options_field(ui, tr("Custom border color"), |ui| {
                 ui.add_enabled_ui(!theme, |ui| ui.color_edit_button_srgb(&mut color))
                     .inner
                     .changed()
@@ -5440,7 +5495,7 @@ impl Recorder {
             if ui
                 .checkbox(
                     &mut self.waveform_border_follows_background,
-                    "Follow background opacity",
+                    tr("Follow background opacity"),
                 )
                 .changed()
             {
@@ -5451,16 +5506,16 @@ impl Recorder {
             }
         });
         ui.separator();
-        options_group_heading(ui, "Display");
-        options_field(ui, "Single-source waveform", |ui| {
+        options_group_heading(ui, tr("Display"));
+        options_field(ui, tr("Single-source waveform"), |ui| {
             ui.add_enabled_ui(!self.dual_source(), |ui| {
                 if options_choice(
                     ui,
                     "waveform-layout",
                     &mut self.split_waveform,
                     [
-                        (false, "Merged".to_owned()),
-                        (true, "Left / Right".to_owned()),
+                        (false, tr("Merged").to_owned()),
+                        (true, tr("Left / Right").to_owned()),
                     ],
                 ) {
                     self.save_preference(
@@ -5475,9 +5530,9 @@ impl Recorder {
         let dual = self.dual_source();
         for lane in 0..self.lane_count() {
             let label = if dual {
-                format!("Meter {}", lane_name(lane))
+                tr_with("Meter {source}", &[("source", &lane_name(lane))])
             } else {
-                "Meter".to_owned()
+                tr("Meter").to_owned()
             };
             ui.push_id(lane, |ui| {
                 options_field(ui, &label, |ui| {
@@ -5499,7 +5554,10 @@ impl Recorder {
                     .track_channels(lane)
                     .is_some_and(|channels| channels > 2)
             {
-                options_note(ui, Language::current().no_loudness());
+                options_note(
+                    ui,
+                    tr("Loudness is measured for mono and stereo sources only."),
+                );
             }
         }
     }
@@ -5536,14 +5594,14 @@ impl Recorder {
         ui.add_enabled_ui(self.gesture.is_none(), |ui| {
             for (lane, settings) in sources.iter_mut().enumerate() {
                 ui.push_id(lane, |ui| {
-                    let title = format!("Source {}", lane_name(lane));
+                    let title = language.tr_with("Source {source}", &[("source", &lane_name(lane))]);
                     if source_heading(ui, &title, dual, language, lane) {
                         *settings = None;
                         return;
                     }
                     let configured = settings.clone();
                     let mut source = configured.as_ref().map(|settings| settings.source.clone());
-                    options_field(ui, "Audio source", |ui| {
+                    options_field(ui, language.tr("Audio source"), |ui| {
                         let source_menu = "source";
                         let was_open = egui::ComboBox::is_open(
                             ui.ctx(),
@@ -5552,7 +5610,7 @@ impl Recorder {
                         let label = source
                             .as_ref()
                             .map_or_else(
-                                || std::borrow::Cow::Borrowed("Off"),
+                                || std::borrow::Cow::Borrowed(language.tr("Off")),
                                 |source| {
                                     source_picker_label(
                                         choices
@@ -5577,7 +5635,7 @@ impl Recorder {
                                 configure_options_menu(ui, width);
                                 open_menu = Some(ui.layer_id());
                                 if lane > 0 {
-                                    ui.selectable_value(&mut source, None, "Off");
+                                    ui.selectable_value(&mut source, None, language.tr("Off"));
                                 }
                                 source_menu_opened |= !was_open;
                                 if let Some(choice) = source_menu_rows(
@@ -5650,10 +5708,10 @@ impl Recorder {
                                     || settings.route == route
                             })
                             .collect();
-                        options_field(ui, "Channel route", |ui| {
+                        options_field(ui, language.tr("Channel route"), |ui| {
                             let width = options_control_width(ui);
                             egui::ComboBox::from_id_salt("route")
-                                .selected_text(route_label(settings.route, language))
+                                .selected_text(language.route(settings.route))
                                 .width(width)
                                 .height(options_menu_height(ui, routes.len()))
                                 .truncate()
@@ -5664,7 +5722,7 @@ impl Recorder {
                                             ui.selectable_value(
                                                 &mut settings.route,
                                                 route,
-                                                route_label(route, language),
+                                                language.route(route),
                                             );
                                         });
                                     }
@@ -5675,7 +5733,7 @@ impl Recorder {
                     if let Some(settings) = settings.as_ref() {
                         // The name belongs to the device, so it follows it to the other lane.
                         let source = &settings.source;
-                        options_field(ui, "File name", |ui| {
+                        options_field(ui, language.tr("File name"), |ui| {
                             let mut name =
                                 self.source_names.get(source).unwrap_or_default().to_owned();
                             let field = egui::TextEdit::singleline(&mut name)
@@ -5691,10 +5749,13 @@ impl Recorder {
                         let prefix =
                             TakeLabel::new(source_file_name(&self.source_names, source), letter)
                                 .file_prefix();
-                        options_note(ui, format!("Files start with {prefix}"));
+                        options_note(
+                            ui,
+                            language.tr_with("Files start with {prefix}", &[("prefix", &prefix)]),
+                        );
                     }
                     if !covered && let Some(status) = self.controller.source_status(lane) {
-                        options_note(ui, language.source_message(status));
+                        options_note(ui, status);
                     }
                     ui.separator();
                 });
@@ -5702,13 +5763,13 @@ impl Recorder {
             // Adding a lane: the same list of sources, from which a choice becomes the next
             // lane. Past the last lane there can be, it says why there is no more.
             let full = count >= MAX_LANES;
-            options_field(ui, language.add_source_field(), |ui| {
+            options_field(ui, language.tr("Add source"), |ui| {
                 let menu = "add-source";
                 let width = options_control_width(ui);
                 let text = if full {
-                    language.no_more_sources()
+                    language.tr("No more sources")
                 } else {
-                    language.choose_source()
+                    language.tr("Choose a source")
                 };
                 ui.add_enabled_ui(!full, |ui| {
                     // Asked of the same `ui` the list is made in: its id is part of the
@@ -5729,16 +5790,16 @@ impl Recorder {
                             added = source_menu_rows(ui, choices, !was_open || scanning, None);
                         })
                         .response
-                        .on_hover_text(language.add_source_tip())
-                        .on_disabled_hover_text(language.sources_full());
+                        .on_hover_text(language.tr("The source you choose is added at the end of the list and recorded with the others."))
+                        .on_disabled_hover_text(language.tr("64 sources is the most the app can hold."));
                 });
             });
             if full {
-                options_note(ui, language.sources_full());
+                options_note(ui, language.tr("64 sources is the most the app can hold."));
             }
-            options_note(ui, language.channels_in_use(channels_in_use));
+            options_note(ui, language.tr_with("{channels} of 64 channels in use", &[("channels", &channels_in_use)]));
             if channels_in_use >= CHANNEL_LIMIT && !full {
-                options_note(ui, language.channels_full());
+                options_note(ui, language.tr("All 64 channels are in use. A source added now cannot start."));
             }
             if let Some(note) = history_note.as_deref() {
                 options_note(ui, note);
@@ -5795,7 +5856,7 @@ impl Recorder {
     fn add_source(&mut self, source: CaptureSource) -> Result<(), String> {
         let mut sources = self.controller.sources().clone();
         if sources.len() >= MAX_LANES {
-            return Err(Language::current().sources_full().into());
+            return Err(tr("64 sources is the most the app can hold.").into());
         }
         sources.push(Some(SourceSettings {
             source,
@@ -5825,7 +5886,10 @@ impl Recorder {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         if let Err(reason) = self.addon_sources.open_file(&handle, id, path) {
-            self.message = Language::current().could_not_open_file(&file, &reason);
+            self.message = tr_with(
+                "Could not open {file}: {reason}",
+                &[("file", &file), ("reason", &reason)],
+            );
         }
     }
 
@@ -5841,7 +5905,7 @@ impl Recorder {
             .map(|extension| extension.trim_start_matches('.'))
             .collect();
         let chosen = rfd::FileDialog::new()
-            .set_title(language.open_file_title(&name))
+            .set_title(language.tr_with("Open a file with {addon}", &[("addon", &name)]))
             .add_filter(files.description.as_str(), &extensions)
             .set_parent(frame)
             .pick_file();
@@ -5892,7 +5956,12 @@ impl Recorder {
                 None => Controller::available_sources(),
             }) {
             Ok(worker) => self.source_list_worker = Some(worker),
-            Err(error) => self.message = format!("Could not list audio sources: {error}"),
+            Err(error) => {
+                self.message = tr_with(
+                    "Could not list the audio sources: {error}",
+                    &[("error", &error)],
+                );
+            }
         }
     }
 
@@ -5908,7 +5977,9 @@ impl Recorder {
                     self.available_sources = sources;
                     self.source_menu_outdated = self.source_menu.is_some();
                 }
-                Err(_) => self.message = "Source list worker stopped unexpectedly.".into(),
+                Err(_) => {
+                    self.message = tr("Listing the audio sources stopped unexpectedly.").into();
+                }
             }
             if std::mem::take(&mut self.source_list_refresh_pending) {
                 self.refresh_source_list();
@@ -5944,12 +6015,20 @@ impl Recorder {
         };
         match self.output_cleanup.poll(folder.as_deref(), &keep, now) {
             Some(Ok(0)) | None => {}
-            Some(Ok(1)) => self.message = "Deleted 1 old file from the drag-and-drop folder".into(),
+            Some(Ok(1)) => {
+                self.message = tr("Deleted 1 old file from the drag-and-drop folder").into();
+            }
             Some(Ok(count)) => {
-                self.message = format!("Deleted {count} old files from the drag-and-drop folder");
+                self.message = tr_with(
+                    "Deleted {count} old files from the drag-and-drop folder",
+                    &[("count", &count)],
+                );
             }
             Some(Err(error)) => {
-                self.message = format!("Could not clean the drag-and-drop folder: {error}");
+                self.message = tr_with(
+                    "Could not clean the drag-and-drop folder: {error}",
+                    &[("error", &error)],
+                );
             }
         }
     }
@@ -5957,22 +6036,23 @@ impl Recorder {
     fn output_cleanup_options(&mut self, ui: &mut egui::Ui) {
         let mut age = self.output_cleanup.age();
         let note = match age {
-            None => "Files you drag into other programs stay in this folder.".to_owned(),
+            None => tr("Files you drag into other programs stay in this folder.").to_owned(),
             Some(_) if self.output_cleanup_folder().is_none() => {
-                "Not active while this is also the saved snapshots folder.".to_owned()
+                tr("Not active while this is also the saved snapshots folder.").to_owned()
             }
-            Some(days) => format!(
+            Some(days) => tr_with(
                 "Backtracking's WAV files in this folder are permanently deleted {days} days \
-                 after they were written. A project that still uses one loses it."
+                 after they were written. A project that still uses one loses it.",
+                &[("days", &days)],
             ),
         };
-        let changed = options_field(ui, "Delete old drag-and-drop files", |ui| {
+        let changed = options_field(ui, tr("Delete old drag-and-drop files"), |ui| {
             let choices = std::iter::once(None).chain(cleanup::AGE_CHOICES.map(Some));
             let changed = options_choice(
                 ui,
                 "output-cleanup",
                 &mut age,
-                choices.map(|age| (age, cleanup::age_label(age))),
+                choices.map(|age| (age, cleanup_age_label(age))),
             );
             options_note(ui, note);
             changed
@@ -5985,11 +6065,11 @@ impl Recorder {
     }
 
     fn folder_options(&mut self, ui: &mut egui::Ui) -> Option<OptionsAction> {
-        let waveform = options_field(ui, "Drag-and-drop folder", |ui| {
+        let waveform = options_field(ui, tr("Drag-and-drop folder"), |ui| {
             options_value(ui, &self.output.display().to_string());
             ui.horizontal_wrapped(|ui| {
-                let select = ui.button("Choose folder…").clicked();
-                let open = ui.button("Open folder").clicked();
+                let select = ui.button(tr("Choose folder…")).clicked();
+                let open = ui.button(tr("Open folder")).clicked();
                 if select {
                     Some(OptionsAction::SelectSaveFolder)
                 } else {
@@ -6002,11 +6082,11 @@ impl Recorder {
         if self.primary {
             self.output_cleanup_options(ui);
         }
-        let snapshot = options_field(ui, "Saved snapshots folder", |ui| {
+        let snapshot = options_field(ui, tr("Saved snapshots folder"), |ui| {
             options_value(ui, &self.saved_output.display().to_string());
             ui.horizontal_wrapped(|ui| {
-                let select = ui.button("Choose folder…").clicked();
-                let open = ui.button("Open folder").clicked();
+                let select = ui.button(tr("Choose folder…")).clicked();
+                let open = ui.button(tr("Open folder")).clicked();
                 if select {
                     Some(OptionsAction::SelectSnapshotFolder)
                 } else {
@@ -6019,9 +6099,13 @@ impl Recorder {
     }
 
     fn app_options(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) -> Option<OptionsAction> {
-        options_group_heading(ui, "Application");
+        options_group_heading(ui, tr("Application"));
         let mut enabled = self.launch_at_login;
-        if self.primary && ui.checkbox(&mut enabled, "Start with Windows").changed() {
+        if self.primary
+            && ui
+                .checkbox(&mut enabled, tr("Start with Windows"))
+                .changed()
+        {
             self.set_launch_at_login(enabled, frame);
         }
         let visible = frame
@@ -6030,15 +6114,15 @@ impl Recorder {
         let tray_available = self.tray_available;
         ui.horizontal_wrapped(|ui| {
             let visibility = if visible {
-                ui.add_enabled(tray_available, egui::Button::new("Hide waveform"))
+                ui.add_enabled(tray_available, egui::Button::new(tr("Hide waveform")))
                     .clicked()
                     .then_some(OptionsAction::Hide)
             } else {
-                ui.button("Show waveform")
+                ui.button(tr("Show waveform"))
                     .clicked()
                     .then_some(OptionsAction::Show)
             };
-            let quit = ui.button("Quit Backtracking").clicked();
+            let quit = ui.button(tr("Quit Backtracking")).clicked();
             visibility.or_else(|| quit.then_some(OptionsAction::Quit))
         })
         .inner
@@ -6046,7 +6130,7 @@ impl Recorder {
 
     fn select_save_folder(&mut self, frame: &eframe::Frame) {
         if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Select save folder")
+            .set_title(tr("Choose the drag-and-drop folder"))
             .set_parent(frame)
             .pick_folder()
         {
@@ -6058,16 +6142,14 @@ impl Recorder {
             let saved = self
                 .output
                 .to_str()
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "output path cannot be encoded as UTF-8",
-                    )
-                })
+                .ok_or_else(unusable_folder)
                 .and_then(|path| self.write_preference(Key::Output, path));
             self.message = match saved {
-                Ok(()) => format!("Output: {}", self.output.display()),
-                Err(error) => format!("Could not save settings: {error}"),
+                Ok(()) => tr_with(
+                    "Drag-and-drop folder: {folder}",
+                    &[("folder", &self.output.display())],
+                ),
+                Err(error) => settings_not_saved(&error),
             };
         }
         self.last_interaction = Instant::now();
@@ -6075,7 +6157,7 @@ impl Recorder {
 
     fn select_saved_snapshot_folder(&mut self, frame: &eframe::Frame) {
         let Some(folder) = rfd::FileDialog::new()
-            .set_title("Select snapshot folder")
+            .set_title(tr("Choose the saved snapshots folder"))
             .set_directory(&self.saved_output)
             .set_parent(frame)
             .pick_folder()
@@ -6084,13 +6166,16 @@ impl Recorder {
         };
         let saved = folder
             .to_str()
-            .ok_or_else(|| io::Error::other("snapshot folder path is not valid UTF-8"))
+            .ok_or_else(unusable_folder)
             .and_then(|path| self.write_preference(Key::SavedSnapshots, path));
         self.saved_output = folder;
         self.output_cleanup.restart(Instant::now());
         self.message = match saved {
-            Ok(()) => format!("Snapshot folder: {}", self.saved_output.display()),
-            Err(error) => format!("Could not save settings: {error}"),
+            Ok(()) => tr_with(
+                "Saved snapshots folder: {folder}",
+                &[("folder", &self.saved_output.display())],
+            ),
+            Err(error) => settings_not_saved(&error),
         };
     }
 
@@ -6119,8 +6204,8 @@ impl Recorder {
     fn pick_addon_file(&mut self, frame: &eframe::Frame) {
         let language = Language::current();
         let chosen = rfd::FileDialog::new()
-            .set_title(language.file_dialog_title())
-            .add_filter(language.file_filter(), &["btaddon"])
+            .set_title(language.tr("Install an add-on"))
+            .add_filter(language.tr("Backtracking add-on"), &["btaddon"])
             .set_parent(frame)
             .pick_file();
         if let Some(path) = chosen {
@@ -6150,7 +6235,7 @@ impl Recorder {
         // ShellExecute reports success with a value above 32.
         if result.0 as isize <= 32 {
             self.message =
-                Language::current().could_not_open_link(&io::Error::last_os_error().to_string());
+                tr_with("Could not open the link: {reason}", &[("reason", &io::Error::last_os_error().to_string())]);
         }
     }
 
@@ -6158,10 +6243,10 @@ impl Recorder {
         let result = std::fs::create_dir_all(&self.saved_output)
             .and_then(|()| Command::new("explorer.exe").arg(&self.saved_output).spawn());
         if let Err(error) = result {
-            self.message = format!("Could not open snapshot folder: {error}");
+            self.message = folder_not_opened(&error);
             rfd::MessageDialog::new()
-                .set_title("Could not open snapshot folder")
-                .set_description(error.to_string())
+                .set_title("Backtracking")
+                .set_description(&self.message)
                 .set_level(rfd::MessageLevel::Error)
                 .set_parent(frame)
                 .show();
@@ -6170,7 +6255,7 @@ impl Recorder {
 
     fn wav_settings(&mut self, ui: &mut egui::Ui) {
         let previous = self.wav_profile;
-        options_field(ui, "WAV sample rate", |ui| {
+        options_field(ui, tr("WAV sample rate"), |ui| {
             options_choice(
                 ui,
                 "wav-rate",
@@ -6180,21 +6265,21 @@ impl Recorder {
                     .map(|(rate, label)| (rate, label.to_owned())),
             );
         });
-        options_field(ui, "WAV encoding", |ui| {
+        options_field(ui, tr("WAV encoding"), |ui| {
             options_choice(
                 ui,
                 "wav-encoding",
                 &mut self.wav_profile.sample_format,
                 WAV_SAMPLE_FORMATS
                     .into_iter()
-                    .map(|(format, label)| (format, label.to_owned())),
+                    .map(|format| (format, wav_format_label(format).to_owned())),
             );
         });
         let mono_changed = ui
-            .checkbox(&mut self.wav_force_mono, "Export every file as mono")
+            .checkbox(&mut self.wav_force_mono, tr("Export every file as mono"))
             .changed();
         let language = Language::current();
-        options_field(ui, language.wide_export_field(), |ui| {
+        options_field(ui, language.tr("Multichannel sources"), |ui| {
             // A test copy can photograph the list open.
             if std::mem::take(&mut self.force_wide_export_menu) {
                 let combo = ui.make_persistent_id(egui::IdSalt::new("wide-export"));
@@ -6206,13 +6291,16 @@ impl Recorder {
                 &mut self.wide_export,
                 WideExportMode::ALL
                     .into_iter()
-                    .map(|mode| (mode, language.wide_export_mode(mode).to_owned())),
+                    .map(|mode| (mode, wide_export_label(mode.into()).to_owned())),
             ) {
                 self.save_preference(Key::WideExport, self.wide_export.preference());
                 self.invalidate_export();
             }
         });
-        options_note(ui, language.wide_export_note());
+        options_note(
+            ui,
+            language.tr("Binaural files let you hear on headphones where each channel sits."),
+        );
         if self.wav_profile != previous || mono_changed {
             self.invalidate_export();
             self.message.clear();
@@ -6235,14 +6323,14 @@ impl Recorder {
     }
 
     fn accent_settings(&mut self, ui: &mut egui::Ui) {
-        options_field(ui, "Theme color", |ui| {
+        options_field(ui, tr("Theme color"), |ui| {
             let [r, g, b, _] = self.accent.to_array();
             let mut color = [r, g, b];
             let (changed, reset) = ui
                 .horizontal(|ui| {
                     (
                         ui.color_edit_button_srgb(&mut color).changed(),
-                        ui.button("Reset").clicked(),
+                        ui.button(tr("Reset")).clicked(),
                     )
                 })
                 .inner;
@@ -6265,9 +6353,9 @@ impl Recorder {
             && let Some(job) = self.plugin_snapshot_request.take()
         {
             self.message = match job.join() {
-                Ok(Ok(())) => "Snapshot requested from the selected plugin.".into(),
-                Ok(Err(error)) => format!("Could not request plugin snapshot: {error}"),
-                Err(_) => "Plugin snapshot request stopped unexpectedly.".into(),
+                Ok(Ok(())) => tr("The selected plug-in was asked to save a snapshot.").into(),
+                Ok(Err(error)) => plugin_not_asked(&error),
+                Err(_) => tr("Asking the plug-in for a snapshot stopped unexpectedly.").into(),
             };
         }
         while let Some(event) = self.hotkey.as_ref().and_then(SnapshotHotkey::try_next) {
@@ -6297,7 +6385,7 @@ impl Recorder {
             .spawn(move || backtracking_core::request_sender_snapshot(&target))
         {
             Ok(job) => self.plugin_snapshot_request = Some(job),
-            Err(error) => self.message = format!("Could not request plugin snapshot: {error}"),
+            Err(error) => self.message = plugin_not_asked(&error),
         }
     }
 
@@ -6352,18 +6440,18 @@ impl Recorder {
                 self.pending_snapshot_saves
                     .push_back(clip.with_positions(&edit.positions));
             } else {
-                self.message = "The selected audio is unavailable.".into();
+                self.message = selection_unavailable().into();
                 return false;
             }
         } else if let Some(request) = &mut self.edit_request {
             request.saves.push(spec);
-            self.message = "Preparing snapshot…".into();
+            self.message = tr("Preparing snapshot…").into();
         } else {
             self.pending_snapshot_reads.push(SnapshotRead {
                 result: self.controller.request_edit_snapshot(),
                 saves: vec![spec],
             });
-            self.message = "Preparing snapshot…".into();
+            self.message = tr("Preparing snapshot…").into();
         }
         if has_selection {
             self.clear_snapshot();
@@ -6510,12 +6598,13 @@ impl Recorder {
                     if let Some(clip) = spec.frozen_clip(&snapshot) {
                         self.pending_snapshot_saves.push_back(clip);
                     } else {
-                        self.message = "The selected audio is unavailable.".into();
+                        self.message = selection_unavailable().into();
                     }
                 }
                 self.retire(snapshot);
             } else {
-                self.message = "The capture source changed before this selection was ready.".into();
+                self.message =
+                    tr("The capture source changed before this selection was ready.").into();
             }
         }
         let mut index = 0;
@@ -6534,12 +6623,12 @@ impl Recorder {
                     if let Some(clip) = spec.frozen_clip(&snapshot) {
                         self.pending_snapshot_saves.push_back(clip);
                     } else {
-                        self.message = "The selected audio is unavailable.".into();
+                        self.message = selection_unavailable().into();
                     }
                 }
                 self.retire(snapshot);
             } else {
-                self.message = "No audio captured yet.".into();
+                self.message = tr("No audio captured yet.").into();
             }
         }
         if self
@@ -6564,8 +6653,8 @@ impl Recorder {
                     saved = Some(file);
                     message
                 }
-                Ok(Err(error)) => format!("Could not save snapshot: {error}"),
-                Err(_) => "Snapshot worker stopped unexpectedly.".into(),
+                Ok(Err(error)) => snapshot_not_saved(&error),
+                Err(_) => tr("Saving the snapshot stopped unexpectedly.").into(),
             };
             if let Some(tag) = tag {
                 let outcome = saved.ok_or_else(|| self.message.clone());
@@ -6582,11 +6671,11 @@ impl Recorder {
                 Ok(worker) => {
                     self.snapshot_save = Some(worker);
                     self.snapshot_save_tag = tag;
-                    self.message = "Saving snapshot…".into();
+                    self.message = tr("Saving snapshot…").into();
                 }
                 Err((error, clip)) => {
                     self.retire(clip);
-                    self.message = format!("Could not start snapshot save: {error}");
+                    self.message = snapshot_not_saved(&error);
                 }
             }
         }
@@ -6598,7 +6687,7 @@ impl Recorder {
         }
         if self.edit_request.is_some() {
             self.export_requested = true;
-            self.message = PREPARING_WAV.into();
+            self.message = preparing_wav().into();
             return;
         }
         self.export_requested = false;
@@ -6607,7 +6696,7 @@ impl Recorder {
             .current_snapshots()
             .and_then(|snapshot| self.wav_clip(snapshot, output))
         else {
-            self.message = "No audio captured yet.".into();
+            self.message = tr("No audio captured yet.").into();
             return;
         };
         match spawn_wav_write("backtracking-wav", wav, false) {
@@ -6616,11 +6705,11 @@ impl Recorder {
                     worker,
                     revision: self.clip_revision,
                 });
-                self.message = PREPARING_WAV.into();
+                self.message = preparing_wav().into();
             }
             Err((error, clip)) => {
                 self.retire(clip);
-                self.message = format!("Could not prepare WAV: {error}");
+                self.message = wav_not_prepared(&error);
             }
         }
     }
@@ -6638,8 +6727,10 @@ impl Recorder {
             if job.revision == self.clip_revision {
                 match result {
                     Ok(Ok(file)) => self.exported = Some(file),
-                    Ok(Err(error)) => self.message = format!("Could not prepare WAV: {error}"),
-                    Err(_) => self.message = "WAV export worker stopped unexpectedly.".into(),
+                    Ok(Err(error)) => self.message = wav_not_prepared(&error),
+                    Err(_) => {
+                        self.message = tr("Preparing the WAV stopped unexpectedly.").into();
+                    }
                 }
             }
         }
@@ -6925,7 +7016,10 @@ impl Recorder {
                 Ok(false) => self.finish_waveform_gesture(false),
                 Err(error) => {
                     self.finish_waveform_gesture(false);
-                    self.message = format!("Could not start file drag: {error}");
+                    self.message = tr_with(
+                        "Could not start dragging the file: {error}",
+                        &[("error", &error)],
+                    );
                 }
             }
         } else if !preparing && self.export.is_none() {
@@ -7355,7 +7449,10 @@ impl Recorder {
         if let Some(chip) = chips.iter().find(|chip| chip.rect.contains(point)) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             return Some(if chip.current {
-                language.group_shown(&chip.label)
+                language.tr_with(
+                    "{label} is on show and is what you drag out",
+                    &[("label", &chip.label)],
+                )
             } else {
                 let next = self.lanes.iter().find_map(|plan| match &plan.kind {
                     LaneKind::Stack { groups, .. } if plan.lane == chip.lane => groups
@@ -7364,7 +7461,10 @@ impl Recorder {
                         .map(|(_, label)| label.clone()),
                     _ => None,
                 });
-                language.show_group(next.as_deref().unwrap_or(&chip.label))
+                language.tr_with(
+                    "Show {label}",
+                    &[("label", &next.as_deref().unwrap_or(&chip.label))],
+                )
             });
         }
         if point.x >= inner.left() && point.x < inner.right() || !rect.contains(point) {
@@ -7384,15 +7484,30 @@ impl Recorder {
                 .labels
                 .get(row)
                 .map_or_else(|| (row + 1).to_string(), Clone::clone);
-            lines.push(language.channel(row + 1, group.channels.len(), &label));
+            lines.push(language.tr_with(
+                "Channel {number} of {count}: {label}",
+                &[
+                    ("number", &(row + 1)),
+                    ("count", &group.channels.len()),
+                    ("label", &label),
+                ],
+            ));
         }
         if lines.is_empty() {
             return None;
         }
         if !scrolling.is_empty() && many {
-            lines.push(language.plot_scroll_hint().to_owned());
+            lines.push(
+                language
+                    .tr("Scroll here or drag the bar on the right to see the other sources.")
+                    .to_owned(),
+            );
         } else if boxes[index].scrolls() {
-            lines.push(language.scroll_hint().to_owned());
+            lines.push(
+                language
+                    .tr("Scroll here or drag the bar on the right to see the other channels.")
+                    .to_owned(),
+            );
         }
         Some(lines.join("\n"))
     }
@@ -7410,13 +7525,16 @@ impl Recorder {
                 let label = source_picker_label(&settings.source, &self.available_sources);
                 match settings.route {
                     ChannelRoute::Merged => label.into_owned(),
-                    route => format!("{label} · {}", route_label(route, language)),
+                    route => format!("{label} · {}", language.route(route)),
                 }
             });
-        let mut tip = language.lane_source(lane_name(lane), &name);
+        let mut tip = language.tr_with(
+            "Source {letter}: {name}",
+            &[("letter", &lane_name(lane)), ("name", &name)],
+        );
         if let Some(status) = self.controller.source_status(lane) {
             tip.push('\n');
-            tip.push_str(language.source_message(status));
+            tip.push_str(status);
         }
         tip
     }
@@ -7620,7 +7738,7 @@ impl Recorder {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    NO_AUDIO_HINT,
+                    tr("No captured audio"),
                     egui::FontId::proportional(13.0),
                     Color32::GRAY,
                 );
@@ -7629,7 +7747,7 @@ impl Recorder {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    NO_AUDIO_HINT,
+                    tr("No captured audio"),
                     egui::FontId::proportional(12.0),
                     Color32::from_gray(104),
                 );
@@ -7868,15 +7986,21 @@ impl Recorder {
         let labels = match self.gesture {
             Some(Gesture::Fade {
                 end: FadeEnd::In, ..
-            }) => Some(vec![format!(
-                "Fade in {:.2} s",
-                fades.fade_in as f64 / rate
+            }) => Some(vec![tr_with(
+                "Fade in {seconds} s",
+                &[(
+                    "seconds",
+                    &format_args!("{:.2}", fades.fade_in as f64 / rate),
+                )],
             )]),
             Some(Gesture::Fade {
                 end: FadeEnd::Out, ..
-            }) => Some(vec![format!(
-                "Fade out {:.2} s",
-                fades.fade_out as f64 / rate
+            }) => Some(vec![tr_with(
+                "Fade out {seconds} s",
+                &[(
+                    "seconds",
+                    &format_args!("{:.2}", fades.fade_out as f64 / rate),
+                )],
             )]),
             _ => {
                 // A length that covers some rows says which.
@@ -8248,15 +8372,6 @@ fn length_label_place(audio: Rect, sizes: &[Vec2], flags: &[Rect]) -> (usize, Po
     (shortest, Pos2::new(top_right(size).x, y))
 }
 
-/// What the Sources page calls `route`. The capture code's name for All channels holds both
-/// languages; the window shows its own.
-fn route_label(route: ChannelRoute, language: Language) -> &'static str {
-    match route {
-        ChannelRoute::AllChannels => language.all_channels(),
-        route => route.label(),
-    }
-}
-
 /// Whether the capture status mark is drawn for this state under the user's choice.
 fn status_mark_shown(mark: StatusMark, indicator: CaptureIndicator, problem: bool) -> bool {
     match mark {
@@ -8527,7 +8642,7 @@ impl eframe::App for Recorder {
             .as_ref()
             .and_then(PreferenceWriter::poll_error)
         {
-            self.message = format!("Could not save settings: {error}");
+            self.message = settings_not_saved(&error);
         }
         if !self.controller.is_recording() {
             self.recording_started = None;
@@ -8777,7 +8892,13 @@ impl Drop for Recorder {
 }
 
 /// Shown when the frozen audio for a selection cannot be read or played.
-const SELECTION_UNAVAILABLE: &str = "The selected audio is unavailable.";
+fn selection_unavailable() -> &'static str {
+    tr("The selected audio is unavailable.")
+}
+
+fn settings_not_saved(error: &io::Error) -> String {
+    tr_with("Could not save settings: {error}", &[("error", error)])
+}
 
 /// One lane that Space plays.
 #[derive(Clone, Debug, PartialEq)]
@@ -8811,7 +8932,7 @@ fn preview_plan(
     rows: Option<&[RowSource]>,
 ) -> Result<Vec<PreviewPart>, &'static str> {
     if lanes.len() != snapshots.len() || lanes.iter().any(|&lane| lane >= MAX_LANES) {
-        return Err(SELECTION_UNAVAILABLE);
+        return Err(selection_unavailable());
     }
     let routes = physical_routes(routes.as_ref(), lanes);
     let chosen = rows.and_then(chosen_rows);
@@ -8853,7 +8974,7 @@ fn preview_plan(
                 route,
                 group: Some(
                     PairGroup::new(group.channels.start, &group.labels)
-                        .ok_or(SELECTION_UNAVAILABLE)?,
+                        .ok_or_else(selection_unavailable)?,
                 ),
                 positions: is_objects(&group),
                 channels: group.channels,
@@ -8888,7 +9009,7 @@ fn preview_plan(
         parts.push(part);
     }
     if parts.is_empty() {
-        return Err(SELECTION_UNAVAILABLE);
+        return Err(selection_unavailable());
     }
     Ok(parts)
 }
@@ -8999,8 +9120,11 @@ fn source_heading(
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     child
-        .small_button(language.remove_source())
-        .on_hover_text(language.remove_source_tip(lane_name(lane)))
+        .small_button(language.tr("Remove"))
+        .on_hover_text(language.tr_with(
+            "Remove source {letter}. The sources after it move up.",
+            &[("letter", &lane_name(lane))],
+        ))
         .clicked()
 }
 
@@ -9030,7 +9154,7 @@ fn source_menu_rows(
                 row.on_hover_text(path);
             }
             CaptureSource::Sender { id, .. } => {
-                row.on_hover_text(format!("Sender instance {id}"));
+                row.on_hover_text(tr_with("Sender instance {id}", &[("id", id)]));
             }
             _ => {}
         }
@@ -9065,14 +9189,14 @@ fn source_picker_label<'a>(
     if let CaptureSource::Sender { id, name } = source
         && choices
             .iter()
-            .filter(|choice| choice.label() == name)
+            .filter(|choice| choice.label(Language::current()) == name)
             .count()
             > 1
     {
         let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
         format!("{name} ({suffix})").into()
     } else {
-        source.label().into()
+        source.label(Language::current()).into()
     }
 }
 
@@ -9516,12 +9640,6 @@ mod tests {
             initial_window_size(true, None),
             Vec2::new(610.0, DEFAULT_WAVEFORM_HEIGHT)
         );
-    }
-
-    #[test]
-    fn auto_resume_choices_are_labelled_by_what_they_do() {
-        let labels = AutoResumeDelay::ALL.map(auto_resume_label);
-        assert_eq!(labels, ["Off", "5 seconds", "10 seconds"]);
     }
 
     fn milliseconds(value: u64) -> Duration {
@@ -10088,7 +10206,6 @@ mod tests {
             keep_on_top: false,
             several_rows: true,
             separate_rows: false,
-            separate_label: "Edit separately",
         };
         menu_entries(state, language, hotkeys)
             .iter()
@@ -10111,8 +10228,8 @@ mod tests {
             ..Modifiers::NONE
         };
         let defaults = [
-            "Pause	Space",
-            "Clear	Delete",
+            "Pause capture	Space",
+            "Clear capture	Delete",
             "Save snapshot",
             "-",
             "Edit separately	Right Ctrl",
@@ -10122,9 +10239,13 @@ mod tests {
             "Options…",
             "Quit",
         ];
-        for language in [Language::English, Language::TraditionalChinese] {
-            assert_eq!(menu_texts(language, &Hotkeys::defaults()), defaults);
-        }
+        assert_eq!(
+            menu_texts(Language::English, &Hotkeys::defaults()),
+            defaults
+        );
+        let chinese = menu_texts(Language::TraditionalChinese, &Hotkeys::defaults());
+        assert_eq!(chinese[0], "暫停擷取	Space");
+        assert_eq!(chinese[4], "分開編輯	右 Ctrl");
         let mut hotkeys = Hotkeys::defaults();
         hotkeys.clear(Action::ToggleCapture);
         hotkeys
@@ -10151,9 +10272,9 @@ mod tests {
         assert_eq!(
             menu_texts(Language::English, &hotkeys),
             [
-                "Pause",
+                "Pause capture",
                 // The menu names the first of two.
-                "Clear	Ctrl + K",
+                "Clear capture	Ctrl + K",
                 "Save snapshot",
                 "-",
                 "Edit separately	E",
@@ -13151,14 +13272,16 @@ mod tests {
             lanes_problem([None, None, Some("The device is gone.")], true, english).as_deref(),
             Some("Source C: The device is gone.")
         );
-        let refused = "Lane G cannot start: it needs 12 channels and 4 are left.";
+        let refused = "Source G cannot start: it needs 12 channels and 4 are left.";
         let mut lanes = vec![None; 6];
         lanes.push(Some(refused));
         lanes.push(Some("The device is gone."));
         lanes.push(Some("The device is gone."));
         assert_eq!(
             lanes_problem(lanes, true, english).as_deref(),
-            Some("Lane G cannot start: it needs 12 channels and 4 are left. · 2 more sources have a problem")
+            Some(
+                "Source G cannot start: it needs 12 channels and 4 are left. · 2 more sources have a problem"
+            )
         );
         assert_eq!(
             lanes_problem([None, Some("裝置已移除。")], true, Language::TraditionalChinese)

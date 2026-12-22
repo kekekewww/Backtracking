@@ -1,0 +1,4 @@
+/* What macOS itself shows about Backtracking: its permission questions and its file type. */
+"NSMicrophoneUsageDescription" = "選擇麥克風作為來源時，Backtracking 會擷取它的聲音。";
+"NSAudioCaptureUsageDescription" = "Backtracking 會擷取最近的系統音訊，讓你把取樣匯出為 WAV 檔。";
+"Backtracking Add-on" = "Backtracking 附加元件";

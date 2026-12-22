@@ -347,7 +347,7 @@ pub(super) fn look_row(
     chosen_name: &str,
     offering: &[(String, String)],
 ) -> Option<Option<String>> {
-    let mut entries: Vec<(Option<&str>, String)> = vec![(None, language.look_none().to_owned())];
+    let mut entries: Vec<(Option<&str>, String)> = vec![(None, language.tr("None").to_owned())];
     entries.extend(
         offering
             .iter()
@@ -362,7 +362,7 @@ pub(super) fn look_row(
         .position(|(id, _)| *id == chosen)
         .unwrap_or(0);
     let mut selected = before;
-    options_field(ui, language.look_field(), |ui| {
+    options_field(ui, language.tr("Look from add-on"), |ui| {
         options_choice(
             ui,
             "addon-look",
@@ -373,9 +373,9 @@ pub(super) fn look_row(
                 .map(|(index, (_, name))| (index, name.clone())),
         );
         if missing.is_some() {
-            options_note(ui, language.look_not_offered(chosen_name));
+            options_note(ui, language.tr_with("{addon} is not offering a look right now. Backtracking shows its own look until it does.", &[("addon", &chosen_name)]));
         } else if offering.is_empty() {
-            options_note(ui, language.look_none_offered());
+            options_note(ui, language.tr("No running add-on offers a look."));
         }
     });
     (selected != before).then(|| entries[selected].0.map(str::to_owned))
@@ -458,7 +458,10 @@ impl Recorder {
 /// Says under the Border width control that a chosen look's own width is drawn, when it has one.
 fn border_width_note(ui: &mut egui::Ui, language: Language, look_on: bool, theme: &Theme) {
     if look_on && theme.border_width.is_some() {
-        options_note(ui, language.look_border_width());
+        options_note(
+            ui,
+            language.tr("The chosen look sets its own width, which is used while that look is on."),
+        );
     }
 }
 
@@ -833,7 +836,8 @@ mod tests {
         for language in [Language::English, Language::TraditionalChinese] {
             assert_eq!(
                 border_note(language, true, &wide).concat(),
-                language.look_border_width()
+                language
+                    .tr("The chosen look sets its own width, which is used while that look is on.")
             );
             assert!(border_note(language, true, &Theme::default()).is_empty());
             assert!(border_note(language, false, &Theme::default()).is_empty());
@@ -1023,9 +1027,12 @@ mod tests {
             // Nothing offered, nothing chosen.
             let (text, choice) = draw_row(language, None, "", &[]);
             let text = joined(text);
-            assert!(text.contains(language.look_field()), "{text}");
-            assert!(text.contains(language.look_none()), "{text}");
-            assert!(text.contains(language.look_none_offered()), "{text}");
+            assert!(text.contains(language.tr("Look from add-on")), "{text}");
+            assert!(text.contains(language.tr("None")), "{text}");
+            assert!(
+                text.contains(language.tr("No running add-on offers a look.")),
+                "{text}"
+            );
             assert_eq!(choice, None);
 
             // The chosen add-on offers its look.
@@ -1033,13 +1040,13 @@ mod tests {
             let (text, _) = draw_row(language, Some("com.example.theme"), &name, &offering);
             let text = joined(text);
             assert!(text.contains("Example appearance"), "{text}");
-            assert!(!text.contains(&language.look_not_offered(&name)), "{text}");
+            assert!(!text.contains(&language.tr_with("{addon} is not offering a look right now. Backtracking shows its own look until it does.", &[("addon", &name)])), "{text}");
 
             // The chosen add-on is not offering one: its name and a note.
             let (text, _) = draw_row(language, Some("com.example.theme"), &name, &[]);
             let text = joined(text);
             assert!(text.contains("Example appearance"), "{text}");
-            assert!(text.contains(&language.look_not_offered(&name)), "{text}");
+            assert!(text.contains(&language.tr_with("{addon} is not offering a look right now. Backtracking shows its own look until it does.", &[("addon", &name)])), "{text}");
         }
     }
 }

@@ -43,6 +43,7 @@ use backtracking_core::waveform::{
     PairGroup, PairSide, SPECTRUM_BANDS, SpectrumBin, SpectrumRow, WaveformView,
 };
 use backtracking_core::FrozenTrack;
+use backtracking_ui::text::tr;
 use backtracking_ui::{
     OPTIONS_CONTROL_OUTLINE, Spectrum, SpectrumPalette, SpectrumStop, Theme, options_choice,
     options_control_width, options_field, options_note,
@@ -641,7 +642,7 @@ fn added_stop(spectrum: &Spectrum) -> SpectrumStop {
 
 /// The rows on the Appearance page that color the waveform, in the desktop's words.
 pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSettings) {
-    options_field(ui, "Waveform color", |ui| {
+    options_field(ui, tr("Waveform color"), |ui| {
         options_choice(
             ui,
             "waveform-color",
@@ -656,15 +657,15 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
     let drawn = drawn_spectrum(settings);
     let mut edited = None;
     let mut reset = false;
-    options_field(ui, "Frequency colors", |ui| {
+    options_field(ui, tr("Frequency colors"), |ui| {
         let width = options_control_width(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), egui::Sense::hover());
         paint_gradient(ui.painter(), rect, &drawn);
         ui.horizontal(|ui| {
             ui.set_width(width);
-            ui.small("Low");
+            ui.small(tr("Low"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small("High");
+                ui.small(tr("High"));
             });
         });
         let mut stops = chosen.stops().to_vec();
@@ -682,7 +683,7 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
                         changed = true;
                     }
                     if index == 0 || index + 1 == count {
-                        ui.label(if index == 0 { "Low" } else { "High" });
+                        ui.label(if index == 0 { tr("Low") } else { tr("High") });
                         return;
                     }
                     // A middle stop moves between its neighbours, so the list keeps its
@@ -696,15 +697,15 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
                                 .suffix(" %")
                                 .fixed_decimals(0),
                         )
-                        .on_hover_text(
+                        .on_hover_text(tr(
                             "Where this color sits between the lowest and the highest frequencies",
-                        )
+                        ))
                         .changed()
                     {
                         stops[index].position = (percent / 100.0).clamp(0.0, 1.0);
                         changed = true;
                     }
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(tr("Remove")).clicked() {
                         removed = Some(index);
                     }
                 });
@@ -716,7 +717,10 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(count < Spectrum::MAX_STOPS, egui::Button::new("Add color"))
+                .add_enabled(
+                    count < Spectrum::MAX_STOPS,
+                    egui::Button::new(tr("Add color")),
+                )
                 .clicked()
                 && let Ok(spectrum) = Spectrum::new(stops.iter().copied())
             {
@@ -726,7 +730,7 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
             reset = ui
                 .add_enabled(
                     settings.waveform_gradient.is_some(),
-                    egui::Button::new("Reset"),
+                    egui::Button::new(tr("Reset")),
                 )
                 .clicked();
         });
@@ -735,12 +739,16 @@ pub(super) fn waveform_color_options(ui: &mut egui::Ui, settings: &mut SessionSe
         }
         options_note(
             ui,
-            "Each moment of the waveform mixes these colors by how much of its sound is low or high.",
+            tr(
+                "Each moment of the waveform mixes these colors by how much of its sound is low or high.",
+            ),
         );
         if drawn != chosen {
             options_note(
                 ui,
-                "A color too hard to see on the waveform's background is drawn in the default color instead.",
+                tr(
+                    "A color too hard to see on the waveform's background is drawn in the default color instead.",
+                ),
             );
         }
     });

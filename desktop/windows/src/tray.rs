@@ -4,8 +4,9 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use backtracking_ui::text::tr;
 use eframe::egui::Context;
-use windows::core::w;
+use windows::core::{HSTRING, w};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -36,7 +37,6 @@ const CALLBACK: u32 = WM_APP + 0x42a;
 const ICON_ID: u32 = 1;
 const SUBCLASS_ID: usize = 1;
 const RETRY: Duration = Duration::from_secs(2);
-pub(crate) const OPTIONS_TITLE: &str = "Backtracking Options";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
@@ -373,21 +373,24 @@ fn tray_menu(hwnd: HWND, state: &TrayState) -> Option<Action> {
     }
     let menu = Menu(menu);
     unsafe {
-        let visibility = if visible {
-            w!("Hide Backtracking")
+        let visibility = HSTRING::from(if visible {
+            tr("Hide Backtracking")
         } else {
-            w!("Show Backtracking")
-        };
+            tr("Show Backtracking")
+        });
+        let options = HSTRING::from(tr("Options"));
+        let startup = HSTRING::from(tr("Start with Windows"));
+        let quit = HSTRING::from(tr("Quit"));
         let startup_flags = if startup_checked {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING
         };
         if AppendMenuW(menu.0, MF_STRING, 1, visibility.as_ptr()) == 0
-            || AppendMenuW(menu.0, MF_STRING, 4, w!("Options").as_ptr()) == 0
-            || (state.primary && AppendMenuW(menu.0, startup_flags, 2, w!("Start with Windows").as_ptr()) == 0)
+            || AppendMenuW(menu.0, MF_STRING, 4, options.as_ptr()) == 0
+            || (state.primary && AppendMenuW(menu.0, startup_flags, 2, startup.as_ptr()) == 0)
             || AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) == 0
-            || AppendMenuW(menu.0, MF_STRING, 3, w!("Quit").as_ptr()) == 0
+            || AppendMenuW(menu.0, MF_STRING, 3, quit.as_ptr()) == 0
         {
             return None;
         }

@@ -7,16 +7,16 @@ enum RecorderAction: String, Codable, CaseIterable {
 
     var title: String {
         switch self {
-        case .globalSnapshot: "Save snapshot from anywhere"
-        case .toggleCapture: "Pause or resume capture"
-        case .clear: "Clear capture"
-        case .cancelSelection: "Cancel selection"
-        case .separateLanes: "Edit separately"
-        case .saveSnapshot: "Save snapshot"
-        case .waveformOnly: "Show waveform only"
-        case .keepOnTop: "Keep on top"
-        case .openOptions: "Open Options"
-        case .quit: "Quit"
+        case .globalSnapshot: tr("Save snapshot from anywhere")
+        case .toggleCapture: tr("Pause or resume capture")
+        case .clear: tr("Clear capture")
+        case .cancelSelection: tr("Cancel selection")
+        case .separateLanes: tr("Edit separately")
+        case .saveSnapshot: tr("Save snapshot")
+        case .waveformOnly: tr("Show waveform only")
+        case .keepOnTop: tr("Keep on top")
+        case .openOptions: tr("Open Options")
+        case .quit: tr("Quit")
         }
     }
 
@@ -38,6 +38,7 @@ struct RecorderShortcut: Equatable, Codable {
 
     let code: UInt16
     private let flags: UInt
+    /// Kept with the setting, in English in every language.
     let key: String
 
     var modifiers: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: flags) }
@@ -98,29 +99,37 @@ struct RecorderShortcut: Equatable, Codable {
         let names: [(NSEvent.ModifierFlags, String)] = [
             (.function, "Fn/Globe"), (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")
         ]
-        return (names.compactMap { modifiers.contains($0.0) ? $0.1 : nil } + [key]).joined(separator: " + ")
+        return (names.compactMap { modifiers.contains($0.0) ? $0.1 : nil } + [keyTitle]).joined(separator: " + ")
+    }
+
+    private var keyTitle: String {
+        switch code {
+        case Self.leftOfOne: tr("Key left of 1")
+        case Self.rightCommand.code: tr("Right ⌘")
+        default: key
+        }
     }
 
     func error(for action: RecorderAction) -> String? {
         if code == Self.rightCommand.code {
             return action == .separateLanes && self == Self.rightCommand
-                ? nil : "A tap of Right Command works only for Edit separately."
+                ? nil : tr("A tap of Right Command works only for Edit separately.")
         }
         if code == UInt16(kVK_Escape) {
-            return action == .cancelSelection && modifiers.isEmpty ? nil : "Escape is reserved for cancelling."
+            return action == .cancelSelection && modifiers.isEmpty ? nil : tr("Escape is reserved for cancelling.")
         }
-        if code == UInt16(kVK_Tab) { return "Tab moves keyboard focus." }
+        if code == UInt16(kVK_Tab) { return tr("Tab moves keyboard focus.") }
         if modifiers.contains(.command), [
             kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_A, kVK_ANSI_Z
         ].contains(Int(code)) {
-            return "macOS uses this shortcut."
+            return tr("macOS uses this shortcut.")
         }
         if action == .globalSnapshot, modifiers.intersection([.function, .control, .option, .command]).isEmpty {
-            return "A system-wide shortcut needs Fn/Globe, Control, Option or Command."
+            return tr("A system-wide shortcut needs Fn/Globe, Control, Option or Command.")
         }
         if flags & ~Self.allowed.rawValue != 0 || key.isEmpty || key.count > 40
             || (code > 127 && code != Self.leftOfOne) {
-            return "This key combination is unavailable."
+            return tr("This key combination is unavailable.")
         }
         return nil
     }
@@ -218,14 +227,14 @@ struct RecorderHotkeys {
 
     @discardableResult
     mutating func set(_ shortcuts: [RecorderShortcut], for action: RecorderAction) -> String? {
-        guard shortcuts.count <= 2 else { return "An action can have two shortcuts at most." }
-        if shortcuts.count == 2, shortcuts[0] == shortcuts[1] { return "This action already has this shortcut." }
+        guard shortcuts.count <= 2 else { return tr("An action can have two shortcuts at most.") }
+        if shortcuts.count == 2, shortcuts[0] == shortcuts[1] { return tr("This action already has this shortcut.") }
         for shortcut in shortcuts {
             if let error = shortcut.error(for: action) { return error }
             if let other = RecorderAction.allCases.first(where: { other in
                 other != action && self[other].contains(where: { conflicts(shortcut, for: action, with: $0, for: other) })
             }) {
-                return "Already used by \(other.title)."
+                return tr("Already used by {action}.", ["action": other.title])
             }
         }
         bindings[action] = shortcuts

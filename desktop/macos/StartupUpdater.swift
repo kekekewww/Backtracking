@@ -12,12 +12,7 @@ private let updateReceiptFlag = "--backtracking-update-receipt"
 private let updateRecoveryFlag = "--backtracking-update-recovery"
 private let skipUpdateFlag = "--backtracking-skip-update"
 private let maxReleaseNotesChars = 8_000
-private let emptyReleaseNotesFallback = pick("This version has no release notes.", "這個版本沒有附上更新內容。")
-
-/// The English text, or the Chinese one on a Mac set to Chinese.
-private func pick(_ english: String, _ chinese: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
-}
+private var emptyReleaseNotesFallback: String { tr("This release has no notes.") }
 
 private func normalizedReleaseNotes(_ raw: String?) -> String {
     let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,16 +20,17 @@ private func normalizedReleaseNotes(_ raw: String?) -> String {
     return String(trimmed.prefix(maxReleaseNotesChars))
 }
 
-private enum UpdateFailure: LocalizedError {
+/// The helper that installs an update leaves the raw value for the app, which has the texts.
+private enum UpdateFailure: String, LocalizedError {
     case invalidRelease, invalidSignature, invalidPackage, unconfigured, installation
 
     var errorDescription: String? {
         switch self {
-        case .invalidRelease: "The GitHub Release is incomplete or does not match its version."
-        case .invalidSignature: "The update's signature could not be verified."
-        case .invalidPackage: "The update package is incomplete or is not for this Mac."
-        case .unconfigured: "This build does not have a trusted update signing key."
-        case .installation: "Could not install the update. Check that the folder Backtracking is in can be written to."
+        case .invalidRelease: tr("The GitHub Release is incomplete or does not match its version.")
+        case .invalidSignature: tr("The update's signature could not be verified.")
+        case .invalidPackage: tr("The update package is incomplete or is not for this Mac.")
+        case .unconfigured: tr("This build does not have a trusted update signing key.")
+        case .installation: tr("Could not install the update. Check that the folder Backtracking is in can be written to.")
         }
     }
 }
@@ -241,17 +237,19 @@ final class StartupUpdater: NSObject {
 
     // The same three choices, in the same words, as the Windows app.
     private static let modes: [Preference] = [.ask, .automatic, .manual]
-    private static let modeLabels = ["Ask before installing", "Automatically update at startup", "Check manually"]
+    private static var modeLabels: [String] {
+        [tr("Ask before installing"), tr("Automatically update at startup"), tr("Check manually")]
+    }
 
     func makeOptionsTab() -> NSTabViewItem {
-        let versionLabel = NSTextField(labelWithString: "Installed version  v\(version)")
-        let open = NSButton(title: "Open GitHub Releases", target: self, action: #selector(openReleases))
+        let versionLabel = NSTextField(labelWithString: tr("Installed version: v{version}", ["version": version]))
+        let open = NSButton(title: tr("Open GitHub Releases"), target: self, action: #selector(openReleases))
         let status = NSTextField(wrappingLabelWithString: "")
         self.status = status
         var rows: [NSView] = [versionLabel]
         if publicKey == nil {
             status.stringValue =
-                "Automatic updates are unavailable for this build. Install a signed release to enable them."
+                tr("Automatic updates are unavailable for this build. Install a signed release to enable them.")
             rows += [status, open]
         } else {
             let mode = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -260,7 +258,7 @@ final class StartupUpdater: NSObject {
             mode.target = self
             mode.action = #selector(modeChanged(_:))
             modePopup = mode
-            let check = NSButton(title: "Check for updates", target: self, action: #selector(checkManually))
+            let check = NSButton(title: tr("Check for updates"), target: self, action: #selector(checkManually))
             check.isEnabled = !busy
             checkButton = check
 
@@ -302,9 +300,9 @@ final class StartupUpdater: NSObject {
             return
         }
         container.isHidden = false
-        let heading = NSTextField(labelWithString: "Available version  v\(update.version)")
+        let heading = NSTextField(labelWithString: tr("Available version: v{version}", ["version": update.version]))
         let toggle = NSButton(
-            title: (releaseNotesExpanded ? "▾ " : "▸ ") + "Release notes",
+            title: (releaseNotesExpanded ? "▾ " : "▸ ") + tr("Release notes"),
             target: self, action: #selector(toggleReleaseNotes)
         )
         toggle.isBordered = false
@@ -319,17 +317,17 @@ final class StartupUpdater: NSObject {
         container.addArrangedSubview(toggle)
         container.addArrangedSubview(notesLabel)
         if confirmingInstall {
-            let warn = NSTextField(wrappingLabelWithString: "Backtracking will restart and begin a new capture history.")
+            let warn = NSTextField(wrappingLabelWithString: tr("Backtracking will restart and begin a new capture history."))
             warn.font = .systemFont(ofSize: 13)
-            let installBtn = NSButton(title: "Install and restart", target: self, action: #selector(confirmInstallNow))
+            let installBtn = NSButton(title: tr("Install and restart"), target: self, action: #selector(confirmInstallNow))
             installBtn.isEnabled = !busy
-            let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(cancelInstallConfirm))
+            let cancelBtn = NSButton(title: tr("Cancel"), target: self, action: #selector(cancelInstallConfirm))
             let row = NSStackView(views: [installBtn, cancelBtn])
             row.spacing = 8
             container.addArrangedSubview(warn)
             container.addArrangedSubview(row)
         } else {
-            let updateBtn = NSButton(title: "Update now…", target: self, action: #selector(requestInstallConfirm))
+            let updateBtn = NSButton(title: tr("Update now…"), target: self, action: #selector(requestInstallConfirm))
             updateBtn.isEnabled = !busy
             container.addArrangedSubview(updateBtn)
         }
@@ -347,7 +345,7 @@ final class StartupUpdater: NSObject {
         }
         container.isHidden = false
         let toggle = NSButton(
-            title: (lastUpdateExpanded ? "▾ " : "▸ ") + "Last update  v\(lastVer)",
+            title: (lastUpdateExpanded ? "▾ " : "▸ ") + tr("Last update: v{version}", ["version": lastVer]),
             target: self, action: #selector(toggleLastUpdateNotes)
         )
         toggle.isBordered = false
@@ -365,14 +363,14 @@ final class StartupUpdater: NSObject {
 
     @objc private func toggleReleaseNotes() {
         releaseNotesExpanded.toggle()
-        releaseNotesToggle?.title = (releaseNotesExpanded ? "▾ " : "▸ ") + "Release notes"
+        releaseNotesToggle?.title = (releaseNotesExpanded ? "▾ " : "▸ ") + tr("Release notes")
         releaseNotesText?.isHidden = !releaseNotesExpanded
     }
 
     @objc private func toggleLastUpdateNotes() {
         lastUpdateExpanded.toggle()
         let lastVer = defaults?.string(forKey: "lastUpdateVersion") ?? version
-        lastUpdateToggle?.title = (lastUpdateExpanded ? "▾ " : "▸ ") + "Last update  v\(lastVer)"
+        lastUpdateToggle?.title = (lastUpdateExpanded ? "▾ " : "▸ ") + tr("Last update: v{version}", ["version": lastVer])
         lastUpdateText?.isHidden = !lastUpdateExpanded
     }
 
@@ -393,7 +391,7 @@ final class StartupUpdater: NSObject {
         busy = true
         checkButton?.isEnabled = false
         rebuildAvailableSection()
-        status?.stringValue = "Downloading and verifying the update…"
+        status?.stringValue = tr("Downloading and verifying the update…")
         Task {
             do {
                 try await installNow(update)
@@ -465,15 +463,15 @@ final class StartupUpdater: NSObject {
         let arguments = CommandLine.arguments
         if arguments.count == 3, arguments[1] == updateRecoveryFlag {
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
-            let recoveredURL = directory.appendingPathComponent("recovered")
-            let message = (try? String(contentsOf: recoveredURL, encoding: .utf8))
-                ?? pick("The previous version was started again.", "已啟動原版本。")
+            let note = try? String(contentsOf: directory.appendingPathComponent("recovered"), encoding: .utf8)
+            let reason = note.map { UpdateFailure(rawValue: $0)?.localizedDescription ?? $0 }
+            let message = [tr("The previous version was started again."), reason].compactMap { $0 }.joined(separator: "\n\n")
             if let failed = try? UpdateTransaction.read(directory) {
                 defaults?.set(failed.nextVersion, forKey: "failedUpdateVersion")
             }
             try? FileManager.default.removeItem(at: directory)
             ready()
-            showNotes(title: pick("The update was not completed", "更新未完成"), notes: message, buttons: ["OK"])
+            showNotes(title: tr("The update was not completed"), notes: message, buttons: [tr("OK")])
             return
         }
         if arguments.count == 3, arguments[1] == updateReceiptFlag {
@@ -490,7 +488,8 @@ final class StartupUpdater: NSObject {
                 defaults?.set(receipt.notes, forKey: "lastUpdateNotes")
                 defaults?.set(receipt.nextVersion, forKey: "lastUpdateVersion")
                 rebuildLastUpdateSection()
-                showNotes(title: "Updated to v\(receipt.nextVersion)", notes: receipt.notes, buttons: ["OK"])
+                showNotes(title: tr("Updated to Backtracking v{version}", ["version": receipt.nextVersion]),
+                          notes: receipt.notes, buttons: [tr("OK")])
             } else {
                 ready()
             }
@@ -520,7 +519,8 @@ final class StartupUpdater: NSObject {
 
     @objc private func showPreviousNotes() {
         let version = defaults?.string(forKey: "lastUpdateVersion") ?? self.version
-        showNotes(title: "Last update  v\(version)", notes: defaults?.string(forKey: "lastUpdateNotes") ?? "", buttons: ["OK"])
+        showNotes(title: tr("Last update: v{version}", ["version": version]),
+                  notes: defaults?.string(forKey: "lastUpdateNotes") ?? "", buttons: [tr("OK")])
     }
 
     /// Looks for a newer release. At a start it also acts on it, as the update mode says.
@@ -528,7 +528,7 @@ final class StartupUpdater: NSObject {
         guard !busy, !isTestCopy else { return }
         busy = true
         checkButton?.isEnabled = false
-        status?.stringValue = "Checking GitHub Releases…"
+        status?.stringValue = tr("Checking GitHub Releases…")
         defer { busy = false; checkButton?.isEnabled = true }
         var accepted = false
         do {
@@ -539,7 +539,7 @@ final class StartupUpdater: NSObject {
             guard let newVersion = release.version, let candidate = UpdateVersion(newVersion),
                   let current = UpdateVersion(version), candidate > current,
                   !(startup && passedOver.contains(newVersion)) else {
-                status?.stringValue = "There is no newer stable update."
+                status?.stringValue = tr("There is no newer stable update.")
                 return
             }
             let manifestAsset = try release.asset(UpdateManifest.name)
@@ -559,19 +559,20 @@ final class StartupUpdater: NSObject {
                 confirmingInstall = false
                 releaseNotesExpanded = true
                 rebuildAvailableSection()
-                status?.stringValue = "A signed update is available."
+                status?.stringValue = tr("A signed update is available.")
                 return
             }
             if preference == .automatic, let waitingUpdateFolder {
                 // Recording goes on, and a restart would clear what it holds.
-                status?.stringValue = "Downloading and verifying the update…"
+                status?.stringValue = tr("Downloading and verifying the update…")
                 try await download(update, into: waitingUpdateFolder)
-                status?.stringValue = "v\(newVersion) is downloaded. It is installed the next time Backtracking starts."
+                status?.stringValue = tr("Backtracking v{version} is downloaded. It is installed the next time Backtracking starts.",
+                                         ["version": newVersion])
                 return
             }
-            let buttons = ["Update and turn on automatic updates", "Ask again for the next version", "Stop asking"]
-            switch await ask(title: "Backtracking v\(newVersion) is available",
-                             detail: "Backtracking restarts when the update is downloaded, and begins a new capture history.",
+            let buttons = [tr("Update and turn on automatic updates"), tr("Ask again for the next version"), tr("Stop asking")]
+            switch await ask(title: tr("Backtracking v{version} is available", ["version": newVersion]),
+                             detail: tr("Backtracking restarts when the update is downloaded, and begins a new capture history."),
                              notes: update.notes, buttons: buttons) {
             case .alertFirstButtonReturn:
                 preference = .automatic
@@ -585,15 +586,14 @@ final class StartupUpdater: NSObject {
                 return
             }
             accepted = true
-            status?.stringValue = "Downloading and verifying the update…"
-            notify?("Downloading v\(newVersion). Backtracking restarts when it is ready.")
+            status?.stringValue = tr("Downloading and verifying the update…")
+            notify?(tr("Downloading Backtracking v{version}. It restarts when the update is ready.", ["version": newVersion]))
             try await installNow(update)
         } catch {
             status?.stringValue = error.localizedDescription
             if accepted {
-                notify?("The update was not completed")
-                _ = await ask(title: pick("The update was not completed", "更新未完成"),
-                              notes: error.localizedDescription, buttons: ["OK"])
+                notify?(tr("The update was not completed"))
+                _ = await ask(title: tr("The update was not completed"), notes: error.localizedDescription, buttons: [tr("OK")])
             }
         }
     }
@@ -796,7 +796,7 @@ private func applyUpdate(at directory: URL) {
     let lockURL = installed.deletingLastPathComponent().appendingPathComponent(".Backtracking-update.lock")
     let lock = open(lockURL.path, O_CREAT | O_NOFOLLOW | O_RDWR, S_IRUSR | S_IWUSR)
     guard lock >= 0 else {
-        keepTransactionDir = startAgain(originalBinary, directory, note: UpdateFailure.installation.localizedDescription)
+        keepTransactionDir = startAgain(originalBinary, directory, note: UpdateFailure.installation.rawValue)
         return
     }
     defer { close(lock) }
@@ -847,16 +847,13 @@ private func applyUpdate(at directory: URL) {
         }
         throw UpdateFailure.installation
     } catch {
-        var recoveryNote = error.localizedDescription
+        let recoveryNote = (error as? UpdateFailure)?.rawValue ?? error.localizedDescription
         if swapped, let replacementDirectory {
             let backup = replacementDirectory.appendingPathComponent("Backtracking.app")
             do { try swap(installed, backup) }
             catch {
                 preserveBackup = true
-                recoveryNote = pick("The previous version could not be restored. Its backup is at \(backup.path).",
-                                    "無法還原原版本。備份位於 \(backup.path)。")
-                    + "\n\(error.localizedDescription)"
-                fputs("\(recoveryNote)\n", stderr)
+                fputs("The previous version could not be restored. Its backup is at \(backup.path).\n\(error.localizedDescription)\n", stderr)
                 return
             }
         }
@@ -864,11 +861,10 @@ private func applyUpdate(at directory: URL) {
     }
 }
 
-/// Starts the version that is still installed, which says why. True means that it reads and removes
-/// the folder.
+/// Starts the version that is still installed, which says why: `note` is an `UpdateFailure` or what
+/// the system says. True means that it reads and removes the folder.
 private func startAgain(_ binary: URL, _ directory: URL, note: String) -> Bool {
-    let text = pick("The previous version was started again.", "已啟動原版本。") + "\n\n\(note)"
-    if (try? Data(text.utf8).write(to: directory.appendingPathComponent("recovered"), options: .atomic)) != nil,
+    if (try? Data(note.utf8).write(to: directory.appendingPathComponent("recovered"), options: .atomic)) != nil,
        (try? launch(binary, [updateRecoveryFlag, directory.path])) != nil { return true }
     _ = try? launch(binary, [skipUpdateFlag])
     return false

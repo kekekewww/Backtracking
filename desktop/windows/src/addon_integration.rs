@@ -458,7 +458,7 @@ fn test_tone_child() {
     wait_for(
         || {
             controller.poll();
-            controller.source_status(0) == Some("Add-on is stopped")
+            controller.source_status(0) == Some("The add-on is stopped")
         },
         "stopped source status",
     );

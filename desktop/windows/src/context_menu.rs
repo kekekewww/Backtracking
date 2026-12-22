@@ -5,6 +5,7 @@
 
 use std::ptr::null;
 
+use backtracking_ui::text::Language;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HMENU, MF_CHECKED, MF_GRAYED,
@@ -70,11 +71,11 @@ pub(crate) enum Transport {
 }
 
 impl Transport {
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Pause => "Pause",
-            Self::Resume => "Resume",
-            Self::Retry => "Retry capture",
+            Self::Pause => language.tr("Pause capture"),
+            Self::Resume => language.tr("Resume capture"),
+            Self::Retry => language.tr("Retry capture"),
         }
     }
 }
@@ -89,8 +90,6 @@ pub(crate) struct State {
     /// The window shows more than one row, so rows can be edited on their own.
     pub(crate) several_rows: bool,
     pub(crate) separate_rows: bool,
-    /// The item's words in the window's language ("Edit separately").
-    pub(crate) separate_label: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +124,7 @@ impl Entry {
 /// `shortcut` names the current key of a command, if it has one.
 pub(crate) fn entries(
     state: State,
+    language: Language,
     shortcut: impl Fn(WindowCommand) -> Option<String>,
 ) -> Vec<Entry> {
     let item = |command, label, checked, enabled| Entry::Item {
@@ -138,34 +138,44 @@ pub(crate) fn entries(
     vec![
         item(
             WindowCommand::ToggleCapture,
-            state.transport.label(),
+            state.transport.label(language),
             false,
             capture,
         ),
-        item(WindowCommand::Clear, "Clear", false, capture),
-        item(WindowCommand::SaveSnapshot, "Save snapshot", false, capture),
+        item(
+            WindowCommand::Clear,
+            language.tr("Clear capture"),
+            false,
+            capture,
+        ),
+        item(
+            WindowCommand::SaveSnapshot,
+            language.tr("Save snapshot"),
+            false,
+            capture,
+        ),
         Entry::Separator,
         item(
             WindowCommand::SeparateLanes,
-            state.separate_label,
+            language.tr("Edit separately"),
             state.several_rows && state.separate_rows,
             state.several_rows,
         ),
         item(
             WindowCommand::WaveformOnly,
-            "Show waveform only",
+            language.tr("Show waveform only"),
             state.waveform_only,
             true,
         ),
         item(
             WindowCommand::KeepOnTop,
-            "Keep on top",
+            language.tr("Keep on top"),
             state.keep_on_top,
             true,
         ),
         Entry::Separator,
-        item(WindowCommand::Options, "Options…", false, true),
-        item(WindowCommand::Quit, "Quit", false, true),
+        item(WindowCommand::Options, language.tr("Options…"), false, true),
+        item(WindowCommand::Quit, language.tr("Quit"), false, true),
     ]
 }
 
@@ -248,7 +258,7 @@ pub(crate) fn show(window: &Window, entries: &[Entry]) -> Option<WindowCommand> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, State, Transport, WindowCommand};
+    use super::{Entry, Language, State, Transport, WindowCommand};
     use crate::hotkeys::{Action, Hotkeys};
 
     fn state() -> State {
@@ -259,7 +269,6 @@ mod tests {
             keep_on_top: false,
             several_rows: true,
             separate_rows: false,
-            separate_label: "Edit separately",
         }
     }
 
@@ -275,7 +284,7 @@ mod tests {
     }
 
     fn entries(state: State) -> Vec<Entry> {
-        super::entries(state, shortcuts(&Hotkeys::defaults()))
+        super::entries(state, Language::English, shortcuts(&Hotkeys::defaults()))
     }
 
     fn texts(entries: &[Entry]) -> Vec<String> {
@@ -306,8 +315,8 @@ mod tests {
         assert_eq!(
             texts(&entries(state())),
             [
-                "Pause\tSpace",
-                "Clear\tDelete",
+                "Pause capture\tSpace",
+                "Clear capture\tDelete",
                 "Save snapshot",
                 "-",
                 "Edit separately\tRight Ctrl",
@@ -341,8 +350,8 @@ mod tests {
     #[test]
     fn transport_item_names_what_it_will_do_and_toggles_show_their_state() {
         for (transport, label) in [
-            (Transport::Pause, "Pause"),
-            (Transport::Resume, "Resume"),
+            (Transport::Pause, "Pause capture"),
+            (Transport::Resume, "Resume capture"),
             (Transport::Retry, "Retry capture"),
         ] {
             let entries = entries(State {
@@ -420,11 +429,7 @@ mod tests {
             item(&one, WindowCommand::SeparateLanes),
             (label, false, false)
         );
-        // The label is the window's own.
-        let other = entries(State {
-            separate_label: "分開編輯",
-            ..state()
-        });
-        assert_eq!(item(&other, WindowCommand::SeparateLanes).0, "分開編輯");
+        let chinese = super::entries(state(), Language::TraditionalChinese, |_| None);
+        assert_eq!(item(&chinese, WindowCommand::SeparateLanes).0, "分開編輯");
     }
 }

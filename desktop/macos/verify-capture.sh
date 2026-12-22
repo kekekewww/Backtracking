@@ -37,58 +37,66 @@ enum Verify {
                 exit(1)
             }
         }
-        // A failed check exits with status 1 and its message, never a crash report.
-        do {
-            try checks()
-        } catch let error as VerificationError {
-            fputs("Verification failed: \(error.message)\n", stderr)
-            exit(1)
-        } catch {
-            fputs("Verification failed: \(error)\n", stderr)
-            exit(1)
-        }
+        // Failed checks exit with status 1 and their messages, never a crash report.
+        let failures = checks()
+        for failure in failures { fputs("Verification failed: \(failure)\n", stderr) }
+        if !failures.isEmpty { exit(1) }
     }
 
+    /// Every check runs, so that one run names each one that fails.
     @MainActor
-    static func checks() throws {
-        try verifyMacCaptureRouting()
-        try verifyMacOptions()
-        try verifyMacTestCopyIsolation()
-        try verifyMacFlagDragKeepsRows()
-        try verifyMacChipToolTips()
-        try verifyMacCrossSourceEdgeScroll()
-        try verifyMacChannelLimit()
-        try verifyMacChannelCountsAgree()
-        try verifyMacChannelLimitCaptureRefused()
-        try verifyMacLookGradient()
-        try verifyMacControlPauseHolds()
-        try verifyMacLookUpdatesKeepControls()
-        try verifyMacSnapshotRebuilds()
-        try verifyMacHiddenPagesCatchUp()
-        try verifyMacFrequencyRows()
-        try verifyMacAddonSettingControls()
-        try verifyMacAddonCaptureStatus()
-        try verifyMacSavedFileLanes()
-        try verifyMacRowsAcrossGroups()
-        try verifyMacPreviewPlan()
-        try verifyMacEmptyGroupKeepsBed()
-        try verifyMacTerminationSaves()
-        try verifyFrequencyColors()
-        try verifyRecorderHotkeys()
-        try verifyRowStackAndActivity()
-        try verifySilenceWatch()
-        try verifyThemeAndReadability()
-        try verifyStageBAddonsAndLook()
-        try AddonHostClient.verifyTicketCompletions()
-        try AddonHostClient.verifyControlGate()
-        try verifyMacControlBatchSnapshotSync()
-        try verifyMacClipExportedAtExportRate()
-        try verifyMacSelectWaitsForFreeze()
-        try verifyMacSelectTakesNewestAudio()
-        try verifyMacSourceChannelChange()
-        try verifyMacControlSaveReply()
-        try verifyMacSavedFilesReadHeadersOnly()
-        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
+    static func checks() -> [String] {
+        var passed: [String] = [], failures: [String] = []
+        func check(_ name: String, _ body: @MainActor () throws -> Void) {
+            do {
+                try body()
+                passed.append(name)
+            } catch let error as VerificationError {
+                failures.append("\(name): \(error.message)")
+            } catch {
+                failures.append("\(name): \(error)")
+            }
+        }
+        check("capture routing", verifyMacCaptureRouting)
+        check("Options pages", verifyMacOptions)
+        check("languages", verifyMacLanguages)
+        check("test copy isolation", verifyMacTestCopyIsolation)
+        check("flag drags keep their rows", verifyMacFlagDragKeepsRows)
+        check("chip tooltips", verifyMacChipToolTips)
+        check("edge scroll across sources", verifyMacCrossSourceEdgeScroll)
+        check("channel limit", verifyMacChannelLimit)
+        check("channel counts agree", verifyMacChannelCountsAgree)
+        check("captures past the channel limit", verifyMacChannelLimitCaptureRefused)
+        check("look gradients", verifyMacLookGradient)
+        check("add-on pauses hold", verifyMacControlPauseHolds)
+        check("look updates keep controls", verifyMacLookUpdatesKeepControls)
+        check("snapshot rebuilds", verifyMacSnapshotRebuilds)
+        check("hidden pages catch up", verifyMacHiddenPagesCatchUp)
+        check("frequency rows", verifyMacFrequencyRows)
+        check("add-on setting controls", verifyMacAddonSettingControls)
+        check("add-on capture status", verifyMacAddonCaptureStatus)
+        check("lanes of saved files", verifyMacSavedFileLanes)
+        check("rows across channel groups", verifyMacRowsAcrossGroups)
+        check("preview plan", verifyMacPreviewPlan)
+        check("an empty group keeps the bed", verifyMacEmptyGroupKeepsBed)
+        check("saves at exit", verifyMacTerminationSaves)
+        check("frequency colors", verifyFrequencyColors)
+        check("hotkeys", verifyRecorderHotkeys)
+        check("row layout and silent channels", verifyRowStackAndActivity)
+        check("silence of a capture that is not allowed", verifySilenceWatch)
+        check("look readability", verifyThemeAndReadability)
+        check("add-on host and looks", verifyStageBAddonsAndLook)
+        check("ticket completions", AddonHostClient.verifyTicketCompletions)
+        check("control grants", AddonHostClient.verifyControlGate)
+        check("the window follows control requests", verifyMacControlBatchSnapshotSync)
+        check("rates of exported clips", verifyMacClipExportedAtExportRate)
+        check("a selection waits for its copy", verifyMacSelectWaitsForFreeze)
+        check("a selection takes the newest audio", verifyMacSelectTakesNewestAudio)
+        check("sources with other channels", verifyMacSourceChannelChange)
+        check("replies to a save", verifyMacControlSaveReply)
+        check("saved files are read by their headers", verifyMacSavedFilesReadHeadersOnly)
+        print("Passed on macOS: \(passed.joined(separator: ", ")).")
+        return failures
     }
 
     static func verifyFrequencyColors() throws {
@@ -368,11 +376,14 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D BACKTRACKING_CAP
   -import-objc-header "$source_dir/BacktrackingBridging.h" \
   "$source_dir/BacktrackingApp.swift" "$source_dir/SystemAudioTap.swift" "$source_dir/StartupUpdater.swift" \
   "$source_dir/FrequencyWaveform.swift" "$source_dir/RecorderHotkeys.swift" "$source_dir/TestCopy.swift" \
-  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" \
+  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" "$source_dir/Localization.swift" \
   "$scratch/Verify.swift" "$target_dir/$rust_target/release/libbacktracking_addon_host.a" \
   -framework AppKit -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
   -framework ServiceManagement -framework Carbon -framework CoreGraphics -o "$scratch/verify"
-"$scratch/verify"
+# The app has the Chinese texts inside; this bare program reads the file they come from.
+export BACKTRACKING_VERIFY_STRINGS="$repo_dir/crates/backtracking-ui/text/zh-Hant.strings"
+failed=0
+"$scratch/verify" || failed=1
 # N1: rebuilding an Options page under a field being typed into, then changing category, in a
 # child that exits 11 on a crash instead of leaving a crash report.
 for step in rebuild close-reopen end-editing typed-values deferred sources-name open-list key-loop switch-while-typing switch-unchanged not-a-number resting-keyboard aborted-name; do
@@ -380,8 +391,9 @@ for step in rebuild close-reopen end-editing typed-values deferred sources-name 
   "$scratch/verify" --options-rebuild "$step" || status=$?
   if [[ $status -ne 0 ]]; then
     printf 'Options rebuild check (%s) ended with status %s\n' "$step" "$status" >&2
-    exit 1
+    failed=1
   fi
 done
-printf 'Options rebuild checks passed.\n'
-bash "$source_dir/tests/make-test-copy-tests.sh"
+bash "$source_dir/tests/make-test-copy-tests.sh" || failed=1
+if [[ $failed -ne 0 ]]; then exit 1; fi
+printf 'All macOS checks passed.\n'

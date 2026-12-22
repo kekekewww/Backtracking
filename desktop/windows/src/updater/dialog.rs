@@ -7,10 +7,9 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_OK, MessageBoxW};
 
-use semver::Version;
+use backtracking_ui::text::{tr, tr_with};
 
 use super::Available;
-use crate::messages::{chinese, pick};
 
 const ENABLE: i32 = 101;
 const DEFER: i32 = 102;
@@ -29,46 +28,31 @@ fn wide(value: &str) -> Vec<u16> {
         .collect()
 }
 
-fn available(version: &Version) -> String {
-    if chinese() {
-        format!("有新版本 v{version}")
-    } else {
-        format!("Backtracking v{version} is available")
-    }
-}
-
 /// The two labels of the switch that shows and hides the release notes.
 fn notes_switch() -> (Vec<u16>, Vec<u16>) {
     (
-        wide(pick(
-            "Show the GitHub Release notes",
-            "顯示 GitHub Release 更新內容",
-        )),
-        wide(pick(
-            "Hide the GitHub Release notes",
-            "收合 GitHub Release 更新內容",
-        )),
+        wide(tr("Show the GitHub Release notes")),
+        wide(tr("Hide the GitHub Release notes")),
     )
 }
 
 pub(super) fn ask(update: &Available) -> Consent {
-    let title = wide(pick("Backtracking update", "Backtracking 更新"));
-    let heading = available(&update.version);
+    let title = wide(tr("Backtracking update"));
+    let heading = tr_with(
+        "Backtracking v{version} is available",
+        &[("version", &update.version)],
+    );
     let question = wide(&heading);
     let message = wide(&format!(
         "{}\n\n{}",
-        pick(
-            "Backtracking will then check for verified updates and install them each time it starts.",
-            "同意後，Backtracking 會在每次啟動時自動檢查並安裝已驗證的更新。",
+        tr(
+            "Backtracking will then check for verified updates and install them each time it starts."
         ),
         preview(&update.notes)
     ));
-    let enable = wide(pick(
-        "Update and turn on automatic updates",
-        "更新並啟用自動更新",
-    ));
-    let defer = wide(pick("Ask again for the next version", "下個版本再提示"));
-    let never = wide(pick("Stop asking", "不再顯示更新詢問"));
+    let enable = wide(tr("Update and turn on automatic updates"));
+    let defer = wide(tr("Ask again for the next version"));
+    let never = wide(tr("Stop asking"));
     let details = wide(&update.notes);
     let (expand, collapse) = notes_switch();
     let buttons = [
@@ -103,10 +87,7 @@ pub(super) fn ask(update: &Available) -> Consent {
     if status < 0 {
         let message = wide(&format!(
             "{heading}\n{}\n\n{}",
-            pick(
-                "Update now and turn on automatic updates?",
-                "是否更新並啟用自動更新？",
-            ),
+            tr("Update now and turn on automatic updates?"),
             update.notes.chars().take(1200).collect::<String>()
         ));
         let action = unsafe {
@@ -133,16 +114,13 @@ pub(super) fn ask(update: &Available) -> Consent {
 }
 
 pub(super) fn completed(version: &str, notes: &str) {
-    let heading = format!(
-        "{} v{version}",
-        pick("Updated to Backtracking", "已更新至 Backtracking")
+    let heading = tr_with(
+        "Updated to Backtracking v{version}",
+        &[("version", &version)],
     );
     let content = format!(
         "{}\n\n{}",
-        pick(
-            "The new version started successfully.",
-            "Backtracking 已成功啟動新版。",
-        ),
+        tr("The new version started successfully."),
         preview(notes)
     );
     notice(&heading, &content, Some(notes));
@@ -150,7 +128,7 @@ pub(super) fn completed(version: &str, notes: &str) {
 
 pub(super) fn recovered(message: &str) {
     notice(
-        pick("The update was not completed", "更新未完成"),
+        tr("The update was not completed"),
         message,
         None,
     );
@@ -166,7 +144,7 @@ fn preview(notes: &str) -> String {
 }
 
 fn notice(heading: &str, content: &str, notes: Option<&str>) {
-    let title = wide(pick("Backtracking update", "Backtracking 更新"));
+    let title = wide(tr("Backtracking update"));
     let heading = wide(heading);
     let content = wide(content);
     let notes = notes.map(wide);

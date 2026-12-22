@@ -9,6 +9,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use backtracking_core::PreviewSlot;
+#[cfg(feature = "editor")]
+use backtracking_ui::text::tr;
 use nice_plug::audio_setup::ProcessMode;
 use nice_plug::prelude::*;
 
@@ -36,6 +38,12 @@ const fn layout(
         names,
         ..AudioIOLayout::const_default()
     }
+}
+
+/// Without the editor there is no window to show a text in.
+#[cfg(not(feature = "editor"))]
+fn tr(english: &'static str) -> &'static str {
+    english
 }
 
 struct Backtracking {

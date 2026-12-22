@@ -89,6 +89,7 @@ use backtracking_core::Lane;
 use eframe::egui;
 
 use super::commands::{Action as WindowAction, Ran};
+use super::text::{Language, Words};
 use super::{OptionsSection, Recorder, hotkeys_page};
 use crate::controller::{CaptureSource, Controller};
 use crate::hotkeys::{Action, Binding};
@@ -199,8 +200,11 @@ fn options_page(name: &str) -> Result<OptionsSection, String> {
     let wanted: String = name.trim().to_ascii_lowercase().replace('-', "");
     OptionsSection::ALL
         .iter()
-        .find(|(_, label)| label.to_ascii_lowercase().replace('-', "") == wanted)
-        .map(|(section, _)| *section)
+        .copied()
+        .find(|page| {
+            let title = page.title(Language::English).to_ascii_lowercase();
+            title.replace('-', "") == wanted
+        })
         .ok_or_else(|| format!("{name} is not an Options page"))
 }
 
@@ -252,7 +256,7 @@ fn write_picture(output: &Path, image: &egui::ColorImage) -> PictureResult {
 /// ignoring case.
 fn source_named(choices: &[CaptureSource], name: &str) -> Option<CaptureSource> {
     let wanted = name.trim().to_lowercase();
-    let label = |source: &&CaptureSource| source.label().to_lowercase();
+    let label = |source: &&CaptureSource| source.label(Language::English).to_lowercase();
     choices
         .iter()
         .find(|source| label(source) == wanted)
@@ -954,7 +958,7 @@ impl Recorder {
                 let result =
                     self.hotkeys_page
                         .set_bindings(*action, bindings, &mut self.hotkeys, global);
-                result.map_err(|error| super::Language::current().hotkey_problem(error))?;
+                result.map_err(|error| Language::current().hotkey_problem(error))?;
                 self.save_hotkeys();
                 ctx.request_repaint();
             }
@@ -1064,7 +1068,7 @@ impl Recorder {
                 Err(error) => notes.push(format!("drag-prepare: {}: {error}", path.display())),
             }
         }
-        let status = file.saved_message(super::Language::current(), false);
+        let status = file.saved_message(Language::current(), false);
         if let Some(harness) = self.harness.as_mut() {
             harness.note(format!("drag-prepare: {} files", file.paths.len()));
             harness.note_saved(&copied);

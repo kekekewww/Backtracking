@@ -2,7 +2,7 @@
 
 ## 使用方式
 
-桌面版可在 **Options → Updates** 查看目前版本、選擇更新方式（**Ask before installing**、**Automatically update at startup** 或 **Check manually**）、手動檢查，以及重看上次更新內容。第一次遇到已簽署的新版會顯示 GitHub Release 說明。**Ask again for the next version** 只跳過當前版本，**Stop asking** 則改為手動檢查。macOS 版啟動時先開始錄音，再檢查更新；自動更新在背景下載，下次啟動時才安裝，不會清除已錄的歷史。Windows 版啟動時先處理更新，再開始錄音。離線、檢查逾時或更新失敗時會繼續使用目前版本。較新的 Release 沒有附上已簽署的更新檔時，Windows 版會在 Options 註明新版本，請從 GitHub Releases 下載並覆蓋安裝。
+桌面版可在 **選項 → 更新／Options → Updates** 查看目前版本、選擇更新方式（**安裝前先詢問／Ask before installing**、**啟動時自動更新／Automatically update at startup** 或 **手動檢查／Check manually**）、手動檢查，以及重看上次更新內容。第一次遇到已簽署的新版會顯示 GitHub Release 說明。**下個版本再提示／Ask again for the next version** 只跳過當前版本，**不再顯示更新詢問／Stop asking** 則改為手動檢查。macOS 版啟動時先開始錄音，再檢查更新；自動更新在背景下載，下次啟動時才安裝，不會清除已錄的歷史。Windows 版啟動時先處理更新，再開始錄音。離線、檢查逾時或更新失敗時會繼續使用目前版本。較新的 Release 沒有附上已簽署的更新檔時，Windows 版會在「選項」註明新版本，請從 GitHub Releases 下載並覆蓋安裝。
 
 第一次使用需手動安裝已內建發行公鑰的版本。後續可由更新器從 GitHub Release 下載並驗證對應平台的更新檔。
 

@@ -6,11 +6,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use backtracking_ui::text::{tr, tr_with};
 use ed25519_dalek::VerifyingKey;
 use eframe::egui;
 use semver::Version;
 
-use crate::messages::pick;
+use crate::messages::failed;
 use crate::update_protocol::{
     ARTIFACT, MANIFEST, MAX_MANIFEST, Manifest, Mode, Policy, Release, SIGNATURE, hex_array,
     stable_version,
@@ -66,7 +67,7 @@ fn get_asset(
 }
 
 fn check() -> Result<Found, String> {
-    let key = key().ok_or("This build does not have a trusted update signing key.")?;
+    let key = key().ok_or_else(|| tr("This build does not have a trusted update signing key."))?;
     let deadline = Instant::now() + CHECK_TIMEOUT;
     let bytes = http::get(
         "api.github.com",
@@ -75,9 +76,9 @@ fn check() -> Result<Found, String> {
         deadline,
     )?;
     let release: Release = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Could not read the GitHub Release: {error}"))?;
+        .map_err(failed("Could not read the GitHub Release"))?;
     let current =
-        stable_version(CURRENT).ok_or("The installed Backtracking version is invalid.")?;
+        stable_version(CURRENT).ok_or_else(|| tr("The installed Backtracking version is invalid."))?;
     let Some(version) = release.update_version(&current) else {
         return Ok(Found::Nothing);
     };
@@ -91,7 +92,7 @@ fn check() -> Result<Found, String> {
         .body
         .filter(|body| !body.trim().is_empty())
         .map(|body| body.chars().take(MAX_NOTES).collect())
-        .unwrap_or_else(|| pick("This release has no notes.", "這個版本沒有附上更新內容。").into());
+        .unwrap_or_else(|| tr("This release has no notes.").into());
     Ok(Found::Signed(Available {
         version,
         notes,
@@ -125,7 +126,7 @@ fn timed<T: Send + 'static>(
         .map_err(|error| error.to_string())?;
     receive
         .recv_timeout(limit)
-        .map_err(|_| "The update request timed out.")?
+        .map_err(|_| tr("The update request timed out."))?
 }
 
 pub(crate) fn run_helper() -> Result<bool, String> {
@@ -167,10 +168,7 @@ pub(crate) fn install_before_start() -> bool {
         if let Err(error) = install::save_state(POLICY, &policy) {
             dialog::recovered(&format!(
                 "{}\n\n{error}",
-                pick(
-                    "Could not save the update preference.",
-                    "無法儲存更新偏好設定。"
-                )
+                tr("Could not save the update preference.")
             ));
             return false;
         }
@@ -231,7 +229,7 @@ impl UpdateOptions {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
                 self.work = None;
-                self.message = "The update worker did not complete.".into();
+                self.message = tr("The update did not finish.").into();
                 return false;
             }
         };
@@ -240,14 +238,18 @@ impl UpdateOptions {
             Work::Checked(Ok(found)) => {
                 self.confirm = false;
                 (self.available, self.message) = match found {
-                    Found::Signed(update) => (Some(update), "A signed update is available.".into()),
+                    Found::Signed(update) => {
+                        (Some(update), tr("A signed update is available.").into())
+                    }
                     Found::ByHand(version) => (
                         None,
-                        format!(
-                            "Backtracking v{version} is available. Download it from GitHub Releases and install it over this version."
+                        tr_with(
+                            "Backtracking v{version} is available. Download it from GitHub \
+                             Releases and install it over this version.",
+                            &[("version", &version)],
                         ),
                     ),
-                    Found::Nothing => (None, "There is no newer stable update.".into()),
+                    Found::Nothing => (None, tr("There is no newer stable update.").into()),
                 };
             }
             Work::Checked(Err(error)) | Work::Installed(Err(error)) => self.message = error,
@@ -259,7 +261,7 @@ impl UpdateOptions {
     fn start_work(
         &mut self,
         ctx: &egui::Context,
-        label: &str,
+        label: &'static str,
         operation: impl FnOnce() -> Work + Send + 'static,
     ) {
         let (send, receive) = mpsc::sync_channel(1);
@@ -274,7 +276,9 @@ impl UpdateOptions {
                 self.work = Some(receive);
                 self.message = label.into();
             }
-            Err(error) => self.message = format!("Could not start the update worker: {error}"),
+            Err(error) => {
+                self.message = tr_with("Could not start the update: {error}", &[("error", &error)]);
+            }
         }
     }
 
@@ -282,28 +286,31 @@ impl UpdateOptions {
         if self.poll() {
             return true;
         }
-        ui.label(format!("Installed version  v{CURRENT}"));
+        ui.label(tr_with(
+            "Installed version: v{version}",
+            &[("version", &CURRENT)],
+        ));
         if key().is_none() {
-            ui.label("Automatic updates are unavailable for this build. Install a signed release to enable them.");
-            ui.hyperlink_to("Open GitHub Releases", RELEASES);
+            ui.label(tr("Automatic updates are unavailable for this build. Install a signed release to enable them."));
+            ui.hyperlink_to(tr("Open GitHub Releases"), RELEASES);
             return false;
         }
 
         let mut mode = self.policy.mode;
         egui::ComboBox::from_id_salt("startup-update-mode")
             .selected_text(match mode {
-                Mode::Ask => "Ask before installing",
-                Mode::Automatic => "Automatically update at startup",
-                Mode::Manual => "Check manually",
+                Mode::Ask => tr("Ask before installing"),
+                Mode::Automatic => tr("Automatically update at startup"),
+                Mode::Manual => tr("Check manually"),
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, Mode::Ask, "Ask before installing");
+                ui.selectable_value(&mut mode, Mode::Ask, tr("Ask before installing"));
                 ui.selectable_value(
                     &mut mode,
                     Mode::Automatic,
-                    "Automatically update at startup",
+                    tr("Automatically update at startup"),
                 );
-                ui.selectable_value(&mut mode, Mode::Manual, "Check manually");
+                ui.selectable_value(&mut mode, Mode::Manual, tr("Check manually"));
             });
         if mode != self.policy.mode {
             let policy = Policy {
@@ -312,42 +319,53 @@ impl UpdateOptions {
             };
             match install::save_state(POLICY, &policy) {
                 Ok(()) => self.policy = policy,
-                Err(error) => self.message = format!("Could not save update preferences: {error}"),
+                Err(error) => {
+                    self.message =
+                        tr_with("Could not save settings: {error}", &[("error", &error)]);
+                }
             }
         }
 
         if ui
-            .add_enabled(self.work.is_none(), egui::Button::new("Check for updates"))
+            .add_enabled(
+                self.work.is_none(),
+                egui::Button::new(tr("Check for updates")),
+            )
             .clicked()
         {
-            self.start_work(ui.ctx(), "Checking GitHub Releases…", || {
+            self.start_work(ui.ctx(), tr("Checking GitHub Releases…"), || {
                 Work::Checked(timed(CHECK_TIMEOUT, check))
             });
         }
 
         let mut start = false;
         if let Some(update) = &self.available {
-            ui.label(format!("Available version  v{}", update.version));
-            egui::CollapsingHeader::new("Release notes")
+            ui.label(tr_with(
+                "Available version: v{version}",
+                &[("version", &update.version)],
+            ));
+            egui::CollapsingHeader::new(tr("Release notes"))
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.label(&update.notes);
                 });
             if self.confirm {
-                ui.label("Backtracking will restart and begin a new capture history.");
+                ui.label(tr(
+                    "Backtracking will restart and begin a new capture history.",
+                ));
                 ui.horizontal(|ui| {
                     start = ui
                         .add_enabled(
                             self.work.is_none(),
-                            egui::Button::new("Install and restart"),
+                            egui::Button::new(tr("Install and restart")),
                         )
                         .clicked();
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         self.confirm = false;
                     }
                 });
             } else if ui
-                .add_enabled(self.work.is_none(), egui::Button::new("Update now…"))
+                .add_enabled(self.work.is_none(), egui::Button::new(tr("Update now…")))
                 .clicked()
             {
                 self.confirm = true;
@@ -357,7 +375,7 @@ impl UpdateOptions {
             self.confirm = false;
             self.start_work(
                 ui.ctx(),
-                "Downloading and verifying the update…",
+                tr("Downloading and verifying the update…"),
                 move || {
                     Work::Installed(
                         timed(DOWNLOAD_TIMEOUT, move || download(update))
@@ -370,11 +388,12 @@ impl UpdateOptions {
             ui.label(&self.message);
         }
         if let Some(last) = &self.last_update {
-            egui::CollapsingHeader::new(format!("Last update  v{}", last.version)).show(ui, |ui| {
-                ui.label(&last.notes);
-            });
+            let title = tr_with("Last update: v{version}", &[("version", &last.version)]);
+            egui::CollapsingHeader::new(title)
+                .id_salt("last-update")
+                .show(ui, |ui| ui.label(&last.notes));
         }
-        ui.hyperlink_to("Open GitHub Releases", RELEASES);
+        ui.hyperlink_to(tr("Open GitHub Releases"), RELEASES);
         false
     }
 }

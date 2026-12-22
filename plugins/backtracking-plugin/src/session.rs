@@ -588,8 +588,10 @@ impl Session {
         let Some(SnapshotWriter { jobs, .. }) = &*writer else { return };
         if let Err(error) = jobs.try_send(job) {
             self.report_snapshot(epoch, range, match error {
-                TrySendError::Full(_) => std::io::Error::other("others are still being saved"),
-                TrySendError::Disconnected(_) => std::io::Error::other("saving has stopped"),
+                TrySendError::Full(_) => std::io::Error::other(crate::tr(
+                    "Other snapshots are still being saved",
+                )),
+                TrySendError::Disconnected(_) => std::io::Error::other(crate::tr("Saving has stopped")),
             });
         }
     }
@@ -1765,7 +1767,7 @@ impl SenderWorker {
                 SnapshotAttempt::Ready(job) => session.queue_snapshot(job),
                 SnapshotAttempt::Empty => {
                     *session.snapshot_result.lock().unwrap_or_else(|error| error.into_inner()) =
-                        Some((epoch, 0..0, Err("No captured audio to save yet.".into())));
+                        Some((epoch, 0..0, Err(crate::tr("No audio captured yet.").into())));
                 }
                 SnapshotAttempt::Pending => unreachable!("full history snapshots never await a gesture"),
             }

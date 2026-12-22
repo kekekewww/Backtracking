@@ -19,7 +19,7 @@ use backtracking_ui::{
 use eframe::egui::{self, Color32, Stroke};
 use serde_json::Value;
 
-use super::text::Language;
+use super::text::{Language, Words, tr};
 use crate::addons::{
     AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState, InspectedPackage,
 };
@@ -93,7 +93,9 @@ pub(super) fn paint_drop_hint(ctx: &egui::Context, accent: Color32, language: La
     );
     let font = egui::FontId::proportional(if rect.height() < 120.0 { 13.0 } else { 17.0 });
     let galley = painter.layout(
-        language.drop_to_review().to_owned(),
+        language
+            .tr("Drop to review this add-on before it is installed")
+            .to_owned(),
         font,
         Color32::from_gray(235),
         (rect.width() - 24.0).max(40.0),
@@ -123,21 +125,39 @@ pub(super) enum Tone {
 /// What an add-on is doing, in plain words.
 pub(super) fn state_words(language: Language, state: &AddonState, enabled: bool) -> (Tone, String) {
     match state {
-        AddonState::Running => (Tone::Running, language.state_running().into()),
-        AddonState::Starting => (Tone::Busy, language.state_starting().into()),
-        AddonState::Stopping => (Tone::Busy, language.state_stopping().into()),
-        AddonState::Stopped if enabled => (Tone::Off, language.state_stopped().into()),
-        AddonState::Stopped => (Tone::Off, language.state_off().into()),
-        AddonState::NotResponding => (Tone::Problem, language.state_not_responding().into()),
-        AddonState::Failed(reason) => (Tone::Problem, language.state_failed(reason)),
-        AddonState::BrokenPackage(reason) => (Tone::Problem, language.state_broken(reason)),
+        AddonState::Running => (Tone::Running, language.tr("Running").into()),
+        AddonState::Starting => (Tone::Busy, language.tr("Starting…").into()),
+        AddonState::Stopping => (Tone::Busy, language.tr("Stopping…").into()),
+        AddonState::Stopped if enabled => (Tone::Off, language.tr("Stopped").into()),
+        AddonState::Stopped => (Tone::Off, language.tr("Off").into()),
+        AddonState::NotResponding => (
+            Tone::Problem,
+            language
+                .tr("Not responding: it did not connect within 10 seconds, so it was stopped.")
+                .into(),
+        ),
+        AddonState::Failed(reason) => (
+            Tone::Problem,
+            language.tr_with(
+                "Stopped because of a problem: {reason}",
+                &[("reason", &reason)],
+            ),
+        ),
+        AddonState::BrokenPackage(reason) => (
+            Tone::Problem,
+            language.tr_with("Broken package: {reason}", &[("reason", &reason)]),
+        ),
     }
 }
 
 /// One line for each capability the manifest declares.
 pub(super) fn capability_lines(language: Language, manifest: &Manifest) -> Vec<String> {
     if manifest.capabilities.is_empty() {
-        return vec![language.no_capabilities().to_owned()];
+        return vec![
+            language
+                .tr("Nothing beyond running its program.")
+                .to_owned(),
+        ];
     }
     manifest
         .capabilities
@@ -384,7 +404,7 @@ fn reply_state<T>(reply: &AddonReply<T>) -> Option<Result<T, String>> {
         Ok(result) => Some(result),
         Err(mpsc::TryRecvError::Empty) => None,
         Err(mpsc::TryRecvError::Disconnected) => {
-            Some(Err("The add-on manager stopped answering".into()))
+            Some(Err(tr("The add-on manager stopped answering").into()))
         }
     }
 }
@@ -417,7 +437,7 @@ impl AddonsPage {
                 }
                 (Purpose::Start, Err(reason)) => {
                     self.problems
-                        .insert((id, ADDON_KEY.into()), language.could_not_start(&reason));
+                        .insert((id, ADDON_KEY.into()), language.tr_with("Could not start it: {reason}", &[("reason", &reason)]));
                 }
                 (Purpose::Switch { on }, Err(reason)) => {
                     self.problems.insert(
@@ -439,7 +459,7 @@ impl AddonsPage {
                     // The control goes back to the value the host holds.
                     self.drafts.remove(&(id.clone(), key.clone()));
                     self.problems
-                        .insert((id, key), language.could_not_change(&label, &reason));
+                        .insert((id, key), language.tr_with("Could not change {label}: {reason}", &[("label", &label), ("reason", &reason)]));
                 }
                 (Purpose::Action { action, .. }, Ok(())) => {
                     self.problems.remove(&(id, format!("action:{action}")));
@@ -447,7 +467,10 @@ impl AddonsPage {
                 (Purpose::Action { action, label }, Err(reason)) => {
                     self.problems.insert(
                         (id, format!("action:{action}")),
-                        language.could_not_run(&label, &reason),
+                        language.tr_with(
+                            "Could not run {label}: {reason}",
+                            &[("label", &label), ("reason", &reason)],
+                        ),
                     );
                 }
             }
@@ -485,7 +508,10 @@ impl AddonsPage {
             match result {
                 Ok(info) => {
                     let manifest = &info.manifest;
-                    self.notice = Some(language.installed(&manifest.name, &manifest.version));
+                    self.notice = Some(language.tr_with(
+                        "Installed {name} {version}.",
+                        &[("name", &manifest.name), ("version", &manifest.version)],
+                    ));
                     if reviewed.installed == Installed::No
                         && let Some(handle) = handle
                     {
@@ -512,13 +538,18 @@ impl AddonsPage {
             removal.reply = None;
             match result {
                 Ok(()) => {
-                    self.notice = Some(language.removed(&removal.name));
+                    self.notice =
+                        Some(language.tr_with("Removed {name}.", &[("name", &removal.name)]));
                     let id = removal.id.clone();
                     self.removal = None;
                     self.drafts.retain(|(addon, _), _| *addon != id);
                     self.problems.retain(|(addon, _), _| *addon != id);
                 }
-                Err(reason) => removal.error = Some(language.could_not_remove(&reason)),
+                Err(reason) => {
+                    removal.error = Some(
+                        language.tr_with("Could not remove it: {reason}", &[("reason", &reason)]),
+                    )
+                }
             }
         }
     }
@@ -548,11 +579,19 @@ impl AddonsPage {
             .as_ref()
             .is_some_and(|review| matches!(review.stage, Stage::Installing(..)))
         {
-            self.notice = Some(language.wait_for_install().into());
+            self.notice = Some(
+                language
+                    .tr("Wait for the current installation to finish.")
+                    .into(),
+            );
             return;
         }
         let Some(handle) = handle else {
-            self.notice = Some(language.addons_unavailable().into());
+            self.notice = Some(
+                language
+                    .tr("Add-ons are not available in this window.")
+                    .into(),
+            );
             return;
         };
         self.notice = None;
@@ -606,7 +645,7 @@ impl AddonsPage {
         accent: Color32,
     ) -> Option<PageRequest> {
         let Some(handle) = handle else {
-            options_note(ui, language.addons_unavailable());
+            options_note(ui, language.tr("Add-ons are not available in this window."));
             return None;
         };
         let request = self.draw(ui, language, accent);
@@ -729,9 +768,12 @@ impl AddonsPage {
         }
         let empty = snapshot.addons.is_empty();
         if empty {
-            ui.label(egui::RichText::new(language.addons_empty()).color(OPTIONS_VALUE_TEXT));
-            ui.label(language.addons_explained());
-            ui.label(language.addons_how_to_add());
+            ui.label(
+                egui::RichText::new(language.tr("No add-ons are installed."))
+                    .color(OPTIONS_VALUE_TEXT),
+            );
+            ui.label(language.tr("An add-on is a separate program that adds features to Backtracking or changes how it works, for example a new audio source with its own settings and buttons."));
+            ui.label(language.tr("To add one, choose Install from file, or drop a .btaddon file on a Backtracking window."));
         }
         for addon in &snapshot.addons {
             ui.push_id(&addon.id, |ui| self.addon_card(ui, addon, language, accent));
@@ -739,12 +781,15 @@ impl AddonsPage {
         if !empty {
             ui.separator();
         }
-        if ui.button(language.install_from_file()).clicked() {
+        if ui.button(language.tr("Install from file…")).clicked() {
             request = Some(PageRequest::PickFile);
         }
         // The empty page has just said so.
         if !empty {
-            options_note(ui, language.drop_hint());
+            options_note(
+                ui,
+                language.tr("You can also drop a .btaddon file on a Backtracking window."),
+            );
         }
         request
     }
@@ -817,7 +862,7 @@ impl AddonsPage {
         if ui
             .add_enabled(
                 can_change,
-                egui::Checkbox::new(&mut allowed, language.allow_control()),
+                egui::Checkbox::new(&mut allowed, language.tr("Let this add-on control Backtracking (start and pause recording, select, save files, change sources)")),
             )
             .changed()
         {
@@ -826,9 +871,12 @@ impl AddonsPage {
                 on: allowed,
             });
         }
-        options_note(ui, language.control_scope());
+        options_note(ui, language.tr("Allowed, it can also clear the audio held, play audio, save to any folder and add sources such as a microphone."));
         if !addon.control_allowed && addon.control_asked && changing.is_none() {
-            options_note(ui, language.control_asked());
+            options_note(
+                ui,
+                language.tr("It asked to control Backtracking and was refused"),
+            );
         }
         if let Some(problem) = self.problems.get(&(addon.id.clone(), CONTROL_KEY.into())) {
             problem_line(ui, problem);
@@ -869,7 +917,7 @@ impl AddonsPage {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_enabled(
                                 can_switch,
-                                egui::Checkbox::new(&mut enabled, language.enabled()),
+                                egui::Checkbox::new(&mut enabled, language.tr("Enabled")),
                             )
                             .changed()
                         })
@@ -884,7 +932,13 @@ impl AddonsPage {
                 }
                 // A broken package has no manifest, and its id already stands in for its name.
                 if let Some(manifest) = &addon.manifest {
-                    options_note(ui, language.version_by(&manifest.version, &manifest.author));
+                    options_note(
+                        ui,
+                        language.tr_with(
+                            "Version {version} · by {author}",
+                            &[("version", &manifest.version), ("author", &manifest.author)],
+                        ),
+                    );
                     if !manifest.description.is_empty() {
                         ui.label(&manifest.description);
                     }
@@ -893,7 +947,7 @@ impl AddonsPage {
                 let (tone, words) = state_words(language, &addon.state, addon.enabled);
                 state_line(ui, tone, &words, accent);
                 if matches!(addon.state, AddonState::BrokenPackage(_)) {
-                    options_note(ui, language.broken_hint());
+                    options_note(ui, language.tr("Remove it, or install the package again."));
                 }
                 // The restart limit holds until the user starts it again; the saved switch stays.
                 let starting = self.requests.iter().any(|request| {
@@ -905,7 +959,7 @@ impl AddonsPage {
                 ) && addon.enabled
                     && switching.is_none()
                     && ui
-                        .add_enabled(!starting, egui::Button::new(language.start_again()))
+                        .add_enabled(!starting, egui::Button::new(language.tr("Start again")))
                         .clicked()
                 {
                     self.intents.push(Intent::Start {
@@ -942,7 +996,10 @@ impl AddonsPage {
                         })
                     })
                 {
-                    options_note(ui, language.not_running_hint());
+                    options_note(
+                        ui,
+                        language.tr("Its settings and buttons appear here while it is running."),
+                    );
                 }
 
                 if addon.state == AddonState::Running && described {
@@ -956,7 +1013,7 @@ impl AddonsPage {
     fn settings_and_actions(&mut self, ui: &mut egui::Ui, addon: &AddonInfo, language: Language) {
         if !addon.settings.is_empty() {
             ui.add_space(2.0);
-            options_group_heading(ui, language.settings_heading());
+            options_group_heading(ui, language.tr("Settings"));
         }
         for setting in &addon.settings {
             let declaration = &setting.declaration;
@@ -1008,7 +1065,7 @@ impl AddonsPage {
         }
         if !addon.actions.is_empty() {
             ui.add_space(2.0);
-            options_group_heading(ui, language.actions_heading());
+            options_group_heading(ui, language.tr("Actions"));
             let pressed = ui
                 .horizontal_wrapped(|ui| {
                     let mut pressed = None;
@@ -1048,7 +1105,7 @@ impl AddonsPage {
             .as_mut()
             .filter(|removal| removal.id == addon.id)
         else {
-            if ui.button(language.remove_button()).clicked() {
+            if ui.button(language.tr("Remove…")).clicked() {
                 self.removal = Some(Removal {
                     id: addon.id.clone(),
                     name: addon_name(addon).to_owned(),
@@ -1071,17 +1128,26 @@ impl AddonsPage {
                 ui.set_width(ui.available_width());
                 ui.label(options_heading_text(
                     ui,
-                    language.remove_question(&removal.name),
+                    language.tr_with("Remove {name}?", &[("name", &removal.name)]),
                     15.0,
                 ));
-                ui.label(language.remove_explained());
+                ui.label(
+                    language.tr("Its program is deleted, and its sources leave the source list."),
+                );
                 let removing = removal.reply.is_some();
                 ui.add_enabled(
                     !removing,
-                    egui::Checkbox::new(&mut removal.delete_data, language.delete_data()),
+                    egui::Checkbox::new(
+                        &mut removal.delete_data,
+                        language.tr("Also delete its saved data"),
+                    ),
                 );
                 if !removal.delete_data {
-                    options_note(ui, language.keep_data_note());
+                    options_note(
+                        ui,
+                        language
+                            .tr("Unless you delete it, its saved data stays for a later install."),
+                    );
                 }
                 if let Some(error) = &removal.error {
                     problem_line(ui, error);
@@ -1089,11 +1155,11 @@ impl AddonsPage {
                 ui.horizontal_wrapped(|ui| {
                     if removing {
                         ui.spinner();
-                        ui.label(language.removing());
+                        ui.label(language.tr("Removing…"));
                         return;
                     }
-                    remove = ui.button(language.remove()).clicked();
-                    close = ui.button(language.cancel()).clicked();
+                    remove = ui.button(language.tr("Remove")).clicked();
+                    close = ui.button(language.tr("Cancel")).clicked();
                 });
             });
         if !std::mem::replace(&mut removal.in_view, true) {
@@ -1248,7 +1314,11 @@ fn review_screen(
     accent: Color32,
 ) -> Option<ReviewChoice> {
     let mut choice = None;
-    ui.label(options_heading_text(ui, language.review_heading(), 17.0));
+    ui.label(options_heading_text(
+        ui,
+        language.tr("Install this add-on?"),
+        17.0,
+    ));
     if let Some(note) = &review.note {
         options_note(ui, note);
     }
@@ -1260,17 +1330,20 @@ fn review_screen(
         Stage::Reading(_) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(language.reading(&file_name));
+                ui.label(language.tr_with("Reading {file}…", &[("file", &file_name)]));
             });
             return None;
         }
         Stage::Refused(reason) => {
-            ui.label(egui::RichText::new(language.refused_heading()).color(OPTIONS_VALUE_TEXT));
+            ui.label(
+                egui::RichText::new(language.tr("This file cannot be installed."))
+                    .color(OPTIONS_VALUE_TEXT),
+            );
             problem_line(ui, reason);
-            options_field(ui, language.package_file(), |ui| {
+            options_field(ui, language.tr("Package file"), |ui| {
                 options_value(ui, &review.path.display().to_string());
             });
-            if ui.button(language.close()).clicked() {
+            if ui.button(language.tr("Close")).clicked() {
                 choice = Some(ReviewChoice::Close);
             }
             return choice;
@@ -1283,21 +1356,32 @@ fn review_screen(
     let manifest = &info.manifest;
     ui.add_space(4.0);
     ui.label(options_heading_text(ui, &manifest.name, 20.0));
-    options_note(ui, language.version_by(&manifest.version, &manifest.author));
+    options_note(
+        ui,
+        language.tr_with(
+            "Version {version} · by {author}",
+            &[("version", &manifest.version), ("author", &manifest.author)],
+        ),
+    );
     if !manifest.description.is_empty() {
         ui.label(egui::RichText::new(&manifest.description).color(OPTIONS_VALUE_TEXT));
     }
     match &reviewed.installed {
         Installed::No => {}
         Installed::Version(old) => {
-            ui.label(egui::RichText::new(language.replaces(old, &manifest.version)).color(PROBLEM));
+            ui.label(egui::RichText::new(language.tr_with("This replaces version {old} with version {new}. Its settings and saved data are kept.", &[("old", &old), ("new", &manifest.version)])).color(PROBLEM));
         }
         Installed::Broken => {
-            ui.label(egui::RichText::new(language.replaces_broken()).color(PROBLEM));
+            ui.label(
+                egui::RichText::new(
+                    language.tr("This replaces a broken installation of the same add-on."),
+                )
+                .color(PROBLEM),
+            );
         }
     }
     if let Some(homepage) = &manifest.homepage {
-        options_field(ui, language.homepage(), |ui| {
+        options_field(ui, language.tr("Homepage"), |ui| {
             if link_is_openable(homepage) {
                 if ui.link(homepage).on_hover_text(homepage).clicked() {
                     choice = Some(ReviewChoice::OpenLink(homepage.clone()));
@@ -1308,24 +1392,24 @@ fn review_screen(
         });
     }
     if let Some(license) = &manifest.license {
-        options_field(ui, language.license(), |ui| options_value(ui, license));
+        options_field(ui, language.tr("License"), |ui| options_value(ui, license));
     }
-    options_field(ui, language.program(), |ui| {
+    options_field(ui, language.tr("Program it runs"), |ui| {
         options_value(ui, &info.program)
     });
-    options_field(ui, language.unpacked_size(), |ui| {
+    options_field(ui, language.tr("Unpacked size"), |ui| {
         options_value(
             ui,
             &language.size_in_files(info.unpacked_size, info.file_count),
         );
     });
     if !review.path.as_os_str().is_empty() {
-        options_field(ui, language.package_file(), |ui| {
+        options_field(ui, language.tr("Package file"), |ui| {
             options_value(ui, &review.path.display().to_string());
         });
     }
     ui.separator();
-    options_group_heading(ui, language.asks_heading());
+    options_group_heading(ui, language.tr("What it asks for"));
     for line in capability_lines(language, manifest) {
         ui.horizontal_top(|ui| {
             ui.label("•");
@@ -1340,22 +1424,22 @@ fn review_screen(
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(language.trust_warning()).color(OPTIONS_VALUE_TEXT));
+            ui.label(egui::RichText::new(language.tr("An add-on is a program that runs with your own permissions. It is not sandboxed: it can do anything you can do on this computer, whatever the list above says. Install only add-ons you trust.")).color(OPTIONS_VALUE_TEXT));
         });
     if reviewed.installed == Installed::No {
-        options_note(ui, language.starts_note());
+        options_note(ui, language.tr("Once installed, it starts at once and each time Backtracking starts. You can turn it off on the Add-ons page."));
     }
     match &review.stage {
         Stage::Ready(_) => {
             ui.horizontal_wrapped(|ui| {
                 let install = egui::Button::new(
-                    egui::RichText::new(language.install()).color(Color32::WHITE),
+                    egui::RichText::new(language.tr("Install")).color(Color32::WHITE),
                 )
                 .fill(muted_accent(accent));
                 if ui.add(install).clicked() {
                     choice = Some(ReviewChoice::Install);
                 }
-                if ui.button(language.cancel()).clicked() {
+                if ui.button(language.tr("Cancel")).clicked() {
                     choice = Some(ReviewChoice::Close);
                 }
             });
@@ -1363,18 +1447,26 @@ fn review_screen(
         Stage::Installing(..) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(language.installing());
+                ui.label(language.tr("Installing…"));
             });
         }
         Stage::Failed(_, reason) => {
-            problem_line(ui, &language.install_failed(reason));
+            problem_line(
+                ui,
+                &language.tr_with("Could not install it: {reason}", &[("reason", &reason)]),
+            );
             let kept = match &reviewed.installed {
-                Installed::No => language.nothing_installed().to_owned(),
-                Installed::Version(old) => language.previous_kept(old),
-                Installed::Broken => language.previous_broken_kept().to_owned(),
+                Installed::No => language.tr("Nothing was installed.").to_owned(),
+                Installed::Version(old) => language.tr_with(
+                    "The previous version, {version}, is still installed.",
+                    &[("version", &old)],
+                ),
+                Installed::Broken => language
+                    .tr("The broken installation was left as it was.")
+                    .to_owned(),
             };
             ui.label(egui::RichText::new(kept).color(OPTIONS_VALUE_TEXT));
-            if ui.button(language.close()).clicked() {
+            if ui.button(language.tr("Close")).clicked() {
                 choice = Some(ReviewChoice::Close);
             }
         }
@@ -1898,7 +1990,10 @@ mod tests {
             .drop_without_applying_deltas();
         page.review_package(PathBuf::from(r"C:\a.btaddon"), 0, None, English);
         assert!(page.review.is_none());
-        assert_eq!(page.notice.as_deref(), Some(English.addons_unavailable()));
+        assert_eq!(
+            page.notice.as_deref(),
+            Some(English.tr("Add-ons are not available in this window."))
+        );
     }
 
     #[test]

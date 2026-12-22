@@ -40,7 +40,8 @@ use backtracking_ui::{
 };
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
-use super::{AddonLook, Recorder, RowSource, text::Language};
+use super::text::{Language, Words};
+use super::{AddonLook, Recorder, RowSource};
 use crate::preferences::{Key, WaveformColoring, serialize_gradient};
 
 /// The band energies of one row, read for `frames` in `bins.len()` equal parts, as the
@@ -516,15 +517,15 @@ fn gradient_rows(
     look: Option<&str>,
 ) -> GradientEdit {
     let mut edit = GradientEdit::default();
-    options_field(ui, language.gradient_field(), |ui| {
+    options_field(ui, language.tr("Frequency colors"), |ui| {
         let width = options_control_width(ui);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), egui::Sense::hover());
         paint_gradient(ui.painter(), rect, drawn);
         ui.horizontal(|ui| {
             ui.set_width(width);
-            ui.small(language.gradient_low());
+            ui.small(language.tr("Low"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small(language.gradient_high());
+                ui.small(language.tr("High"));
             });
         });
         let mut stops = chosen.stops().to_vec();
@@ -543,9 +544,9 @@ fn gradient_rows(
                     }
                     if index == 0 || index + 1 == count {
                         ui.label(if index == 0 {
-                            language.gradient_low()
+                            language.tr("Low")
                         } else {
-                            language.gradient_high()
+                            language.tr("High")
                         });
                         return;
                     }
@@ -564,13 +565,15 @@ fn gradient_rows(
                                 .suffix(" %")
                                 .fixed_decimals(0),
                         )
-                        .on_hover_text(language.gradient_position())
+                        .on_hover_text(language.tr(
+                            "Where this color sits between the lowest and the highest frequencies",
+                        ))
                         .changed()
                     {
                         stops[index].position = (percent / 100.0).clamp(0.0, 1.0);
                         changed = true;
                     }
-                    if ui.small_button(language.gradient_remove()).clicked() {
+                    if ui.small_button(language.tr("Remove")).clicked() {
                         removed = Some(index);
                     }
                 });
@@ -584,7 +587,7 @@ fn gradient_rows(
             if ui
                 .add_enabled(
                     count < Spectrum::MAX_STOPS,
-                    egui::Button::new(language.gradient_add()),
+                    egui::Button::new(language.tr("Add color")),
                 )
                 .clicked()
                 && let Ok(spectrum) = Spectrum::new(stops.iter().copied())
@@ -593,25 +596,25 @@ fn gradient_rows(
                 changed = true;
             }
             edit.reset = ui
-                .add_enabled(own, egui::Button::new(language.gradient_reset()))
+                .add_enabled(own, egui::Button::new(language.tr("Reset")))
                 .clicked();
         });
         if changed && let Ok(spectrum) = Spectrum::new(stops) {
             edit.edited = Some(spectrum);
         }
-        options_note(ui, language.gradient_note());
+        options_note(ui, language.tr("Each moment of the waveform mixes these colors by how much of its sound is low or high."));
         if let Some(name) = look {
             options_note(
                 ui,
                 if own {
-                    language.gradient_own_over_look(name)
+                    language.tr_with("Your own colors are used instead of the ones from the look of {addon}. Reset uses the look's colors again.", &[("addon", &name)])
                 } else {
-                    language.gradient_from_look(name)
+                    language.tr_with("These colors come from the look of {addon}. Changing one makes them your own.", &[("addon", &name)])
                 },
             );
         }
         if drawn != chosen {
-            options_note(ui, language.gradient_illegible());
+            options_note(ui, language.tr("A color too hard to see on the waveform's background is drawn in the default color instead."));
         }
     });
     edit
@@ -729,7 +732,7 @@ impl Recorder {
     /// The rows on the Appearance page that colour the waveform.
     pub(super) fn waveform_color_settings(&mut self, ui: &mut egui::Ui) {
         let language = Language::current();
-        options_field(ui, language.waveform_color_field(), |ui| {
+        options_field(ui, language.tr("Waveform color"), |ui| {
             let mut coloring = self.waveform_coloring;
             if options_choice(
                 ui,
@@ -1155,8 +1158,11 @@ mod tests {
         .unwrap();
         let name = "Example appearance";
         for language in [Language::English, Language::TraditionalChinese] {
-            let from_look = language.gradient_from_look(name);
-            let over_look = language.gradient_own_over_look(name);
+            let from_look = language.tr_with(
+                "These colors come from the look of {addon}. Changing one makes them your own.",
+                &[("addon", &name)],
+            );
+            let over_look = language.tr_with("Your own colors are used instead of the ones from the look of {addon}. Reset uses the look's colors again.", &[("addon", &name)]);
             // The look's colours, and none of the user's own.
             let (texts, edit) = gradient_rows_pass(language, &warm, false, Some(name), None);
             assert!(texts.contains(&from_look), "{texts:?}");
@@ -1178,7 +1184,7 @@ mod tests {
                 &warm,
                 false,
                 Some(name),
-                Some(language.gradient_reset()),
+                Some(language.tr("Reset")),
             );
             assert!(!edit.reset);
             // Adding a colour makes the look's stops, and the new one, the user's own.
@@ -1187,7 +1193,7 @@ mod tests {
                 &warm,
                 false,
                 Some(name),
-                Some(language.gradient_add()),
+                Some(language.tr("Add color")),
             );
             let own = edit.edited.expect("the user's own gradient");
             assert_eq!(own.stops().len(), 4);
@@ -1204,7 +1210,7 @@ mod tests {
                 &own,
                 true,
                 Some(name),
-                Some(language.gradient_reset()),
+                Some(language.tr("Reset")),
             );
             assert_eq!(
                 edit,
@@ -1218,7 +1224,7 @@ mod tests {
             for own in [false, true] {
                 let (texts, _) =
                     gradient_rows_pass(language, &Spectrum::default(), own, None, None);
-                assert!(texts.contains(&language.gradient_note().to_owned()), "{texts:?}");
+                assert!(texts.contains(&language.tr("Each moment of the waveform mixes these colors by how much of its sound is low or high.").to_owned()), "{texts:?}");
                 assert!(!texts.iter().any(|text| text.contains(name)), "{texts:?}");
             }
         }

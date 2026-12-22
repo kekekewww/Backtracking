@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::path::Path;
 
+use backtracking_ui::text::{Language, tr};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, S_FALSE, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateInactive, DEVICE_STATE_ACTIVE, EDataFlow,
@@ -20,7 +21,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{GUID, Interface, PWSTR};
 
 use super::{Apartment, endpoint_enumerator, endpoint_id};
-use crate::messages::{failed, pick, with_detail};
+use crate::messages::{failed, with_detail};
 
 /// Comes before a plug-in Sender's name in the source list.
 pub(crate) const SENDER_MARK: &str = "【Sender】";
@@ -49,10 +50,11 @@ pub(crate) enum CaptureSource {
 }
 
 impl CaptureSource {
-    pub(crate) fn label(&self) -> &str {
+    /// Its name in the source list.
+    pub(crate) fn label(&self, language: Language) -> &str {
         match self {
-            Self::System => "System audio",
-            Self::DefaultMicrophone => "Default microphone",
+            Self::System => language.tr("System audio"),
+            Self::DefaultMicrophone => language.tr("Default microphone"),
             Self::Microphone { name, .. }
             | Self::Application { name, .. }
             | Self::Sender { name, .. }
@@ -61,14 +63,15 @@ impl CaptureSource {
     }
 
     /// What this source's files are called when the user has not named it: its name in the
-    /// source list, without an application's extension or the mark before a Sender.
+    /// source list, without an application's extension or the mark before a Sender. It is the
+    /// English one in every language, so a setting does not change what files are called.
     pub(crate) fn default_file_name(&self) -> &str {
         match self {
             Self::Application { name, .. } => {
                 Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name)
             }
             Self::Sender { name, .. } => name.strip_prefix(SENDER_MARK).unwrap_or(name),
-            _ => self.label(),
+            _ => self.label(Language::English),
         }
     }
 
@@ -143,17 +146,11 @@ impl RunningProcess {
 
 pub(super) fn target_process(executable: &str) -> Result<RunningProcess, String> {
     if !CaptureSource::supports_app_capture() {
-        return Err(pick(
-            "Capturing one application needs Windows build 20348 or later",
-            "指定應用程式擷取需要 Windows build 20348 或更新版本",
-        )
+        return Err(tr("Capturing one application needs Windows build 20348 or later")
         .into());
     }
     let Some(filename) = Path::new(executable).file_name().and_then(|n| n.to_str()) else {
-        return Err(pick(
-            "The application's path is not valid",
-            "無效的應用程式執行檔路徑",
-        )
+        return Err(tr("The application's path is not valid")
         .into());
     };
     let processes = processes()?;
@@ -183,7 +180,6 @@ pub(super) fn target_process(executable: &str) -> Result<RunningProcess, String>
         .ok_or_else(|| {
             with_detail(
                 "Waiting for the application to start or allow access",
-                "等待應用程式啟動或允許存取",
                 filename,
             )
         })
@@ -237,7 +233,7 @@ fn playback_applications(enumerator: &IMMDeviceEnumerator) -> Vec<CaptureSource>
                 .then_some(CaptureSource::Application { path, name })
         })
         .collect();
-    applications.sort_by_cached_key(|source| source.label().to_lowercase());
+    applications.sort_by_cached_key(|source| source.default_file_name().to_lowercase());
     applications
 }
 
@@ -290,19 +286,15 @@ struct ProcessEntry {
 
 fn processes() -> Result<Vec<ProcessEntry>, String> {
     let handle = OwnedHandle(
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(failed(
-            "Could not list the running applications",
-            "無法讀取應用程式清單",
-        ))?,
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+            .map_err(failed("Could not list the running applications"))?,
     );
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    unsafe { Process32FirstW(handle.0, &mut entry) }.map_err(failed(
-        "Could not list the running applications",
-        "無法讀取應用程式清單",
-    ))?;
+    unsafe { Process32FirstW(handle.0, &mut entry) }
+        .map_err(failed("Could not list the running applications"))?;
     let mut list = Vec::new();
     loop {
         let len = entry
