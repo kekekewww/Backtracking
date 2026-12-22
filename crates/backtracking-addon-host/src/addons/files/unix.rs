@@ -143,7 +143,7 @@ fn still_named(parent: &File, name: &CStr, dir: &File) -> io::Result<()> {
     }
     let named = unsafe { stat.assume_init() };
     let held = dir.metadata()?;
-    if named.st_dev as u64 != held.dev() || named.st_ino as u64 != held.ino() {
+    if named.st_dev as u64 != held.dev() || named.st_ino != held.ino() {
         return Err(io::Error::other(
             "Add-on data directory changed during removal",
         ));
