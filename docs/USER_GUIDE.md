@@ -103,6 +103,10 @@ macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、�
 | 框選音訊 | `Ctrl` 加左鍵自由框選，或 `Shift` 加左鍵吸附框選；兩者可合用。 | `Option`／`Control` 加左鍵自由框選，或 `Shift` 加左鍵吸附框選；可再加 Shift 吸附。 |
 | 分開編輯 | 單獨輕按右側 `Ctrl`（預設，可在「選項」→ **快速鍵／Hotkeys** 變更）。 | 單獨輕按右側 `Command`。 |
 
+### 另開擷取視窗
+
+在「選項」的 **動作／Actions** 頁按 **新增擷取視窗／New capture window**，可以再開一個擷取視窗，選擇自己的來源並保留自己的音訊。新視窗沿用已儲存的設定，之後在裡面做的變更只套用到該視窗，關閉後不會保存，也不影響主視窗。全系統快速鍵、更新、登入時啟動與拖放資料夾的自動清理只在主視窗設定。macOS 的額外視窗沒有選單列圖示，關閉它就會結束擷取。
+
 ### 讀懂波形與錄音狀態
 
 在完整介面中，工具列的播放／暫停圖示代表按下後的動作：**繼續擷取／Resume capture** 或 **暫停擷取／Pause capture**。
@@ -469,6 +473,10 @@ On macOS, use the menu bar item to show or hide the window, pause or resume capt
 | Resize the window | Move the pointer to an inside edge or corner, then left-drag. | Move the pointer to an inside edge or corner, then left-drag. |
 | Select audio | Ctrl-left-drag for free selection or Shift-left-drag for snapping; combine both if desired. | Option/Control-left-drag for free selection or Shift-left-drag for snapping; adding Shift also snaps. |
 | Edit separately | Tap the right `Ctrl` key on its own (the default; change it in Options → **Hotkeys**). | Tap the right `Command` key on its own. |
+
+### Open another capture window
+
+On the **Actions** page of Options, **New capture window** opens another recorder that has its own source and keeps its own audio. It starts from your saved settings. What you change in it applies to that window only: it is not kept when you close the window, and the main window stays as it is. The system-wide shortcut, updates, starting at login and cleaning the drag folder are set in the main window only. On macOS, an extra window has no menu bar icon, and closing it ends its capture.
 
 ### Read the waveform and capture status
 
