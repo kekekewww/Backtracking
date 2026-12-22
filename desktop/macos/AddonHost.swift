@@ -316,19 +316,19 @@ struct AddonRecord: Codable, Equatable {
     var statusPresentation: (tone: AddonStateTone, text: String) {
         switch state {
         case "running":
-            return (.running, "Running")
+            return (.running, tr("Running"))
         case "starting":
-            return (.busy, "Starting…")
+            return (.busy, tr("Starting…"))
         case "stopping":
-            return (.busy, "Stopping…")
+            return (.busy, tr("Stopping…"))
         case "stopped":
-            return (.off, enabled ? "Stopped" : "Off")
+            return (.off, enabled ? tr("Stopped") : tr("Off"))
         case "not_responding":
-            return (.problem, "Not responding: it did not connect within 10 seconds, so it was stopped.")
+            return (.problem, tr("Not responding: it did not connect within 10 seconds, so it was stopped."))
         case "failed":
-            return (.problem, "Stopped because of a problem: \(reason ?? "unknown error")")
+            return (.problem, tr("Stopped because of a problem: {reason}", ["reason": reason ?? tr("unknown error")]))
         case "broken_package":
-            return (.problem, "Broken package: \(reason ?? "unknown error")")
+            return (.problem, tr("Broken package: {reason}", ["reason": reason ?? tr("unknown error")]))
         default:
             return (.off, state)
         }
@@ -749,13 +749,13 @@ final class AddonHostClient {
     private func submitTicket(_ payload: [String: Any], onResult: @escaping (Data) -> Void) -> Result<UInt64, MessageError> {
         guard let data = rawCommand(payload),
               let envelope = try? decoder.decode(AddonTicketEnvelope.self, from: data) else {
-            return .failure("The add-on manager did not respond.")
+            return .failure(MessageError(tr("The add-on manager stopped answering")))
         }
         if envelope.ok, let ticket = envelope.ticket {
             callbacks[ticket] = onResult
             return .success(ticket)
         }
-        return .failure(MessageError(envelope.message ?? envelope.code ?? "Command failed"))
+        return .failure(MessageError(envelope.message ?? envelope.code ?? tr("unknown error")))
     }
 
     private func submitVoid(_ payload: [String: Any], completion: @escaping (Result<Void, MessageError>) -> Void) {
@@ -765,10 +765,10 @@ final class AddonHostClient {
                 if env.ok {
                     completion(.success(()))
                 } else {
-                    completion(.failure(MessageError(env.message ?? env.code ?? "Command failed")))
+                    completion(.failure(MessageError(env.message ?? env.code ?? tr("unknown error"))))
                 }
             } else {
-                completion(.failure("Invalid reply from add-on manager"))
+                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
             }
         }
         if case .failure(let message) = admitted {
@@ -785,9 +785,9 @@ final class AddonHostClient {
                env.ok, let value = env.value {
                 completion(.success(value))
             } else if let err = try? self.decoder.decode(AddonErrorEnvelope.self, from: data) {
-                completion(.failure(MessageError(err.message ?? err.code ?? "Could not inspect package")))
+                completion(.failure(MessageError(err.message ?? err.code ?? tr("unknown error"))))
             } else {
-                completion(.failure("Could not read package inspection result"))
+                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
             }
         }
         if case .failure(let message) = admitted {
@@ -807,9 +807,9 @@ final class AddonHostClient {
                env.ok, let value = env.value {
                 completion(.success(value))
             } else if let err = try? self.decoder.decode(AddonErrorEnvelope.self, from: data) {
-                completion(.failure(MessageError(err.message ?? err.code ?? "Could not install add-on")))
+                completion(.failure(MessageError(err.message ?? err.code ?? tr("unknown error"))))
             } else {
-                completion(.failure("Could not read installation result"))
+                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
             }
         }
         if case .failure(let message) = admitted {
@@ -1583,32 +1583,33 @@ enum AddonFormatting {
 
     static func sizeInFiles(bytes: UInt64, files: Int) -> String {
         let size = byteSize(bytes)
-        return files == 1 ? "\(size) in 1 file" : "\(size) in \(files) files"
+        return files == 1 ? tr("{size} in 1 file", ["size": size]) : tr("{size} in {count} files", ["size": size, "count": files])
     }
 
     static func capabilityLines(for manifest: AddonManifest) -> [String] {
         if manifest.capabilities.isEmpty {
-            return ["Nothing beyond running its program."]
+            return [tr("Nothing beyond running its program.")]
         }
         return manifest.capabilities.map { cap in
             switch cap {
             case "source":
-                return "Provide audio sources in the source list"
+                return tr("Provide audio sources in the source list")
             case "open-files":
                 if let of = manifest.open_files {
-                    return "Open files of these types: \(of.description) (\(of.formattedExtensions))"
+                    return tr("Open files of these types: {description} ({extensions})",
+                              ["description": of.description, "extensions": of.formattedExtensions])
                 }
-                return "Open files"
+                return tr("Open files")
             case "settings":
-                return "Have settings, which Backtracking shows and keeps"
+                return tr("Have settings, which Backtracking shows and keeps")
             case "actions":
-                return "Add buttons to its entry on the Add-ons page"
+                return tr("Add buttons to its entry on the Add-ons page")
             case "clips":
-                return "Be told about every clip you export, with its file path"
+                return tr("Be told about every clip you export, with its file path")
             case "appearance":
-                return "Offer colors and line styles for the window, which you can turn on in Options"
+                return tr("Offer colors and line styles for the window, which you can turn on in Options")
             case "control":
-                return "Control Backtracking: start and pause recording, select, save files and change sources, once you allow it on the Add-ons page"
+                return tr("Control Backtracking: start and pause recording, select, save files and change sources, once you allow it on the Add-ons page")
             default:
                 return cap
             }
@@ -1616,13 +1617,11 @@ enum AddonFormatting {
     }
 
     static func addonMessageText(_ notice: AddonNotice) -> String {
-        let prefix: String
         switch notice.level {
-        case "warning": prefix = "Warning"
-        case "error": prefix = "Error"
-        default: prefix = "Message"
+        case "warning": return tr("Warning: {text}", ["text": notice.text])
+        case "error": return tr("Error: {text}", ["text": notice.text])
+        default: return tr("Message: {text}", ["text": notice.text])
         }
-        return "\(prefix): \(notice.text)"
     }
 }
 

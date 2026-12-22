@@ -19,7 +19,7 @@ use backtracking_addon::protocol::{
 };
 use eframe::egui;
 
-use super::text::ControlNote;
+use super::text::{ControlNote, Words};
 use super::{
     CaptureSource, ChannelRoute, Controller, ExportedWav, FrozenEdit, Lane, Language, Recorder,
     RowSource, harness, lane_name, rows_between,
@@ -825,7 +825,6 @@ impl Recorder {
 
     /// What every control reply reports.
     pub(super) fn control_state(&self) -> ControlState {
-        let language = Language::current();
         // What is held now, which the picture of an open selection or a hidden window is behind.
         let (history, rate) = self
             .newest_history()
@@ -860,7 +859,7 @@ impl Recorder {
                     problem: self
                         .controller
                         .source_status(lane)
-                        .map(|status| language.source_message(status).to_owned()),
+                        .map(str::to_owned),
                 })
             })
             .collect();
@@ -891,7 +890,7 @@ impl Recorder {
             problem: self
                 .controller
                 .error()
-                .map(|error| language.source_message(error).to_owned()),
+                .map(str::to_owned),
             sample_rate: rate,
             lanes,
             history: span(&history),
@@ -942,7 +941,7 @@ fn source_info(source: &CaptureSource) -> SourceInfo {
     SourceInfo {
         id: source.identity(),
         kind: kind.into(),
-        name: source.label().into(),
+        name: source.label(Language::current()).into(),
     }
 }
 

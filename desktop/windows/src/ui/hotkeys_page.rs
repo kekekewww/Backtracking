@@ -10,7 +10,7 @@ use backtracking_ui::{options_field, options_group_heading, options_note, option
 use eframe::egui;
 
 use super::addons_page::problem_line;
-use super::text::Language;
+use super::text::{Language, Words};
 use crate::hotkeys::{
     Action, Binding, BindingError, GlobalBinding, Hotkeys, Key, MAX_BINDINGS, Modifiers,
     ReservedShortcut, Scope,
@@ -186,26 +186,24 @@ pub(super) fn key_event(modifiers: Modifiers, key: Key, pressed: bool) -> egui::
 
 /// A binding as the page and the menu name it.
 pub(super) fn binding_text(language: Language, binding: Binding) -> String {
-    let text = binding.to_string();
     match binding {
-        Binding::Chord {
-            key: Key::KeyLeftOf1,
-            ..
-        } => text.replace(&Key::KeyLeftOf1.to_string(), language.key_left_of_1()),
-        _ => text,
+        Binding::Chord { key, .. } => binding
+            .to_string()
+            .replace(&key.to_string(), &language.key_name(key)),
+        Binding::RightCtrlTap => language.tr("Right Ctrl").to_owned(),
     }
 }
 
 /// All of an action's bindings on one line, or that it has none.
 pub(super) fn bindings_text(language: Language, bindings: &[Binding]) -> String {
     if bindings.is_empty() {
-        return language.hotkey_not_set().to_owned();
+        return language.tr("Not set").to_owned();
     }
     bindings
         .iter()
         .map(|&binding| binding_text(language, binding))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(language.tr(", "))
 }
 
 /// What the right-click menu shows beside a command: its first binding, nothing when unbound.
@@ -348,7 +346,10 @@ impl Problem {
     fn text(&self, language: Language) -> String {
         match self {
             Self::Binding(error) => language.hotkey_problem(*error),
-            Self::Unavailable(error) => language.could_not_register(error),
+            Self::Unavailable(error) => language.tr_with(
+                "Could not register the shortcut: {error}",
+                &[("error", &error)],
+            ),
         }
     }
 }
@@ -553,12 +554,18 @@ impl HotkeysPage {
         let defaults = Hotkeys::defaults();
         let mut edits = Vec::new();
         if !primary {
-            options_note(ui, language.hotkeys_this_window_only());
+            options_note(
+                ui,
+                language.tr("Changes made here apply to this window only and are not kept."),
+            );
         }
-        options_note(ui, language.hotkeys_explained());
+        options_note(
+            ui,
+            language.tr("Click a shortcut, then press the keys you want. Changes apply at once."),
+        );
         if primary {
-            options_group_heading(ui, language.hotkeys_system_wide());
-            options_note(ui, language.hotkeys_system_wide_note());
+            options_group_heading(ui, language.tr("System-wide"));
+            options_note(ui, language.tr("Works while another app is in front."));
             self.row(
                 ui,
                 language,
@@ -570,8 +577,8 @@ impl HotkeysPage {
             );
             ui.separator();
         }
-        options_group_heading(ui, language.hotkeys_in_window());
-        options_note(ui, language.hotkeys_in_window_note());
+        options_group_heading(ui, language.tr("In the Backtracking window"));
+        options_note(ui, language.tr("These work while the Backtracking window is in front. With a selection, the key that pauses plays the selection and the key that clears cancels it."));
         for action in Action::ALL {
             if action.scope() == Scope::Window {
                 self.row(ui, language, hotkeys, &defaults, action, None, &mut edits);
@@ -581,14 +588,14 @@ impl HotkeysPage {
         if ui
             .add_enabled(
                 *hotkeys != defaults,
-                egui::Button::new(language.hotkeys_reset_all()),
+                egui::Button::new(language.tr("Reset all")),
             )
             .clicked()
         {
             edits.push(Edit::ResetAll);
         }
         ui.separator();
-        options_group_heading(ui, language.mouse_heading());
+        options_group_heading(ui, language.tr("Mouse (fixed)"));
         for (gesture, meaning) in language.mouse_gestures() {
             options_field(ui, gesture, |ui| options_value(ui, meaning));
         }
@@ -616,13 +623,13 @@ impl HotkeysPage {
                 for index in 0..slots {
                     let slot = Slot { action, index };
                     let text = if recording == Some(slot) {
-                        language.hotkey_press_keys().to_owned()
+                        language.tr("Press keys…").to_owned()
                     } else if let Some(&binding) = bindings.get(index) {
                         binding_text(language, binding)
                     } else if index == 0 {
-                        language.hotkey_not_set().to_owned()
+                        language.tr("Not set").to_owned()
                     } else {
-                        language.hotkey_add().to_owned()
+                        language.tr("Add another").to_owned()
                     };
                     let button = egui::Button::new(text).selected(recording == Some(slot));
                     if ui.add(button).clicked() {
@@ -631,14 +638,14 @@ impl HotkeysPage {
                 }
                 if action == Action::SeparateLanes
                     && let Some(slot) = recording
-                    && ui.button(language.hotkey_right_ctrl()).clicked()
+                    && ui.button(language.tr("Use a tap of Right Ctrl")).clicked()
                 {
                     edits.push(Edit::RightCtrl(slot));
                 }
                 if ui
                     .add_enabled(
                         !bindings.is_empty(),
-                        egui::Button::new(language.hotkey_clear()),
+                        egui::Button::new(language.tr("Clear")),
                     )
                     .clicked()
                 {
@@ -647,7 +654,7 @@ impl HotkeysPage {
                 if ui
                     .add_enabled(
                         bindings != defaults.bindings(action),
-                        egui::Button::new(language.hotkey_reset()),
+                        egui::Button::new(language.tr("Reset")),
                     )
                     .clicked()
                 {
@@ -655,13 +662,19 @@ impl HotkeysPage {
                 }
             });
             if recording.is_some() {
-                options_note(ui, language.hotkey_recording_note());
+                options_note(ui, language.tr("Press the new keys. Escape stops without a change, so Escape itself comes back only with Reset."));
             }
             if let Some((_, problem)) = self.problem.as_ref().filter(|(at, _)| *at == action) {
                 problem_line(ui, &problem.text(language));
             }
             if let Some(error) = global_error {
-                problem_line(ui, &language.could_not_register(error));
+                problem_line(
+                    ui,
+                    &language.tr_with(
+                        "Could not register the shortcut: {error}",
+                        &[("error", &error)],
+                    ),
+                );
             }
         });
     }
@@ -1294,20 +1307,24 @@ mod tests {
                 English => "Alt + the key left of 1",
                 TraditionalChinese => "Alt + 1 左邊的鍵",
             };
-            let busy = language.could_not_register("busy");
+            let busy = language.tr_with(
+                "Could not register the shortcut: {error}",
+                &[("error", &"busy")],
+            );
             for wanted in [
-                language.hotkeys_explained(),
-                language.hotkeys_system_wide(),
+                language
+                    .tr("Click a shortcut, then press the keys you want. Changes apply at once."),
+                language.tr("System-wide"),
                 language.hotkey_action(Action::SaveSnapshotGlobal),
                 global_key,
-                language.hotkeys_in_window(),
+                language.tr("In the Backtracking window"),
                 language.hotkey_action(Action::ToggleCapture),
                 "Space",
                 language.hotkey_action(Action::Quit),
-                language.hotkey_not_set(),
+                language.tr("Not set"),
                 &busy,
-                language.hotkeys_reset_all(),
-                language.mouse_heading(),
+                language.tr("Reset all"),
+                language.tr("Mouse (fixed)"),
             ] {
                 assert!(
                     texts.iter().any(|text| text == wanted),
@@ -1318,15 +1335,18 @@ mod tests {
             assert!(
                 !texts
                     .iter()
-                    .any(|text| text == language.hotkeys_this_window_only())
+                    .any(|text| text == language.tr("Changes made here apply to this window only and are not kept."))
             );
 
             // Another capture window has no system-wide shortcut and says its changes end
             // with it, first thing on the page.
             let (_, texts) = pass(&mut page, &mut hotkeys, language, None, None, false, true);
-            assert_eq!(texts[0], language.hotkeys_this_window_only());
+            assert_eq!(
+                texts[0],
+                language.tr("Changes made here apply to this window only and are not kept.")
+            );
             for absent in [
-                language.hotkeys_system_wide(),
+                language.tr("System-wide"),
                 language.hotkey_action(Action::SaveSnapshotGlobal),
             ] {
                 assert!(!texts.iter().any(|text| text == absent), "{absent}");
@@ -1334,7 +1354,7 @@ mod tests {
             assert!(
                 texts
                     .iter()
-                    .any(|text| text == language.hotkeys_in_window())
+                    .any(|text| text == language.tr("In the Backtracking window"))
             );
         }
         // A recording row and a refused change are drawn in either language.
@@ -1361,9 +1381,9 @@ mod tests {
             assert!(!changed);
             let conflict = language.hotkey_problem(BindingError::Conflict(Action::Quit));
             for wanted in [
-                language.hotkey_press_keys(),
-                language.hotkey_recording_note(),
-                language.hotkey_right_ctrl(),
+                language.tr("Press keys…"),
+                language.tr("Press the new keys. Escape stops without a change, so Escape itself comes back only with Reset."),
+                language.tr("Use a tap of Right Ctrl"),
                 &conflict,
             ] {
                 assert!(texts.iter().any(|text| text == wanted), "{wanted:?}");
@@ -1386,7 +1406,9 @@ mod tests {
             let (_, texts) = pass(&mut page, &mut hotkeys, English, None, None, true, true);
             assert!(page.is_recording());
             assert!(
-                !texts.iter().any(|text| text == English.hotkey_right_ctrl()),
+                !texts
+                    .iter()
+                    .any(|text| text == English.tr("Use a tap of Right Ctrl")),
                 "{action:?}"
             );
         }

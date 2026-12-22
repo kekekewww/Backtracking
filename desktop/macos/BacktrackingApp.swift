@@ -68,6 +68,12 @@ func verifyMacOptions() throws {
 }
 
 @MainActor
+func verifyMacLanguages() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyLanguages()
+}
+
+@MainActor
 func verifyMacFlagDragKeepsRows() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifyFlagDragKeepsRows()
@@ -267,6 +273,8 @@ enum BacktrackingApp {
             if StartupUpdater.runHelperIfRequested() { return }
             if StartupUpdater.otherLaunchDuringUpdate() { return }
         }
+        let ownLanguages = PreferencesStore.forCurrentProcess(independentWindow: false).appLanguages
+        (config.language ?? LanguageChoice(languages: ownLanguages).language).makeCurrent()
         let app = NSApplication.shared
         let delegate = BacktrackingController()
         app.delegate = delegate
@@ -405,11 +413,13 @@ private func exportDescription(_ files: [URL]) -> String {
     let wavs = files.count - positions
     let folder = first.deletingLastPathComponent().path
     if files.count == 1 { return first.path }
-    let wavText = wavs == 1 ? "1 WAV file" : "\(wavs) WAV files"
+    let wavText = wavs == 1 ? tr("1 WAV file") : tr("{count} WAV files", ["count": wavs])
     switch positions {
-    case 0: return "\(wavText) in \(folder)"
-    case 1: return "\(wavText) and a positions file in \(folder)"
-    default: return "\(wavText) and \(positions) positions files in \(folder)"
+    case 0: return tr("{files} in {folder}", ["files": wavText, "folder": folder])
+    case 1: return tr("{files} and a positions file in {folder}", ["files": wavText, "folder": folder])
+    default:
+        return tr("{files} and {count} positions files in {folder}",
+                  ["files": wavText, "count": positions, "folder": folder])
     }
 }
 
@@ -433,7 +443,7 @@ private func drawPackageDropHint(in bounds: NSRect, accentColor: NSColor) {
     let style = NSMutableParagraphStyle()
     style.alignment = .center
     let text = NSAttributedString(
-        string: "Drop to review this add-on before it is installed",
+        string: tr("Drop to review this add-on before it is installed"),
         attributes: [
             .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
             .foregroundColor: NSColor(white: 235.0 / 255.0, alpha: 1),
@@ -619,7 +629,7 @@ private final class OptionsPopUpButton: NSPopUpButton, NSTableViewDataSource, NS
         table.allowsEmptySelection = false
         table.allowsMultipleSelection = false
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.setAccessibilityLabel("Choices")
+        table.setAccessibilityLabel(tr("Choices"))
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("choice"))
         column.width = width - 8
         table.addTableColumn(column)
@@ -737,7 +747,7 @@ private final class CapturePanel: KeyPanel {
         @MainActor private static let upDiagonal = diagonal("arrow.up.right.and.arrow.down.left")
 
         @MainActor private static func diagonal(_ symbol: String) -> NSCursor {
-            guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Resize window") else {
+            guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tr("Resize window")) else {
                 return .resizeLeftRight
             }
             return NSCursor(image: image, hotSpot: NSPoint(x: image.size.width / 2, y: image.size.height / 2))
@@ -1539,7 +1549,7 @@ private final class WAVExport: @unchecked Sendable {
             for s in built.sources { free(s) }
             for l in built.labels { free(l) }
         }
-        guard !built.lanes.isEmpty else { return "The selected audio is unavailable." }
+        guard !built.lanes.isEmpty else { return tr("The selected audio is unavailable.") }
         var errorPtr: UnsafeMutablePointer<CChar>?
         let ok = built.lanes.withUnsafeBufferPointer {
             bt_frozen_play_group_selection(
@@ -1552,7 +1562,7 @@ private final class WAVExport: @unchecked Sendable {
             bt_string_free(errorPtr)
             return ok ? nil : msg
         }
-        return ok ? nil : "The selected audio is unavailable."
+        return ok ? nil : tr("The selected audio is unavailable.")
     }
 
     func write(
@@ -1649,7 +1659,7 @@ private final class PreviewPlayer {
         } catch let error as CaptureError {
             return error.localizedDescription
         } catch {
-            return "Could not open the playback device (\(error.localizedDescription))"
+            return withDetail(tr("Could not open the playback device"), error.localizedDescription)
         }
         // Started before playing, so that an engine left with nothing to play is stopped too.
         if timer == nil {
@@ -1702,10 +1712,10 @@ private final class PreviewPlayer {
         let engine = AVAudioEngine()
         let outFormat = engine.outputNode.outputFormat(forBus: 0)
         if outFormat.channelCount == 0 || outFormat.sampleRate <= 0 {
-            throw CaptureError("No playback device to preview on (no active output device)")
+            throw CaptureError(tr("No playback device to preview on"))
         }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else {
-            throw CaptureError("Could not open the playback device (unsupported sample rate \(rate) Hz)")
+            throw CaptureError(tr("The playback device does not support a sample rate of {rate} Hz", ["rate": rate]))
         }
         let slot = self.slot
         let source = AVAudioSourceNode(format: format) { _, _, frames, buffers -> OSStatus in
@@ -1738,7 +1748,7 @@ private final class PreviewPlayer {
             range = nil
             lastRenderedFrame = nil
             if wasPlaying {
-                onProblem?("Preview playback stopped (the playback device stopped)")
+                onProblem?(tr("Preview playback stopped"))
             }
         } else if range != nil {
             var frame: UInt64 = 0
@@ -1753,7 +1763,7 @@ private final class PreviewPlayer {
                     lastRenderedFrame = nil
                     engine?.stop()
                     engine = nil
-                    onProblem?("Preview playback stopped (the playback device stopped taking audio)")
+                    onProblem?(withDetail(tr("Preview playback stopped"), tr("The playback device stopped taking audio")))
                 }
             } else {
                 range = nil
@@ -1790,10 +1800,10 @@ private final class CaptureLamp: NSView {
 
         var label: String {
             switch self {
-            case .unavailable: "Capture unavailable"
-            case .paused: "Paused"
-            case .waiting: "Waiting for sound"
-            case .recording: "Recording"
+            case .unavailable: tr("Capture unavailable")
+            case .paused: tr("Paused")
+            case .waiting: tr("Waiting for sound")
+            case .recording: tr("Recording")
             }
         }
     }
@@ -1844,9 +1854,9 @@ private enum StatusMark: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .always: "Always"
-        case .attention: "Only when paused or failing"
-        case .never: "Never"
+        case .always: tr("Always")
+        case .attention: tr("Only when paused or failing")
+        case .never: tr("Never")
         }
     }
 
@@ -1970,9 +1980,9 @@ private enum MeterMode: UInt32, CaseIterable {
 
     var detail: String {
         switch self {
-        case .dbfs: "Peak level"
-        case .vu: "VU level"
-        case .lufs: "Momentary loudness"
+        case .dbfs: tr("Peak level")
+        case .vu: tr("VU level")
+        case .lufs: tr("Momentary loudness")
         }
     }
 
@@ -1990,10 +2000,10 @@ private enum WideExportMode: UInt32, CaseIterable {
 
     var label: String {
         switch self {
-        case .binauralFiles: "Binaural, one file per channel"
-        case .monoFiles: "Mono, one file per channel"
-        case .multichannel: "One multichannel file"
-        case .binauralMix: "One binaural mix"
+        case .binauralFiles: tr("Binaural, one file per channel")
+        case .monoFiles: tr("Mono, one file per channel")
+        case .multichannel: tr("One multichannel file")
+        case .binauralMix: tr("One binaural mix")
         }
     }
 }
@@ -2004,8 +2014,13 @@ private enum ExportFolder: Int {
 
     var key: String { self == .output ? "outputDirectory" : "savedDirectory" }
     var component: String { self == .output ? "output" : "saved" }
-    var label: String { self == .output ? "Drag-and-drop folder" : "Saved snapshots folder" }
-    var chooserTitle: String { self == .output ? "Select save folder" : "Select snapshot folder" }
+    var label: String { self == .output ? tr("Drag-and-drop folder") : tr("Saved snapshots folder") }
+    var chooserTitle: String {
+        self == .output ? tr("Choose the drag-and-drop folder") : tr("Choose the saved snapshots folder")
+    }
+    var openerTitle: String {
+        self == .output ? tr("Open the drag-and-drop folder") : tr("Open the saved snapshots folder")
+    }
 }
 
 @MainActor
@@ -2077,6 +2092,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var currentLook: ResolvedLook = .default
     private var lookAddonPopup: OptionsPopUpButton?
     private var lookAddonNote: NSTextField?
+    private var languageNote: NSTextField?
     private var lookBorderWidthNote: NSTextField?
     private var selectionByAddon: String?
 
@@ -2147,8 +2163,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private let captureButton = NSButton(title: "", target: nil, action: nil)
     private let captureLamp = CaptureLamp(frame: .zero)
     private let titleLabel = NSTextField(labelWithString: "Backtracking")
-    private let clearButton = NSButton(title: "Clear capture", target: nil, action: nil)
-    private let pinButton = NSButton(title: "Keep on top", target: nil, action: nil)
+    private let clearButton = NSButton(title: tr("Clear capture"), target: nil, action: nil)
+    private let pinButton = NSButton(title: tr("Keep on top"), target: nil, action: nil)
     private let metersStack = NSStackView(views: [])
     private var meterButtons: [NSButton] = []
     private var meterWidthConstraints: [NSLayoutConstraint] = []
@@ -2386,6 +2402,88 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
+    /// The windows read right in Traditional Chinese, down to the last label of the Options pages,
+    /// and the language setting is kept where macOS looks for it.
+    static func verifyLanguages() throws {
+        for tag in ["zh-Hant-TW", "zh_CN", "ZH"] where AppLanguage(tag: tag) != .zhHant {
+            throw CaptureError("\(tag) is not read as Chinese")
+        }
+        for tag in ["en-US", "ja-JP", "zhuang", ""] where AppLanguage(tag: tag) != .english {
+            throw CaptureError("\(tag) does not give English")
+        }
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-language-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        controller.captureLanes = [CaptureLane(source: .system), CaptureLane(source: .addon(addonID: "verify.language", sourceID: "main"))]
+        controller.meterModes = [.dbfs, .lufs]
+        controller.frequencyColoring = true
+
+        AppLanguage.zhHant.makeCurrent()
+        defer { AppLanguage.english.makeCurrent() }
+        let lines = [tr("Quit"), tr("Meter {source}", ["source": "B"]), tr("{files} in {folder}", ["files": "{folder}", "folder": "/a"]),
+                     tr("Not in the table: {name}", ["name": 3]), TimeText.duration(116), withDetail(tr("Paused"), "x")]
+        guard lines == ["結束", "音量表 B", "{folder}，位於 /a", "Not in the table: 3", "1 分鐘 56 秒", "已暫停（x）"] else {
+            throw CaptureError("Texts in Traditional Chinese: \(lines)")
+        }
+        // The language a file is named in does not follow the setting.
+        guard CaptureSource.system.label == "系統音訊", defaultFileName(for: .system) == "System audio",
+              RecorderAction.globalSnapshot.presets[0].title == "Fn/Globe + 1 左邊的鍵",
+              RecorderAction.globalSnapshot.presets[0].key == "Key left of 1" else {
+            throw CaptureError("Names in Traditional Chinese: \(CaptureSource.system.label), \(defaultFileName(for: .system)), \(RecorderAction.globalSnapshot.presets[0].title)")
+        }
+
+        func texts(_ view: NSView) -> [String] {
+            var found: [String] = [view.toolTip, view.accessibilityLabel()].compactMap { $0 }
+            switch view {
+            case let popup as NSPopUpButton: found += popup.itemTitles
+            case let button as NSButton: found.append(button.title)
+            case let field as NSTextField: found += [field.stringValue, field.placeholderString ?? ""]
+            default: break
+            }
+            return found + view.subviews.flatMap(texts)
+        }
+        var shown: [(String, String)] = []
+        let names = ["Actions", "Hotkeys", "Capture", "Sources", "Appearance", "Export", "Add-ons", "Updates"]
+        for name in names {
+            guard let page = controller.makeOptionsPage(name), page.label == name, let view = page.view else {
+                throw CaptureError("The \(name) page has another name in Traditional Chinese")
+            }
+            shown += texts(view).map { (name, $0) }
+        }
+        shown += controller.makeContextMenu().items.map { ("menu", $0.title) }
+        // Names, keys and units read the same in both languages.
+        let same = ["Backtracking", "English", "GitHub", "Control", "Option", "Command", "Shift", "Space", "Forward Delete",
+                    "Backspace", "Esc", "Fn/Globe", "System audio", "kHz", "main", "verify.language", "px"]
+        let english = shown.filter { _, text in
+            guard text.range(of: "\\p{Han}", options: .regularExpression) == nil, !text.contains("/Backtracking") else { return false }
+            let rest = same.reduce(text) { $0.replacingOccurrences(of: $1, with: "") }
+            return rest.range(of: "[A-Za-z]{2}", options: .regularExpression) != nil
+        }
+        guard english.isEmpty else { throw CaptureError("Not in Traditional Chinese: \(english)") }
+
+        // The setting: kept for this app alone, or taken back.
+        func choose(_ choice: LanguageChoice) -> (kept: [String]?, noted: Bool) {
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItem(withTitle: choice.label)
+            popup.lastItem?.tag = Int(choice.rawValue)
+            controller.languageChanged(popup)
+            return (controller.defaults.appLanguages, controller.languageNote?.isHidden == false)
+        }
+        let toEnglish = choose(.english), toChinese = choose(.zhHant), toSystem = choose(.system)
+        guard toEnglish.kept == ["en"], toEnglish.noted, toChinese.kept == ["zh-Hant"], !toChinese.noted,
+              toSystem.kept == nil, toSystem.noted == (AppLanguage.ofSystem != .zhHant),
+              LanguageChoice(languages: nil) == .system, LanguageChoice(languages: ["zh-Hant-TW", "en"]) == .zhHant,
+              LanguageChoice(languages: ["fr"]) == .english else {
+            throw CaptureError("The language setting kept \(toEnglish), \(toChinese), \(toSystem)")
+        }
+        let copy = ["BACKTRACKING_TEST_INSTANCE": "verify-language", "BACKTRACKING_TEST_DATA_DIR": scratch.path, "LOCALAPPDATA": scratch.path]
+        guard TestCopyConfig(environment: copy, arguments: ["Backtracking"]).language == nil else {
+            throw CaptureError("A test copy without BACKTRACKING_TEST_LANGUAGE does not follow its own setting")
+        }
+    }
+
     /// The grant check before each control request can read a newer add-on snapshot than the window
     /// shows. The window must catch up after the batch, and stay caught up when the next poll finds
     /// nothing new; a completion must see the snapshot that carried it.
@@ -2595,22 +2693,22 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         controller.tap = try SystemAudioTap(history: 10, lanes: lanes)
         defer { controller.tap = nil }
         let refused = !controller.canConfigure(CaptureLane(source: .addon(addonID: "verify.counts", sourceID: "more"), route: .merged), at: 32)
-        guard note.hasPrefix("62 of 64 channels in use, and 1 kept for sources that cannot start / "),
-              refusal.hasPrefix("Source H would bring the total to 65 channels, with one channel kept for each source that cannot start. The limit is 64. / "),
+        guard note == "62 of 64 channels in use, and 1 kept for sources that cannot start",
+              refusal == "Source H would bring the total to 65 channels, with one channel kept for each source that cannot start. The limit is 64.",
               refused, controller.notice == "Source AG would bring the total to 66 channels. The limit is 64." else {
             throw CaptureError("Channel counts: note \(note), refusal \(refusal), refused \(refused), notice \(controller.notice ?? "-")")
         }
         // A real capture with a source that cannot start ([60, 8, 2]: B is refused and keeps one
         // channel), checked in English and Traditional Chinese.
         SystemAudioTap.verifyRequestedWidths = [60, 8, 2]
-        defer { SystemAudioTap.verifyRequestedWidths = nil; AppLanguage.verifyLanguage = nil }
+        defer { SystemAudioTap.verifyRequestedWidths = nil; AppLanguage.english.makeCurrent() }
         let kept = (0..<3).map { CaptureLane(source: .addon(addonID: "verify.kept", sourceID: "s\($0)"), route: .merged) }
         controller.captureLanes = kept
         controller.tap = try SystemAudioTap(history: 10, lanes: kept)
         SystemAudioTap.verifyRequestedWidths = nil
         var refusals: [String] = []
         for language in [AppLanguage.english, .zhHant] {
-            AppLanguage.verifyLanguage = language
+            language.makeCurrent()
             controller.notice = nil
             _ = controller.canConfigure(CaptureLane(source: .addon(addonID: "verify.kept", sourceID: "more"), route: .merged), at: 3)
             refusals.append(controller.notice ?? "")
@@ -2624,10 +2722,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         var lines: [[String]] = []
         var statusMessages: [String] = []
         for language in [AppLanguage.english, .zhHant] {
-            AppLanguage.verifyLanguage = language
+            language.makeCurrent()
             controller.updateCaptureCapacity()
             // The count comes first; a memory note may follow it.
-            let count = (controller.sourcesCapacityNote?.stringValue ?? "").components(separatedBy: ". With ").first ?? ""
+            let count = (controller.sourcesCapacityNote?.stringValue ?? "").components(separatedBy: "\n").first ?? ""
             lines.append([count,
                           controller.sourcesChannelsFullNote?.isHidden == false ? controller.sourcesChannelsFullNote?.stringValue ?? "" : "(hidden)"])
             statusMessages.append(controller.tap?.sourceMessage ?? "")
@@ -2648,14 +2746,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
-    /// A lane past 64 channels holds none of them, and says why it cannot start in Windows' words.
+    /// A source past 64 channels holds none of them, and says why it cannot start in Windows' words.
     static func verifyChannelLimit() throws {
-        let used = SystemAudioTap.channelsInUse(widths: [32, 30, 1], capErrors: [nil, nil, "Lane C cannot start"])
+        let used = SystemAudioTap.channelsInUse(widths: [32, 30, 1], capErrors: [nil, nil, "Source C cannot start"])
         let laneB = SystemAudioTap.overLimitMessage(lane: 1, total: 65)
         let laneC = SystemAudioTap.overLimitMessage(lane: 2, total: 68)
         guard used == 62,
-              laneB == "Lane B cannot start: lanes A and B would contain 65 channels; the limit is 64 / 來源 B 無法開始：來源 A 與 B 合計會有 65 個聲道，上限為 64。",
-              laneC == "Lane C cannot start: lanes A to C would contain 68 channels; the limit is 64 / 來源 C 無法開始：來源 A 到 C 合計會有 68 個聲道，上限為 64。" else {
+              laneB == "Source B cannot start: the sources up to it would have 65 channels in all, and the limit is 64.",
+              laneC == "Source C cannot start: the sources up to it would have 68 channels in all, and the limit is 64." else {
             throw CaptureError("Over the channel limit: \(used) in use; lane B says \(laneB); lane C says \(laneC)")
         }
     }
@@ -2739,7 +2837,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let shown = controller.captureError ?? ""
         controller.tap = nil
         guard middle.widths == [62, 1, 2], middle.errors[1] != nil, middleOver.contains("65 channels"),
-              shown.hasPrefix("Capture cannot start: with one channel kept"), shown.contains(" / 無法開始擷取") else {
+              shown.hasPrefix("Capture cannot start: with one channel kept") else {
             throw CaptureError("[62, 4, 2]: \(middle.widths) \(middleOver); after setting 33 sources up the window says \(shown)")
         }
         let fits = try SystemAudioTap(history: 10, lanes: lanes(32))
@@ -3807,14 +3905,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         let main = AddonSource(id: "main", name: "Main", sender: "s", formats: [], format: "", groups: nil, transport: nil)
         let cases: [(AddonRecord?, String)] = [
-            (nil, "Add-on is not installed"),
-            (addon("starting"), "Add-on is starting"),
-            (addon("stopping"), "Add-on is stopping"),
-            (addon("stopped"), "Add-on is stopped"),
-            (addon("not_responding"), "Add-on is not responding"),
-            (addon("failed", reason: "it crashed"), "Add-on unavailable: it crashed"),
-            (addon("running"), "Add-on source is not available"),
-            (addon("running", sources: [main]), "Waiting for add-on audio"),
+            (nil, "The add-on is not installed"),
+            (addon("starting"), "The add-on is starting"),
+            (addon("stopping"), "The add-on is stopping"),
+            (addon("stopped"), "The add-on is stopped"),
+            (addon("not_responding"), "The add-on is not responding"),
+            (addon("failed", reason: "it crashed"), "The add-on is not available: it crashed"),
+            (addon("running"), "The add-on does not offer this source now"),
+            (addon("running", sources: [main]), "Waiting for the add-on's audio"),
         ]
         let wrong = cases.filter { SystemAudioTap.addonCaptureStatus($0.0, sourceID: "main") != $0.1 }.map(\.1)
         // The Sources page adds what can be done about an add-on's error.
@@ -5040,13 +5138,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         bar.addItem(item)
         // The bar is never seen, but text fields take these keys from it.
         let editItem = NSMenuItem()
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let edit = NSMenu(title: tr("Edit"))
+        edit.addItem(withTitle: tr("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: tr("Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: tr("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: tr("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: tr("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: tr("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         bar.addItem(editItem)
         NSApp.mainMenu = bar
@@ -5082,12 +5180,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         guard menu === statusItem?.menu else { return }
         menu.removeAllItems()
-        let title = panel?.isVisible == true ? "Hide Backtracking" : "Show Backtracking"
+        let title = panel?.isVisible == true ? tr("Hide Backtracking") : tr("Show Backtracking")
         let visibility = NSMenuItem(title: title, action: #selector(togglePanelVisibility), keyEquivalent: "")
         visibility.target = self
         menu.addItem(visibility)
         menu.addItem(captureMenuItem())
-        let options = NSMenuItem(title: "Options…", action: #selector(showOptions), keyEquivalent: "")
+        let options = NSMenuItem(title: tr("Options…"), action: #selector(showOptions), keyEquivalent: "")
         options.target = self
         menu.addItem(options)
         menu.addItem(loginItem())
@@ -5183,7 +5281,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         clearButton.target = self
         clearButton.action = #selector(clearCapture)
         clearButton.bezelStyle = .rounded
-        setIcon("trash", label: "Clear capture", on: clearButton)
+        setIcon("trash", label: tr("Clear capture"), on: clearButton)
         titleLabel.font = .systemFont(ofSize: 14, weight: .bold)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         titleLabel.isHidden = !showsTitle
@@ -5201,9 +5299,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         pinButton.action = #selector(pinChanged(_:))
         pinButton.setButtonType(.pushOnPushOff)
         pinButton.bezelStyle = .rounded
-        let settingsButton = NSButton(title: "Options", target: self, action: #selector(showOptions))
+        let settingsButton = NSButton(title: tr("Options"), target: self, action: #selector(showOptions))
         settingsButton.bezelStyle = .rounded
-        setIcon("gearshape", label: "Options", on: settingsButton)
+        setIcon("gearshape", label: tr("Options"), on: settingsButton)
         let spacer = NSView(frame: .zero)
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         // Package 6 / WIN-08: name, transport, status lamp, clear, pin on left; meters, +N, gear on right.
@@ -5361,7 +5459,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         watchOptionsTyping()
         // Package 8 / LOOK-01 & Package 12 / OPT-01: dark appearance, 820x640, tracks pin level.
         window.appearance = NSAppearance(named: .darkAqua)
-        window.title = TestCopyConfig.current.windowTitle(independentWindow ? "Backtracking Capture Options" : "Backtracking Options")
+        window.title = TestCopyConfig.current.windowTitle(independentWindow ? tr("Backtracking Capture Options") : tr("Backtracking Options"))
         window.recordKey = { [weak self] event in self?.recordHotkey(event) ?? false }
         window.cancelRecording = { [weak self] in self?.cancelHotkeyRecording() }
         window.canCloseWithEscape = { [weak self] in
@@ -5400,7 +5498,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         for page in pages { tabs.addTabViewItem(page) }
         optionTabs = tabs
         optionCategoryButtons = pages.enumerated().map { index, page in
-            let button = NSButton(title: page.label, target: self, action: #selector(selectOptionCategory(_:)))
+            let button = NSButton(title: Self.optionsPageTitle(page.label), target: self, action: #selector(selectOptionCategory(_:)))
             button.setButtonType(.pushOnPushOff)
             button.bezelStyle = .recessed
             button.alignment = .left
@@ -5429,7 +5527,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         separator.boxType = .separator
         let footerSeparator = NSBox(frame: .zero)
         footerSeparator.boxType = .separator
-        let close = NSButton(title: "Close", target: window, action: #selector(NSWindow.performClose(_:)))
+        let close = NSButton(title: tr("Close"), target: window, action: #selector(NSWindow.performClose(_:)))
         close.bezelStyle = .rounded
         close.font = .systemFont(ofSize: 15)
         close.setContentHuggingPriority(.required, for: .horizontal)
@@ -5466,6 +5564,31 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         window.contentView = content
         window.center()
         return window
+    }
+
+    /// What an Options page is called on screen. `NSTabViewItem.label` holds its English name in
+    /// every language, by which the code finds the page.
+    private static func optionsPageTitle(_ name: String) -> String {
+        switch name {
+        case "Actions": tr("Actions")
+        case "Hotkeys": tr("Hotkeys")
+        case "Capture": tr("Capture")
+        case "Sources": tr("Sources")
+        case "Appearance": tr("Appearance")
+        case "Export": tr("Export")
+        case "Add-ons": tr("Add-ons")
+        case "Updates": tr("Updates")
+        default: name
+        }
+    }
+
+    /// Shows the Options page whose English name `isWanted`. False means that there is none.
+    @discardableResult
+    private func selectOptionsPage(where isWanted: (String) -> Bool) -> Bool {
+        guard let index = optionTabs?.tabViewItems.firstIndex(where: { isWanted($0.label) }),
+              optionCategoryButtons.indices.contains(index) else { return false }
+        selectOptionCategory(optionCategoryButtons[index])
+        return true
     }
 
     /// Whether any Options list is open, so Escape closes it before the window.
@@ -5507,30 +5630,30 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func makeActionTab() -> NSTabViewItem {
-        let capture = NSButton(title: optionsTransportLabel, target: self, action: #selector(toggleCapture(_:)))
-        let cancel = NSButton(title: "Cancel selection", target: self, action: #selector(cancelWaveformSelection))
-        let clear = NSButton(title: "Clear capture", target: self, action: #selector(clearCapture))
-        let save = NSButton(title: "Save snapshot", target: self, action: #selector(saveCurrentSnapshot))
-        let newWindow = NSButton(title: "New capture window", target: self, action: #selector(openReceiverWindow))
-        let quit = NSButton(title: "Quit Backtracking", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+        let capture = NSButton(title: transportLabel, target: self, action: #selector(toggleCapture(_:)))
+        let cancel = NSButton(title: tr("Cancel selection"), target: self, action: #selector(cancelWaveformSelection))
+        let clear = NSButton(title: tr("Clear capture"), target: self, action: #selector(clearCapture))
+        let save = NSButton(title: tr("Save snapshot"), target: self, action: #selector(saveCurrentSnapshot))
+        let newWindow = NSButton(title: tr("New capture window"), target: self, action: #selector(openReceiverWindow))
+        let quit = NSButton(title: tr("Quit Backtracking"), target: NSApp, action: #selector(NSApplication.terminate(_:)))
         optionsCaptureButton = capture
         optionsSaveButton = save
         optionsClearButton = clear
         optionsCancelSelectionButton = cancel
-        let controls = optionGroup("Capture controls", rows: [buttonRow([capture, cancel, clear])])
+        let controls = optionGroup(tr("Capture controls"), rows: [buttonRow([capture, cancel, clear])])
         if independentWindow {
             // An extra capture window has no menu bar item to bring it back, so it closes instead
             // of hiding. The shortcut and the login item belong to the main window.
-            quit.title = "Close capture window"
+            quit.title = tr("Close capture window")
             return optionsTab("Actions", groups: [
                 controls,
-                optionGroup("Snapshots", rows: [buttonRow([save, newWindow])]),
-                optionGroup("Application", rows: [buttonRow([quit])])
+                optionGroup(tr("Snapshots"), rows: [buttonRow([save, newWindow])]),
+                optionGroup(tr("Application"), rows: [buttonRow([quit])])
             ])
         }
-        let visibility = NSButton(title: "Hide waveform", target: self, action: #selector(togglePanelVisibility))
+        let visibility = NSButton(title: tr("Hide waveform"), target: self, action: #selector(togglePanelVisibility))
         optionsVisibilityButton = visibility
-        let login = NSButton(checkboxWithTitle: "Start at login", target: self, action: #selector(toggleLaunchAtLogin))
+        let login = NSButton(checkboxWithTitle: tr("Start at login"), target: self, action: #selector(toggleLaunchAtLogin))
         optionsLoginButton = login
         let target = OptionsPopUpButton(frame: .zero, pullsDown: false)
         target.target = self
@@ -5542,17 +5665,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         refreshSnapshotTargets()
         let shortcut = NSTextField(labelWithString: globalShortcutTitle)
         snapshotShortcutLabel = shortcut
-        let permission = NSButton(title: "Allow Input Monitoring", target: self, action: #selector(requestShortcutPermission))
+        let permission = NSButton(title: tr("Allow Input Monitoring"), target: self, action: #selector(requestShortcutPermission))
         shortcutPermissionButton = permission
         refreshShortcutPermission()
         return optionsTab("Actions", groups: [
             controls,
-            optionGroup("Snapshots", rows: [
+            optionGroup(tr("Snapshots"), rows: [
                 buttonRow([save, newWindow]),
-                optionField("Global shortcut", shortcut, below: [optionControlRow(permission)]),
-                optionField("Shortcut target", target)
+                optionField(tr("System-wide shortcut"), shortcut, below: [optionControlRow(permission)]),
+                optionField(tr("Shortcut target"), target)
             ]),
-            optionGroup("Application", rows: [
+            optionGroup(tr("Application"), rows: [
                 login, buttonRow([visibility, quit])
             ])
         ])
@@ -5561,7 +5684,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func refreshSnapshotTargets() {
         guard let popup = snapshotTargetPopup else { return }
         popup.removeAllItems()
-        popup.addItem(withTitle: "Desktop recorder")
+        popup.addItem(withTitle: tr("Desktop recorder"))
         var selectedIndex = 0
         for target in availableSnapshotTargets() {
             // The end of the instance id tells two plug-ins on same-named tracks apart.
@@ -5572,7 +5695,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if snapshotTargetID == target.id { selectedIndex = popup.numberOfItems - 1 }
         }
         if let snapshotTargetID, selectedIndex == 0 {
-            popup.addItem(withTitle: "Plugin unavailable")
+            popup.addItem(withTitle: tr("Plug-in unavailable"))
             popup.lastItem?.representedObject = snapshotTargetID
             popup.lastItem?.isEnabled = false
             selectedIndex = popup.numberOfItems - 1
@@ -5590,9 +5713,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func dispatchSnapshotShortcut() {
         if let id = snapshotTargetID {
             if requestSenderSnapshot(id) {
-                setNotice("Snapshot requested from the selected plugin.")
+                setNotice(tr("The selected plug-in was asked to save a snapshot."))
             } else {
-                setNotice("Could not request plugin snapshot: the plugin did not accept the request.")
+                setNotice(tr("The plug-in did not accept the request for a snapshot."))
             }
         } else {
             saveCurrentSnapshot()
@@ -5607,7 +5730,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         let authorized = CGPreflightListenEventAccess()
         shortcutPermissionButton?.isHidden = snapshotShortcut.isListening || hotkeys[.globalSnapshot].isEmpty
-        shortcutPermissionButton?.title = authorized ? "Reconnect the global shortcut" : "Allow Input Monitoring"
+        shortcutPermissionButton?.title = authorized ? tr("Reconnect the system-wide shortcut") : tr("Allow Input Monitoring")
     }
 
     @objc private func requestShortcutPermission() {
@@ -5619,7 +5742,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private var globalShortcutTitle: String {
         let shortcuts = hotkeys[.globalSnapshot].map(\.title)
-        return shortcuts.isEmpty ? "Off" : shortcuts.joined(separator: " / ")
+        return shortcuts.isEmpty ? tr("Off") : shortcuts.joined(separator: " / ")
     }
 
     private func makeHotkeyRow(action: RecorderAction, index: Int) -> NSView {
@@ -5627,21 +5750,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let isRecordingThis = recordingShortcut?.action == action
         var buttons = shortcuts.enumerated().map { position, shortcut -> NSButton in
             let button = NSButton(title: shortcut.title, target: self, action: #selector(startHotkeyRecording(_:)))
-            if isRecordingThis, recordingShortcut?.index == position { button.title = "Press keys…" }
+            if isRecordingThis, recordingShortcut?.index == position { button.title = tr("Press keys…") }
             button.tag = index * 2 + position
             return button
         }
         if shortcuts.count < 2 {
-            let title = shortcuts.isEmpty ? "Not set" : "Add another"
+            let title = shortcuts.isEmpty ? tr("Not set") : tr("Add another")
             let add = NSButton(title: title, target: self, action: #selector(startHotkeyRecording(_:)))
-            if isRecordingThis, recordingShortcut?.index == shortcuts.count { add.title = "Press keys…" }
+            if isRecordingThis, recordingShortcut?.index == shortcuts.count { add.title = tr("Press keys…") }
             add.tag = index * 2 + shortcuts.count
             buttons.append(add)
         }
-        let clear = NSButton(title: "Clear", target: self, action: #selector(clearHotkey(_:)))
+        let clear = NSButton(title: tr("Clear"), target: self, action: #selector(clearHotkey(_:)))
         clear.tag = index
         clear.isEnabled = !shortcuts.isEmpty
-        let reset = NSButton(title: "Reset", target: self, action: #selector(resetHotkey(_:)))
+        let reset = NSButton(title: tr("Reset"), target: self, action: #selector(resetHotkey(_:)))
         reset.tag = index
         reset.isEnabled = shortcuts != action.presets
 
@@ -5649,12 +5772,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         var extraButtons = [clear, reset]
         // Package 11 / HK-19: offer "Use a tap of Right Command" while recording Edit separately.
         if isRecordingThis && action == .separateLanes {
-            let rightCmd = NSButton(title: "Use a tap of Right Command", target: self, action: #selector(useRightCommandTap))
+            let rightCmd = NSButton(title: tr("Use a tap of Right Command"), target: self, action: #selector(useRightCommandTap))
             extraButtons.insert(rightCmd, at: 0)
         }
         below.append(optionControlRow(buttonRow(extraButtons)))
         if isRecordingThis {
-            below.append(optionNote("Press the new keys. Escape stops without a change, so Escape itself comes back only with Reset."))
+            below.append(optionNote(tr("Press the new keys. Escape stops without a change, so Escape itself comes back only with Reset.")))
         }
         if hotkeyErrorAction == action, let err = hotkeyErrorText {
             let errNote = optionNote(err)
@@ -5666,45 +5789,45 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func makeHotkeysTab() -> NSTabViewItem {
         var groups: [NSView] = []
-        var introRows: [NSView] = [optionNote("Click a shortcut, then press the keys you want. Changes apply at once.")]
+        var introRows: [NSView] = [optionNote(tr("Click a shortcut, then press the keys you want. Changes apply at once."))]
         if independentWindow {
-            introRows.append(optionNote("Changes made here apply to this window only and are not kept."))
+            introRows.append(optionNote(tr("Changes made here apply to this window only and are not kept.")))
         }
         groups.append(optionGroup(nil, rows: introRows))
 
         if !independentWindow {
             let idx = RecorderAction.allCases.firstIndex(of: .globalSnapshot) ?? 0
-            groups.append(optionGroup("System-wide", rows: [
-                optionNote("Works while another app is in front. Requires Input Monitoring."),
+            groups.append(optionGroup(tr("System-wide"), rows: [
+                optionNote(tr("Works while another app is in front. Requires Input Monitoring.")),
                 makeHotkeyRow(action: .globalSnapshot, index: idx)
             ]))
         }
 
         var windowRows: [NSView] = [
-            optionNote("These work while the Backtracking window is in front. With a selection, the key that pauses plays the selection and the key that clears cancels it.")
+            optionNote(tr("These work while the Backtracking window is in front. With a selection, the key that pauses plays the selection and the key that clears cancels it."))
         ]
         for (index, action) in RecorderAction.allCases.enumerated() where action != .globalSnapshot {
             windowRows.append(makeHotkeyRow(action: action, index: index))
         }
-        let resetAll = NSButton(title: "Reset all", target: self, action: #selector(resetAllHotkeys))
+        let resetAll = NSButton(title: tr("Reset all"), target: self, action: #selector(resetAllHotkeys))
         windowRows.append(buttonRow([resetAll]))
-        groups.append(optionGroup("In the Backtracking window", rows: windowRows))
+        groups.append(optionGroup(tr("In the Backtracking window"), rows: windowRows))
 
         // Package 11 / HK-23: 6 fixed mouse gesture lines (Mac-adapted modifiers).
         let mouseGestures: [(String, String)] = [
-            ("Option / Control + drag", "Free selection"),
-            ("Shift + drag", "Selection that snaps to flags, bar lines or seconds lines"),
-            ("Option + drag", "Move the window (outside waveform, or ⌘⌥ anywhere); on a selection's flag, fade that end"),
-            ("Mouse wheel", "Zoom; over the side margins of a track whose rows do not fit, scroll its rows"),
-            ("Middle-drag", "Pan while zoomed in"),
-            ("Right-click", "Open the menu")
+            (tr("Option / Control + drag"), tr("Free selection")),
+            (tr("Shift + drag"), tr("Selection that snaps to flags, bar lines or seconds lines")),
+            (tr("Option + drag"), tr("Move the window (outside waveform, or ⌘⌥ anywhere); on a selection's flag, fade that end")),
+            (tr("Mouse wheel"), tr("Zoom; over the side margins of a track whose rows do not fit, scroll its rows")),
+            (tr("Middle-drag"), tr("Pan while zoomed in")),
+            (tr("Right-click"), tr("Open the menu"))
         ]
         let mouseRows: [NSView] = mouseGestures.map { gesture, desc in
             let descLabel = optionNote(desc)
             descLabel.textColor = .labelColor
             return optionField(gesture, descLabel)
         }
-        groups.append(optionGroup("Mouse (fixed)", rows: mouseRows))
+        groups.append(optionGroup(tr("Mouse (fixed)"), rows: mouseRows))
         return optionsTab("Hotkeys", groups: groups)
     }
 
@@ -5925,38 +6048,38 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         captureCapacityNote = capacity
         updateCaptureCapacity()
         let quietSections = NSButton(
-            checkboxWithTitle: "Keep quiet sections", target: self, action: #selector(retainSilenceChanged(_:))
+            checkboxWithTitle: tr("Keep quiet sections"), target: self, action: #selector(retainSilenceChanged(_:))
         )
         quietSections.state = retainSilence ? .on : .off
         let hideSilent = NSButton(
-            checkboxWithTitle: "Hide silent channels", target: self, action: #selector(hideSilentChannelsChanged(_:))
+            checkboxWithTitle: tr("Hide silent channels"), target: self, action: #selector(hideSilentChannelsChanged(_:))
         )
         hideSilent.state = hideSilentChannels ? .on : .off
         optionsHideSilentButton = hideSilent
         let hideSilentNote = optionNote(
-            "System, application and microphone sources show below L and R only the channels that have sound. Add-on sources show every channel."
+            tr("System, application and microphone sources show below L and R only the channels that have sound. Add-on sources show every channel.")
         )
         return optionsTab("Capture", groups: [
             optionGroup(nil, rows: [
                 optionChoice(
-                    "Retain the latest audio", choices: timeChoices, selected: history,
+                    tr("Keep the latest audio"), choices: timeChoices, selected: history,
                     action: #selector(historyChanged(_:))
-                ) { $0 > 60 ? "\($0 / 60) minutes" : "\($0) seconds" },
+                ) { $0 > 60 ? TimeText.minutes($0 / 60) : TimeText.seconds($0) },
                 capacity,
                 quietSections,
                 optionChoice(
-                    "Auto-resume delay", choices: autoResumeChoices, selected: idleSeconds,
+                    tr("Auto-resume delay"), choices: autoResumeChoices, selected: idleSeconds,
                     action: #selector(idleChanged(_:))
-                ) { $0 == 0 ? "Off" : "\($0) seconds" }
+                ) { $0 == 0 ? tr("Off") : TimeText.seconds($0) }
             ]),
-            optionGroup("Multichannel sources", rows: [
+            optionGroup(tr("Multichannel sources"), rows: [
                 hideSilent,
                 hideSilentNote,
-                optionField("L/R of multichannel sources",
+                optionField(tr("L/R of multichannel sources"),
                     choiceControl([0, 1], selected: pairBinaural ? 1 : 0, action: #selector(pairBinauralChanged(_:))) {
-                        $0 == 0 ? "Stereo" : "Binaural"
+                        $0 == 0 ? tr("Stereo") : tr("Binaural")
                     },
-                    below: [optionNote("How L and R sound in preview and on export. Binaural places each channel around your head, for headphones. The waveform is the same either way.")])
+                    below: [optionNote(tr("How L and R sound in preview and on export. Binaural places each channel around your head, for headphones. The waveform is the same either way."))])
             ])
         ])
     }
@@ -5975,15 +6098,15 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func makeExportTab() -> NSTabViewItem {
         let mono = NSButton(
-            checkboxWithTitle: "Export every file as mono", target: self, action: #selector(exportMonoChanged(_:))
+            checkboxWithTitle: tr("Export every file as mono"), target: self, action: #selector(exportMonoChanged(_:))
         )
         mono.state = forceMonoExport ? .on : .off
-        let wide = optionField("Multichannel sources",
+        let wide = optionField(tr("Multichannel sources"),
             choiceControl(WideExportMode.allCases.map(\.rawValue), selected: wideExportMode.rawValue,
                           action: #selector(wideExportModeChanged(_:))) {
                 WideExportMode(rawValue: $0)?.label ?? ""
             },
-            below: [optionNote("Binaural files let you hear on headphones where each channel sits.")])
+            below: [optionNote(tr("Binaural files let you hear on headphones where each channel sits."))])
         var folders: [NSView] = [folderOptions(.output)]
         // Other capture windows share the folder but leave its housekeeping to the main one.
         if !independentWindow { folders.append(cleanupOptions()) }
@@ -5991,13 +6114,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         return optionsTab("Export", groups: [
             optionGroup(nil, rows: [
                 optionChoice(
-                    "WAV sample rate", choices: exportSampleRates, selected: exportSampleRate,
+                    tr("WAV sample rate"), choices: exportSampleRates, selected: exportSampleRate,
                     action: #selector(exportSampleRateChanged(_:))
                 ) { $0 == 44_100 ? "44.1 kHz" : "\($0 / 1_000) kHz" },
                 optionChoice(
-                    "WAV encoding", choices: exportBitDepths, selected: exportBitsPerSample,
+                    tr("WAV encoding"), choices: exportBitDepths, selected: exportBitsPerSample,
                     action: #selector(exportEncodingChanged(_:))
-                ) { $0 == 32 ? "32-bit float" : "\($0)-bit PCM" },
+                ) { $0 == 32 ? tr("32-bit float") : ($0 == 24 ? tr("24-bit PCM") : tr("16-bit PCM")) },
                 mono, wide
             ]),
             optionGroup(nil, rows: folders)
@@ -6008,11 +6131,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let popup = choiceControl(
             cleanupAgeChoices, selected: cleanup.map { bt_cleanup_days($0) } ?? 0,
             action: #selector(cleanupChanged(_:))
-        ) { $0 == 0 ? "Off" : "After \($0) days" }
+        ) { $0 == 0 ? tr("Off") : tr("After {days} days", ["days": $0]) }
         let note = optionNote("")
         cleanupNote = note
         updateCleanupNote()
-        return optionField("Delete old drag-and-drop files", popup, below: [note])
+        return optionField(tr("Delete old drag-and-drop files"), popup, below: [note])
     }
 
     /// The drag-and-drop folder when old exports may be deleted from it. Saved snapshots are
@@ -6026,12 +6149,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard let cleanupNote else { return }
         let days = cleanup.map { bt_cleanup_days($0) } ?? 0
         if days == 0 {
-            cleanupNote.stringValue = "Files you drag into other programs stay in this folder."
+            cleanupNote.stringValue = tr("Files you drag into other programs stay in this folder.")
         } else if cleanupFolder() == nil {
-            cleanupNote.stringValue = "Not active while this is also the saved snapshots folder."
+            cleanupNote.stringValue = tr("Not active while this is also the saved snapshots folder.")
         } else {
-            cleanupNote.stringValue = "Backtracking's WAV files in this folder are permanently deleted "
-                + "\(days) days after they were written. A project that still uses one loses it."
+            cleanupNote.stringValue = tr("Backtracking's WAV files in this folder are permanently deleted {days} days after they were written. A project that still uses one loses it.", ["days": days])
         }
     }
 
@@ -6064,9 +6186,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let removed = folder.map { $0.withCString(poll) } ?? poll(nil)
         switch removed {
         case -2, 0: break
-        case -1: setNotice("Could not clean the drag-and-drop folder")
-        case 1: setNotice("Deleted 1 old file from the drag-and-drop folder")
-        default: setNotice("Deleted \(removed) old files from the drag-and-drop folder")
+        case -1: setNotice(tr("Could not clean the drag-and-drop folder"))
+        case 1: setNotice(tr("Deleted 1 old file from the drag-and-drop folder"))
+        default: setNotice(tr("Deleted {count} old files from the drag-and-drop folder", ["count": removed]))
         }
     }
 
@@ -6121,14 +6243,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         var groups: [NSView] = []
         if let choice = addonPendingDropChoice {
             let fileName = choice.url.lastPathComponent
-            let prompt = optionNote("Which add-on should open \(fileName)?")
+            let prompt = optionNote(tr("Which add-on should open {file}?", ["file": fileName]))
             prompt.textColor = .labelColor
             var buttons: [NSButton] = choice.openers.enumerated().map { idx, opener in
                 let b = NSButton(title: opener.name, target: self, action: #selector(pickAddonDropOpener(_:)))
                 b.tag = idx
                 return b
             }
-            buttons.append(NSButton(title: "Cancel", target: self, action: #selector(cancelAddonDropOpener)))
+            buttons.append(NSButton(title: tr("Cancel"), target: self, action: #selector(cancelAddonDropOpener)))
             groups.append(optionGroup(nil, rows: [prompt, buttonRow(buttons)]))
         }
         for (index, configuration) in captureLanes.enumerated() {
@@ -6161,12 +6283,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             problemNote.textColor = WaveformTheme.statusUnavailable
             problemNote.isHidden = true
             sourceProblemNotes.append(problemNote)
-            let sourceField = optionField("Audio source", source)
-            let routeField = optionField("Channel route", route)
-            let nameField = optionField("File name", name, below: [note])
-            source.setAccessibilityLabel("Source \(label) audio source")
-            route.setAccessibilityLabel("Source \(label) channel route")
-            name.setAccessibilityLabel("Source \(label) file name")
+            let sourceField = optionField(tr("Audio source"), source)
+            let routeField = optionField(tr("Channel route"), route)
+            let nameField = optionField(tr("File name"), name, below: [note])
+            source.setAccessibilityLabel(tr("Source {source}: {text}", ["source": label, "text": tr("Audio source")]))
+            route.setAccessibilityLabel(tr("Source {source}: {text}", ["source": label, "text": tr("Channel route")]))
+            name.setAccessibilityLabel(tr("Source {source}: {text}", ["source": label, "text": tr("File name")]))
             var rows: [NSView] = [sourceField]
             let isWideAddon: Bool
             if case .addon(let addonID, let sourceID) = configuration.source {
@@ -6186,13 +6308,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 rows.append(problemNote)
             }
             if dualSource {
-                let remove = NSButton(title: "Remove", target: self, action: #selector(removeSource(_:)))
+                let remove = NSButton(title: tr("Remove"), target: self, action: #selector(removeSource(_:)))
                 remove.tag = index
-                remove.toolTip = "Remove source \(label). The sources after it move up."
-                remove.setAccessibilityLabel("Remove source \(label)")
+                remove.toolTip = tr("Remove source {letter}. The sources after it move up.", ["letter": label])
+                remove.setAccessibilityLabel(tr("Remove source {letter}", ["letter": label]))
                 rows.append(buttonRow([remove]))
             }
-            groups.append(optionGroup("Source \(label)", rows: rows))
+            groups.append(optionGroup(tr("Source {source}", ["source": label]), rows: rows))
         }
         let add = OptionsPopUpButton(frame: .zero, pullsDown: false)
         add.target = self
@@ -6202,21 +6324,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         add.tag = -1
         prepareOptionPopup(add)
         addSourcePopup = add
-        let fullNote = optionNote("64 sources is the most the app can hold.")
+        let fullNote = optionNote(tr("64 sources is the most the app can hold."))
         fullNote.isHidden = captureLanes.count < maximumCaptureLanes
         sourcesFullNote = fullNote
         let capacity = optionNote("")
         sourcesCapacityNote = capacity
-        let channelsFull = optionNote(localizedBilingual(SystemAudioTap.channelsFullNote(kept: 0)))
+        let channelsFull = optionNote(SystemAudioTap.channelsFullNote(kept: 0))
         channelsFull.textColor = WaveformTheme.statusUnavailable
         channelsFull.isHidden = true
         sourcesChannelsFullNote = channelsFull
         updateCaptureCapacity()
         let restartNote = dualSource
-            ? "Adding, removing or changing a source starts a new history. Removing a source moves the ones after it up a letter."
-            : "Adding, removing or changing a source starts a new history."
+            ? tr("Adding, removing or changing a source starts a new history. Removing a source moves the ones after it up a letter.")
+            : tr("Adding, removing or changing a source starts a new history.")
         groups.append(optionGroup(nil, rows: [
-            optionField("Add source", add), fullNote, capacity, channelsFull,
+            optionField(tr("Add source"), add), fullNote, capacity, channelsFull,
             optionNote(restartNote)
         ]))
         return optionsTab("Sources", groups: groups)
@@ -6249,7 +6371,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func refreshFileNameNotes() {
         for (index, lane) in captureLanes.enumerated() where index < fileNameNotes.count {
             let letter: UInt32 = dualSource ? UInt32(index + 1) : 0
-            fileNameNotes[index].stringValue = "Files start with \(filePrefix(fileName(for: lane.source), lane: letter))"
+            fileNameNotes[index].stringValue = tr("Files start with {prefix}", ["prefix": filePrefix(fileName(for: lane.source), lane: letter)])
         }
     }
 
@@ -6275,7 +6397,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             [weak self] _, error in
             if let error {
                 let detail = error.localizedDescription
-                DispatchQueue.main.async { self?.setNotice("Could not open capture window: \(detail)") }
+                DispatchQueue.main.async { self?.setNotice(tr("Could not open a capture window: {error}", ["error": detail])) }
             }
         }
     }
@@ -6328,8 +6450,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             refreshSourcePopup(addSourcePopup, choices: choices, scanning: false)
             addSourcePopup.isEnabled = !full && !editing
             addSourcePopup.toolTip = full
-                ? "64 sources is the most the app can hold."
-                : "The source you choose is added at the end of the list and recorded with the others."
+                ? tr("64 sources is the most the app can hold.")
+                : tr("The source you choose is added at the end of the list and recorded with the others.")
         }
     }
 
@@ -6342,13 +6464,15 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         let kept = Int(tap.retainedSeconds)
         let channels = tap.totalChannelCount
-        let shortNote = kept < history ? "With \(channels) channels, memory holds the latest \(kept) seconds." : nil
+        let shortNote = kept < history
+            ? tr("With {channels} channels, memory holds the latest {time}.", ["channels": channels, "time": TimeText.duration(UInt32(max(0, kept)))])
+            : nil
         sourcesCapacityNote?.isHidden = false
         let keptChannels = tap.channelsKeptForRefusedLanes
-        sourcesCapacityNote?.stringValue = [localizedBilingual(SystemAudioTap.channelsInUseNote(used: channels, kept: keptChannels)), shortNote]
-            .compactMap { $0 }.joined(separator: ". ")
+        sourcesCapacityNote?.stringValue = [SystemAudioTap.channelsInUseNote(used: channels, kept: keptChannels), shortNote]
+            .compactMap { $0 }.joined(separator: "\n")
         sourcesChannelsFullNote?.isHidden = !(channels + keptChannels >= 64 && captureLanes.count < maximumCaptureLanes)
-        sourcesChannelsFullNote?.stringValue = localizedBilingual(SystemAudioTap.channelsFullNote(kept: keptChannels))
+        sourcesChannelsFullNote?.stringValue = SystemAudioTap.channelsFullNote(kept: keptChannels)
         captureCapacityNote?.isHidden = shortNote == nil
         captureCapacityNote?.stringValue = shortNote ?? ""
     }
@@ -6360,19 +6484,19 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         popup.removeAllItems()
         var selectedIndex: Int?
         if adding {
-            popup.addItem(withTitle: full ? "No more sources" : "Choose a source")
+            popup.addItem(withTitle: full ? tr("No more sources") : tr("Choose a source"))
             popup.lastItem?.isEnabled = false
             selectedIndex = 0
         } else if popup.tag > 0 {
-            popup.addItem(withTitle: "Off")
+            popup.addItem(withTitle: tr("Off"))
             popup.lastItem?.representedObject = offSourceKey
         }
         if scanning {
-            popup.addItem(withTitle: "⟳ Scanning audio sources…")
+            popup.addItem(withTitle: "⟳ " + tr("Looking for audio sources…"))
             popup.lastItem?.isEnabled = false
         }
         if let err = sourceScanError {
-            popup.addItem(withTitle: "Could not list audio sources: \(err)")
+            popup.addItem(withTitle: tr("Could not list the audio sources: {error}", ["error": err]))
             popup.lastItem?.isEnabled = false
         }
         if !adding { popup.isEnabled = !editing }
@@ -6385,7 +6509,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             case .sender(let id):
                 // The end of the instance id tells two plug-ins on same-named tracks apart.
                 if uses[title, default: 0] > 1 { title += " (\(id.suffix(6)))" }
-                detail = "Sender instance \(id)"
+                detail = tr("Sender instance {id}", ["id": id])
             case .application(let identifier):
                 if uses[title, default: 0] > 1 { title += " · \(identifier)" }
                 detail = identifier
@@ -6399,7 +6523,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if selectedIndex == nil, configured == choice.source { selectedIndex = popup.numberOfItems - 1 }
         }
         if selectedIndex == nil, let configured {
-            popup.addItem(withTitle: "\(configured.label) (unavailable)")
+            popup.addItem(withTitle: tr("{source} (unavailable)", ["source": configured.label]))
             popup.lastItem?.isEnabled = false
         }
         popup.selectItem(at: selectedIndex ?? max(0, popup.numberOfItems - 1))
@@ -6463,7 +6587,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let count = widths.reduce(0, +)
         let kept = (0..<captureLanes.count).filter { $0 != index && tap?.laneCannotStart($0) == true }.count
         guard count <= 64 else {
-            setNotice(localizedBilingual(SystemAudioTap.addRefusal(lane: index, total: count, kept: UInt32(kept))))
+            setNotice(SystemAudioTap.addRefusal(lane: index, total: count, kept: UInt32(kept)))
             refreshSourceOptions()
             return false
         }
@@ -6492,7 +6616,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func reconnectConfiguredSources() {
         let hadPending = !pendingSnapshots.isEmpty || !pendingSnapshotReads.isEmpty
         if hadPending {
-            failPendingSnapshots("The capture source changed before this selection was ready.")
+            failPendingSnapshots(tr("The capture source changed before this selection was ready."))
         }
         // Freezes of the capture being replaced no longer serve a save (Windows drops them with it).
         abandonSnapshotReads()
@@ -6568,12 +6692,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             button.state = on ? .on : .off
             return button
         }
-        let waveform = checkbox("Show waveform only", waveformOnly, #selector(toggleWaveformOnly))
+        let waveform = checkbox(tr("Show waveform only"), waveformOnly, #selector(toggleWaveformOnly))
         optionsWaveformButton = waveform
-        let pin = checkbox("Keep on top", alwaysOnTop, #selector(pinChanged(_:)))
+        let pin = checkbox(tr("Keep on top"), alwaysOnTop, #selector(pinChanged(_:)))
         optionsPinButton = pin
-        let accent = NSButton(title: "Choose…", target: self, action: #selector(chooseAccentColor))
-        let resetAccent = NSButton(title: "Reset", target: self, action: #selector(resetAccentColor))
+        let accent = NSButton(title: tr("Choose…"), target: self, action: #selector(chooseAccentColor))
+        let resetAccent = NSButton(title: tr("Reset"), target: self, action: #selector(resetAccentColor))
 
         let lookPopup = OptionsPopUpButton(frame: .zero, pullsDown: false)
         lookPopup.target = self
@@ -6593,26 +6717,26 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
         let interval = choiceControl(
             secondsLineChoices, selected: secondsInterval, action: #selector(secondsIntervalChanged(_:))
-        ) { $0 == 1 ? "1 second" : "\($0) seconds" }
+        ) { TimeText.seconds($0) }
         secondsIntervalPopup = interval
 
         let width = choiceControl(
             borderWidthChoices, selected: outlineWidth, action: #selector(outlineWidthChanged(_:))
         ) { "\($0) px" }
-        let borderLookNote = optionNote("The chosen look sets its own width, which is used while that look is on.")
+        let borderLookNote = optionNote(tr("The chosen look sets its own width, which is used while that look is on."))
         borderLookNote.isHidden = currentLook.borderWidth == nil
         lookBorderWidthNote = borderLookNote
-        let theme = checkbox("Use theme color", !customOutline, #selector(outlineThemeChanged(_:)))
-        let outlineColor = NSButton(title: "Choose…", target: self, action: #selector(chooseOutlineColor))
+        let theme = checkbox(tr("Use theme color"), !customOutline, #selector(outlineThemeChanged(_:)))
+        let outlineColor = NSButton(title: tr("Choose…"), target: self, action: #selector(chooseOutlineColor))
         outlineColorButton = outlineColor
         let follows = checkbox(
-            "Follow background opacity", outlineFollowsOpacity, #selector(outlineOpacityChanged(_:))
+            tr("Follow background opacity"), outlineFollowsOpacity, #selector(outlineOpacityChanged(_:))
         )
         borderDependents = [width, theme, outlineColor, follows]
 
         let stereo = choiceControl(
             [0, 1], selected: stereoWaveform ? 1 : 0, action: #selector(waveformModeChanged(_:))
-        ) { $0 == 0 ? "Merged" : "Left / Right" }
+        ) { $0 == 0 ? tr("Merged") : tr("Left / Right") }
         waveformModePopup = stereo
         optionsMeterPopups = []
         let meterFields: [NSView] = meterModes.enumerated().map { lane, mode -> NSView in
@@ -6623,52 +6747,74 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             optionsMeterPopups.append(meter)
             var below: [NSView] = []
             if mode == .lufs && (tap?.channelCount(for: lane) ?? 0) > 2 {
-                below.append(optionNote("Loudness is measured for mono and stereo sources only."))
+                below.append(optionNote(tr("Loudness is measured for mono and stereo sources only.")))
             }
-            return optionField(dualSource ? "Meter \(captureLaneLetter(lane))" : "Meter", meter, below: below)
+            return optionField(dualSource ? tr("Meter {source}", ["source": captureLaneLetter(lane)]) : tr("Meter"), meter, below: below)
         }
         let coloring = choiceControl([0, 1], selected: frequencyColoring ? 1 : 0,
-            action: #selector(frequencyColoringChanged(_:))) { $0 == 0 ? "Single color" : "By frequency" }
+            action: #selector(frequencyColoringChanged(_:))) { $0 == 0 ? tr("Single color") : tr("By frequency") }
         let frequencyControls = optionsStack([], spacing: 8)
         frequencyGradientControls = frequencyControls
         refreshFrequencyGradientControls()
         // Package 8 & 20 / OPT-16: Window group includes Look from add-on, Waveform color & Frequency colors.
         let tab = optionsTab("Appearance", groups: [
-            optionGroup("Window", rows: [
+            optionGroup(tr("Window"), rows: [
+                languageField(),
                 waveform,
                 pin,
                 optionChoice(
-                    "Background transparency", choices: transparencyChoices, selected: transparency,
+                    tr("Background transparency"), choices: transparencyChoices, selected: transparency,
                     action: #selector(transparencyChanged(_:))
                 ) { "\($0)%" },
-                optionField("Theme color", buttonRow([accent, resetAccent])),
-                optionField("Look from add-on", lookPopup, below: [lookNote]),
-                optionField("Waveform color", coloring),
+                optionField(tr("Theme color"), buttonRow([accent, resetAccent])),
+                optionField(tr("Look from add-on"), lookPopup, below: [lookNote]),
+                optionField(tr("Waveform color"), coloring),
                 frequencyControls
             ]),
-            optionGroup("Show", rows: [
-                checkbox("App name in the toolbar", showsTitle, #selector(showTitleChanged(_:))),
-                checkbox("Level meters", showsMeters, #selector(showMetersChanged(_:))),
-                optionField("Capture status mark", mark)
+            optionGroup(tr("Show"), rows: [
+                checkbox(tr("App name in the toolbar"), showsTitle, #selector(showTitleChanged(_:))),
+                checkbox(tr("Level meters"), showsMeters, #selector(showMetersChanged(_:))),
+                optionField(tr("Capture status mark"), mark)
             ]),
-            optionGroup("Timeline guides", rows: [
-                checkbox("Show bar lines", showsBars, #selector(barsChanged(_:))),
-                checkbox("Show seconds lines", showsSeconds, #selector(secondsChanged(_:))),
-                optionField("Seconds interval", interval)
+            optionGroup(tr("Timeline guides"), rows: [
+                checkbox(tr("Show bar lines"), showsBars, #selector(barsChanged(_:))),
+                checkbox(tr("Show seconds lines"), showsSeconds, #selector(secondsChanged(_:))),
+                optionField(tr("Seconds interval"), interval)
             ]),
-            optionGroup("Waveform border", rows: [
-                checkbox("Show a border", showsOutline, #selector(outlineChanged(_:))),
-                optionField("Border width", width, below: [borderLookNote]),
+            optionGroup(tr("Waveform border"), rows: [
+                checkbox(tr("Show a border"), showsOutline, #selector(outlineChanged(_:))),
+                optionField(tr("Border width"), width, below: [borderLookNote]),
                 theme,
-                optionField("Custom border color", outlineColor),
+                optionField(tr("Custom border color"), outlineColor),
                 follows
             ]),
-            optionGroup("Display", rows: [
-                optionField("Single-source waveform", stereo)
+            optionGroup(tr("Display"), rows: [
+                optionField(tr("Single-source waveform"), stereo)
             ] + meterFields)
         ])
         updateAppearanceDependencies()
         return tab
+    }
+
+    /// macOS gives an app its language when it starts, so another one waits for the next start.
+    /// A window opened later keeps no settings, so it does not offer this one.
+    private func languageField() -> NSView {
+        let chosen = LanguageChoice(languages: defaults.appLanguages)
+        let note = optionNote(tr("The new language is used the next time Backtracking starts."))
+        note.isHidden = chosen.language == AppLanguage.current
+        languageNote = note
+        let choices = choiceControl(
+            LanguageChoice.allCases.map(\.rawValue), selected: chosen.rawValue, action: #selector(languageChanged(_:))
+        ) { LanguageChoice(rawValue: $0)?.label ?? "" }
+        let field = optionField(tr("Language"), choices, below: [note])
+        field.isHidden = independentWindow
+        return field
+    }
+
+    @objc private func languageChanged(_ sender: NSPopUpButton) {
+        guard let choice = selectedValue(sender).flatMap(LanguageChoice.init(rawValue:)) else { return }
+        defaults.appLanguages = choice.languages
+        languageNote?.isHidden = choice.language == AppLanguage.current
     }
 
     /// Package 9 & 20 / TL-41..43: Frequency colors editor matching Windows spectrum.rs (user > look > default).
@@ -6694,11 +6840,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         preview.look = currentLook
         preview.heightAnchor.constraint(equalToConstant: 16).isActive = true
         preview.setAccessibilityElement(true)
-        preview.setAccessibilityLabel("Waveform gradient from low to high frequency")
+        preview.setAccessibilityLabel(tr("Waveform gradient from low to high frequency"))
         frequencyGradientPreview = preview
 
-        let lowLabel = optionNote("Low")
-        let highLabel = optionNote("High")
+        let lowLabel = optionNote(tr("Low"))
+        let highLabel = optionNote(tr("High"))
         highLabel.alignment = .right
         let endSpacer = NSView(frame: .zero)
         endSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -6717,9 +6863,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             color.action = #selector(frequencyStopColorChanged(_:))
             color.widthAnchor.constraint(equalToConstant: 44).isActive = true
             color.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            color.setAccessibilityLabel("Frequency color \(index + 1)")
+            color.setAccessibilityLabel(tr("Frequency color {number}", ["number": index + 1]))
             if index == 0 || index == count - 1 {
-                let endName = NSTextField(labelWithString: index == 0 ? "Low" : "High")
+                let endName = NSTextField(labelWithString: index == 0 ? tr("Low") : tr("High"))
                 endName.font = .systemFont(ofSize: 14)
                 let row = NSStackView(views: [color, endName])
                 row.orientation = .horizontal
@@ -6736,13 +6882,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 )
                 slider.tag = index
                 slider.isContinuous = true
-                slider.toolTip = "Where this color sits between the lowest and the highest frequencies"
-                slider.setAccessibilityLabel("Frequency stop \(index + 1) position")
+                slider.toolTip = tr("Where this color sits between the lowest and the highest frequencies")
+                slider.setAccessibilityLabel(tr("Position of frequency color {number}", ["number": index + 1]))
                 let pctLabel = NSTextField(labelWithString: "\(Int((stop.position * 100.0).rounded())) %")
                 pctLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
                 pctLabel.widthAnchor.constraint(equalToConstant: 42).isActive = true
                 frequencyStopPercentLabels[index] = pctLabel
-                let remove = NSButton(title: "Remove", target: self, action: #selector(removeFrequencyStop(_:)))
+                let remove = NSButton(title: tr("Remove"), target: self, action: #selector(removeFrequencyStop(_:)))
                 remove.tag = index
                 let row = NSStackView(views: [color, slider, pctLabel, remove])
                 row.orientation = .horizontal
@@ -6751,28 +6897,28 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 editorRows.append(row)
             }
         }
-        let add = NSButton(title: "Add color", target: self, action: #selector(addFrequencyStop))
+        let add = NSButton(title: tr("Add color"), target: self, action: #selector(addFrequencyStop))
         add.isEnabled = count < 8
-        let reset = NSButton(title: "Reset", target: self, action: #selector(resetFrequencyGradient))
+        let reset = NSButton(title: tr("Reset"), target: self, action: #selector(resetFrequencyGradient))
         reset.isEnabled = hasCustomFrequencyGradient
         editorRows.append(buttonRow([add, reset]))
-        editorRows.append(optionNote("Each moment of the waveform mixes these colors by how much of its sound is low or high."))
+        editorRows.append(optionNote(tr("Each moment of the waveform mixes these colors by how much of its sound is low or high.")))
         if let lookOfferer {
             if hasCustomFrequencyGradient {
-                editorRows.append(optionNote("Your own colors are used instead of the ones from the look of \(lookOfferer). Reset uses the look's colors again."))
+                editorRows.append(optionNote(tr("Your own colors are used instead of the ones from the look of {addon}. Reset uses the look's colors again.", ["addon": lookOfferer])))
             } else {
-                editorRows.append(optionNote("These colors come from the look of \(lookOfferer). Changing one makes them your own."))
+                editorRows.append(optionNote(tr("These colors come from the look of {addon}. Changing one makes them your own.", ["addon": lookOfferer])))
             }
         }
         let (_, replacedAny) = currentLook.legibleSpectrum(for: activeGradient)
-        let illegible = optionNote("A color too hard to see on the waveform's background is drawn in the default color instead.")
+        let illegible = optionNote(tr("A color too hard to see on the waveform's background is drawn in the default color instead."))
         illegible.textColor = WaveformTheme.statusUnavailable
         illegible.isHidden = !replacedAny
         frequencyIllegibleNote = illegible
         editorRows.append(illegible)
 
         let stack = optionsStack(editorRows, spacing: 6)
-        let field = optionField("Frequency colors", stack)
+        let field = optionField(tr("Frequency colors"), stack)
         controls.addArrangedSubview(field)
         field.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
     }
@@ -6906,7 +7052,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func optionsTab(_ title: String, groups: [NSView]) -> NSTabViewItem {
         let tab = NSTabViewItem(identifier: title)
         tab.label = title
-        let heading = NSTextField(labelWithString: title)
+        let name = Self.optionsPageTitle(title)
+        let heading = NSTextField(labelWithString: name)
         heading.font = .systemFont(ofSize: 22, weight: .bold)
         var rows: [NSView] = [heading]
         for group in groups {
@@ -6924,7 +7071,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
-        scroll.setAccessibilityLabel("\(title) options")
+        scroll.setAccessibilityLabel(tr("{page} options", ["page": name]))
         content.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = content
@@ -7080,12 +7227,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func folderOptions(_ folder: ExportFolder) -> NSStackView {
-        let choose = NSButton(title: "Choose folder…", target: self, action: #selector(chooseFolder(_:)))
-        let reveal = NSButton(title: "Open folder", target: self, action: #selector(openFolder(_:)))
+        let choose = NSButton(title: tr("Choose folder…"), target: self, action: #selector(chooseFolder(_:)))
+        let reveal = NSButton(title: tr("Open folder"), target: self, action: #selector(openFolder(_:)))
         choose.tag = folder.rawValue
         reveal.tag = folder.rawValue
-        choose.setAccessibilityLabel("Choose the \(folder.label.lowercased())")
-        reveal.setAccessibilityLabel("Open the \(folder.label.lowercased())")
+        choose.setAccessibilityLabel(folder.chooserTitle)
+        reveal.setAccessibilityLabel(folder.openerTitle)
         let path = NSTextField(labelWithString: directory(for: folder))
         path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if folder == .output { outputPathLabel = path } else { savedPathLabel = path }
@@ -7093,7 +7240,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func updateOptionsVisibility() {
-        optionsVisibilityButton?.title = panel?.isVisible == true ? "Hide waveform" : "Show waveform"
+        optionsVisibilityButton?.title = panel?.isVisible == true ? tr("Hide waveform") : tr("Show waveform")
     }
 
     @objc private func showMeterOptions(_ sender: NSButton) {
@@ -7101,7 +7248,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func meterMenu(lane: Int) -> NSMenu {
-        let menu = NSMenu(title: "Meter")
+        let menu = NSMenu(title: tr("Meter"))
         for mode in MeterMode.allCases {
             let item = NSMenuItem(title: mode.label, action: #selector(meterChanged(_:)), keyEquivalent: "")
             item.tag = Int(mode.rawValue)
@@ -7119,13 +7266,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func quitItem(shortcut: String = "") -> NSMenuItem {
-        let item = NSMenuItem(title: "Quit Backtracking", action: #selector(NSApplication.terminate(_:)), keyEquivalent: shortcut)
+        let item = NSMenuItem(title: tr("Quit Backtracking"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: shortcut)
         item.target = NSApp
         return item
     }
 
     private func captureMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: menuTransportLabel, action: #selector(toggleCapture(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: transportLabel, action: #selector(toggleCapture(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = paused
         return item
@@ -7163,19 +7310,19 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             item.title = "\(title)    \(keys)"
             item.setAccessibilityLabel("\(title), \(keys)")
         }
-        let transport = add(menuTransportLabel, #selector(toggleCapture(_:)), enabled: captureControls)
+        let transport = add(transportLabel, #selector(toggleCapture(_:)), enabled: captureControls)
         transport.representedObject = paused
         showKeys(.toggleCapture, on: transport)
-        showKeys(.clear, on: add("Clear", #selector(clearCapture), enabled: captureControls))
-        showKeys(.saveSnapshot, on: add("Save snapshot", #selector(saveCurrentSnapshot), enabled: captureControls))
+        showKeys(.clear, on: add(tr("Clear capture"), #selector(clearCapture), enabled: captureControls))
+        showKeys(.saveSnapshot, on: add(tr("Save snapshot"), #selector(saveCurrentSnapshot), enabled: captureControls))
         menu.addItem(.separator())
-        showKeys(.separateLanes, on: add("Edit separately", #selector(toggleSeparateLanes), enabled: multipleRows,
+        showKeys(.separateLanes, on: add(tr("Edit separately"), #selector(toggleSeparateLanes), enabled: multipleRows,
             checked: multipleRows && separateLanes))
-        showKeys(.waveformOnly, on: add("Show waveform only", #selector(toggleWaveformOnly), checked: waveformOnly))
-        showKeys(.keepOnTop, on: add("Keep on top", #selector(togglePin), checked: alwaysOnTop))
+        showKeys(.waveformOnly, on: add(tr("Show waveform only"), #selector(toggleWaveformOnly), checked: waveformOnly))
+        showKeys(.keepOnTop, on: add(tr("Keep on top"), #selector(togglePin), checked: alwaysOnTop))
         menu.addItem(.separator())
-        showKeys(.openOptions, on: add("Options…", #selector(showOptions)))
-        showKeys(.quit, on: add("Quit", #selector(NSApplication.terminate(_:)), target: NSApp))
+        showKeys(.openOptions, on: add(tr("Options…"), #selector(showOptions)))
+        showKeys(.quit, on: add(tr("Quit"), #selector(NSApplication.terminate(_:)), target: NSApp))
         return menu
     }
 
@@ -7204,24 +7351,24 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     @objc private func toggleSeparateLanes() {
         guard !editing else { return }
         guard multipleRows else {
-            setNotice("Editing separately needs more than one row.")
+            setNotice(tr("Editing separately needs more than one row."))
             return
         }
         separateLanes.toggle()
         waveform?.separateLanes = separateLanes
         registerClick()
-        setNotice(separateLanes ? "Editing rows separately" : "Editing all rows together")
+        setNotice(separateLanes ? tr("Editing rows separately") : tr("Editing all rows together"))
     }
 
     private func loginItem() -> NSMenuItem {
         if testCopy {
-            let item = NSMenuItem(title: "Start at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+            let item = NSMenuItem(title: tr("Start at login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
             item.target = self
             item.state = .off
             return item
         }
         let status = SMAppService.mainApp.status
-        let title = status == .requiresApproval ? "Start at login (needs approval)" : "Start at login"
+        let title = status == .requiresApproval ? tr("Start at login (needs approval)") : tr("Start at login")
         let item = NSMenuItem(title: title, action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         item.target = self
         item.state = status == .enabled ? .on : (status == .requiresApproval ? .mixed : .off)
@@ -7230,7 +7377,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     @objc private func toggleLaunchAtLogin() {
         if testCopy {
-            setNotice("A test copy does not change the macOS login item.")
+            setNotice(tr("A test copy does not change the macOS login item."))
             updateLoginOption()
             return
         }
@@ -7248,7 +7395,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 SMAppService.openSystemSettingsLoginItems()
             } else {
                 let alert = NSAlert(error: error)
-                alert.messageText = "Could not update startup setting"
+                alert.messageText = tr("Could not change the startup setting")
                 NSApp.activate()
                 _ = alert.runModal()
             }
@@ -7258,13 +7405,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func updateLoginOption() {
         if testCopy {
             optionsLoginButton?.allowsMixedState = false
-            optionsLoginButton?.title = "Start at login"
+            optionsLoginButton?.title = tr("Start at login")
             optionsLoginButton?.state = .off
             return
         }
         let status = SMAppService.mainApp.status
         optionsLoginButton?.allowsMixedState = status == .requiresApproval
-        optionsLoginButton?.title = status == .requiresApproval ? "Start at login (needs approval)" : "Start at login"
+        optionsLoginButton?.title = status == .requiresApproval ? tr("Start at login (needs approval)") : tr("Start at login")
         optionsLoginButton?.state = status == .enabled ? .on : (status == .requiresApproval ? .mixed : .off)
     }
 
@@ -7432,7 +7579,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 self.history = previous
                 self.defaults.set(Int(previous), forKey: "history")
                 sender?.selectItem(withTag: Int(previous))
-                self.setNotice("Could not change how much audio is retained")
+                self.setNotice(tr("Could not change how much audio is kept"))
             }
             self.updateCaptureCapacity()
             self.refreshWaveform()
@@ -7575,7 +7722,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func meterTooltip(for lane: Int, unmeasuredLufs: Bool) -> String {
         let base = meterModes[lane].detail
-        return unmeasuredLufs ? "\(base)\nLoudness is measured for mono and stereo sources only." : base
+        return unmeasuredLufs ? base + "\n" + tr("Loudness is measured for mono and stereo sources only.") : base
     }
 
     private func ensureMeterButtons(count: Int) {
@@ -7639,8 +7786,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             let title = "+\(extra)"
             if moreMetersButton.title != title { moreMetersButton.title = title }
             let tip = extra == 1
-                ? "1 more meter. Click to see every source's meter."
-                : "\(extra) more meters. Click to see every source's meter."
+                ? tr("1 more meter. Click to see every source's meter.")
+                : tr("{count} more meters. Click to see every source's meter.", ["count": extra])
             if moreMetersButton.toolTip != tip { moreMetersButton.toolTip = tip }
             moreMetersButton.setAccessibilityLabel(tip)
         } else {
@@ -7780,7 +7927,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         optionsPanel?.isFloatingPanel = alwaysOnTop
         optionsPanel?.level = alwaysOnTop ? .floating : .normal
         setIcon(
-            alwaysOnTop ? "pin.fill" : "pin", label: alwaysOnTop ? "Disable keep on top" : "Keep on top",
+            alwaysOnTop ? "pin.fill" : "pin", label: alwaysOnTop ? tr("Stop keeping on top") : tr("Keep on top"),
             on: pinButton
         )
     }
@@ -7887,7 +8034,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 // Either folder can turn the two into one, so the next clean-up waits again.
                 if let cleanup = self.cleanup { bt_cleanup_restart(cleanup) }
                 self.updateCleanupNote()
-                self.setNotice(folder == .output ? "Output: \(url.path)" : "Snapshot folder: \(url.path)")
+                self.setNotice(folder == .output
+                    ? tr("Drag-and-drop folder: {folder}", ["folder": url.path])
+                    : tr("Saved snapshots folder: {folder}", ["folder": url.path]))
             }
             if folder == .output {
                 self.endEditing(allowImmediateResume: !wasPaused)
@@ -7911,9 +8060,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func reportFolderError(_ detail: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Could not open the folder"
+        alert.messageText = tr("Could not open the folder")
         alert.informativeText = detail
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: tr("OK"))
         _ = alert.runModal()
     }
 
@@ -7947,19 +8096,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private var captureUnavailable: Bool { tap == nil || captureError != nil }
 
-    /// The transport button's name on the toolbar,
-    private var toolbarTransportLabel: String {
-        captureUnavailable ? "Retry capture" : (paused ? "Start capture" : "Pause capture")
-    }
-
-    /// in the Options window,
-    private var optionsTransportLabel: String {
-        captureUnavailable ? "Retry capture" : (paused ? "Play" : "Pause")
-    }
-
-    /// and in the menus, which name what the item will do.
-    private var menuTransportLabel: String {
-        captureUnavailable ? "Retry capture" : (paused ? "Resume" : "Pause")
+    /// What the button and the menu items that start and stop the capture will do.
+    private var transportLabel: String {
+        captureUnavailable ? tr("Retry capture") : (paused ? tr("Resume capture") : tr("Pause capture"))
     }
 
     @objc private func toggleCapture(_ sender: Any?) {
@@ -8096,14 +8235,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             state = .waiting
         }
-        let label = toolbarTransportLabel
+        let label = transportLabel
         if captureButton.title != label {
             setIcon(paused ? "play.fill" : "pause.fill", label: label, on: captureButton)
         }
         captureButton.isEnabled = !editing
         clearButton.isEnabled = tap?.core != nil && !editing
-        if let optionsCaptureButton, optionsCaptureButton.title != optionsTransportLabel {
-            optionsCaptureButton.title = optionsTransportLabel
+        if let optionsCaptureButton, optionsCaptureButton.title != label {
+            optionsCaptureButton.title = label
         }
         optionsCaptureButton?.isEnabled = captureButton.isEnabled
         optionsClearButton?.isEnabled = clearButton.isEnabled
@@ -8117,7 +8256,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if state == .paused && !editing && waveform?.hasSelection != true && idleSeconds > 0 {
             // The tick on which the delay runs out resumes capture and shows no zero.
             let remaining = max(1, Int(ceil(Double(idleSeconds) - (now - lastClick))))
-            stateText = "Paused · resumes in \(remaining) s"
+            stateText = tr("Paused · resumes in {seconds} s", ["seconds": remaining])
         }
         let problem = captureError ?? tap?.sourceMessage
         if let waveform {
@@ -8153,16 +8292,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         // Package 6 & 17 / WIN-06, ADD-W27: status strip below waveform (26px, empty when no text, hidden in waveform-only).
         let line: String
         if let captureError {
-            line = localizedBilingual(captureError)
+            line = captureError
         } else if waveform?.isPreparingMaterial == true {
-            line = "Preparing selection…"
+            line = tr("Preparing selection…")
         } else if waveform?.hasSelection == true && notice == nil {
             let rowLabel = waveform?.selectedRowsLabel ?? ""
-            var selection = rowLabel.isEmpty ? "Selection" : "Selection · \(rowLabel)"
+            var selection = rowLabel.isEmpty ? tr("Selection") : tr("Selection · {rows}", ["rows": rowLabel])
             if let by = selectionByAddon {
-                selection += " · by \(by)"
+                selection = tr("{what} · by {addon}", ["what": selection, "addon": by])
             }
-            line = paused ? "\(selection) / Paused" : selection
+            line = paused ? tr("{selection} / Paused", ["selection": selection]) : selection
         } else {
             line = [state == .paused ? stateText : nil, message.isEmpty ? nil : message]
                 .compactMap { $0 }.joined(separator: " · ")
@@ -8271,7 +8410,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let shownIDs = currentShownGroupIDs()
         let frameCount = range.upperBound > range.lowerBound ? (range.upperBound - range.lowerBound) : 0
         if !provisional { activeSnapshotSaves += 1 }
-        setNotice(provisional ? "Preparing WAV…" : "Saving snapshot…")
+        setNotice(provisional ? tr("Preparing WAV…") : tr("Saving snapshot…"))
         let ledger = clipLedger
         let token = ledger.reserve()
         let write = DispatchWorkItem { @Sendable [weak self, worker, pendingProvisionalWAVs] in
@@ -8300,8 +8439,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                     return
                 }
                 if urls.isEmpty {
-                    let detail = written.error ?? "Check that there is audio and that the folder can be written to."
-                    self?.setNotice((provisional ? "Could not prepare WAV: " : "Could not save snapshot: ") + detail)
+                    let detail = written.error ?? tr("Check that there is audio and that the folder can be written to.")
+                    self?.setNotice(provisional
+                        ? tr("Could not prepare the WAV: {error}", ["error": detail])
+                        : tr("Could not save the snapshot: {error}", ["error": detail]))
                     if let controlCall {
                         self?.addonHost?.controlReply(
                             call: controlCall,
@@ -8314,14 +8455,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                         if let clip { self?.notifyClipExported(clip) }
                     }
                     if provisional {
-                        self?.setNotice(written.objectsInMono ? "Objects without positions were written in mono." : nil)
+                        self?.setNotice(written.objectsInMono ? tr("Objects without positions were written in mono.") : nil)
                     } else {
-                        var status = "Saved snapshot \(exportDescription(urls))"
+                        var status = tr("Saved snapshot {files}", ["files": exportDescription(urls)])
                         if written.objectsInMono {
-                            status = "Objects without positions were written in mono. \(status)"
+                            status = tr("Objects without positions were written in mono. {saved}", ["saved": status])
                         }
                         if let controlCall {
-                            status += " · by \(controlCall.addon_name)"
+                            status = tr("{what} · by {addon}", ["what": status, "addon": controlCall.addon_name])
                             self?.replyControlSave(call: controlCall, folder: directory, urls: urls, lanes: written.lanes)
                         }
                         self?.setNotice(status)
@@ -8472,12 +8613,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if let size { harness?.optionsSize = size }
             if optionsPanel == nil || optionsPanel?.isVisible != true { showOptions() }
             if let size { optionsPanel?.setContentSize(size) }
-            let targetIndex = optionCategoryButtons.firstIndex {
-                $0.title.lowercased().replacingOccurrences(of: "-", with: "") == page
-            }
-            if let idx = targetIndex {
-                selectOptionCategory(optionCategoryButtons[idx])
-            } else {
+            guard selectOptionsPage(where: { $0.lowercased().replacingOccurrences(of: "-", with: "") == page }) else {
                 return .failure("Options page \(page) is not available")
             }
             return .success(())
@@ -8820,14 +8956,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     func onEditMaterialUnavailable() {
         answerSelectFreezeWaits()
-        failPendingSnapshots("No audio available for this selection.")
+        failPendingSnapshots(tr("No audio available for this selection."))
     }
 
     /// Windows has no such case: its reads survive a source change. A save of a selection and a
     /// save of the whole capture are named for what they were.
     static func sourceChangedReason(selection: Bool) -> String {
-        selection ? "The capture source changed before this selection was ready."
-            : "The capture source changed before this snapshot was ready."
+        selection ? tr("The capture source changed before this selection was ready.")
+            : tr("The capture source changed before this snapshot was ready.")
     }
 
     private func abandonSnapshotReads() {
@@ -8858,7 +8994,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func executeSnapshotSave(_ job: WAVExport, request: PendingSnapshotSave) {
         let range = request.range ?? job.span
         guard range.lowerBound >= job.span.lowerBound, range.upperBound <= job.span.upperBound, !range.isEmpty else {
-            let msg = "The selected audio is unavailable."
+            let msg = tr("The selected audio is unavailable.")
             setNotice(msg)
             if let call = request.controlCall {
                 addonHost?.controlReply(call: call, error: AddonControlError(code: "no_audio", message: msg))
@@ -8892,13 +9028,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if waveform?.isPreparingMaterial == true {
             pendingSnapshots.append(req)
             if selected != nil { waveform?.clearSelection() }
-            setNotice("Preparing snapshot…")
+            setNotice(tr("Preparing snapshot…"))
             return
         }
         let save: (WAVExport?) -> Void = { [weak self] job in
             guard let self else { return }
             guard let job else {
-                let msg = "No audio captured yet."
+                let msg = tr("No audio captured yet.")
                 self.setNotice(msg)
                 if let call = controlCall {
                     self.addonHost?.controlReply(call: call, error: AddonControlError(code: "no_audio", message: msg))
@@ -8911,7 +9047,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if let material = waveform?.materialForExport(range: selected) {
             save(material)
         } else if let tap {
-            setNotice("Preparing snapshot…")
+            setNotice(tr("Preparing snapshot…"))
             // Listed until its freeze arrives, so quitting first still writes it (Windows `pending_snapshot_reads`).
             let read = EditingMaterialRead(tap: ObjectIdentifier(tap))
             pendingSnapshotReads.append(SnapshotRead(read: read, save: req))
@@ -9157,7 +9293,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             addonPositionsCursor = batch.cursor
             if !batch.positions.isEmpty || tap != nil {
                 if tap?.ingestAddonPositions(batch.positions) == true {
-                    setNotice("Position history was trimmed to its memory limit.")
+                    setNotice(tr("Position history was trimmed to its memory limit."))
                 }
             }
         }
@@ -9181,7 +9317,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     func notifyClipExported(_ clip: ClipExportLedger.Clip,
                             completion: @escaping (Result<Void, MessageError>) -> Void = { _ in }) {
-        guard let addonHost else { completion(.failure("The add-on manager is not running.")); return }
+        guard let addonHost else { completion(.failure(MessageError(tr("Add-ons are not available in this window.")))); return }
         addonHost.clipExported(files: clip.urls.map(\.path), sampleRate: clip.sampleRate, frames: clip.frames,
                                completion: completion)
     }
@@ -9309,7 +9445,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             ($0, currentAddonSnapshot.addonName(for: $0))
         }
         popup.removeAllItems()
-        popup.addItem(withTitle: "None")
+        popup.addItem(withTitle: tr("None"))
         popup.lastItem?.representedObject = ""
         var selectedIndex = 0
         for item in offering {
@@ -9328,10 +9464,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         popup.selectItem(at: selectedIndex)
         if let note = lookAddonNote {
             if let missing = missingChosenName {
-                note.stringValue = "\(missing) is not offering a look right now. Backtracking shows its own look until it does."
+                note.stringValue = tr("{addon} is not offering a look right now. Backtracking shows its own look until it does.", ["addon": missing])
                 note.isHidden = false
             } else if offering.isEmpty {
-                note.stringValue = "No running add-on offers a look."
+                note.stringValue = tr("No running add-on offers a look.")
                 note.isHidden = false
             } else {
                 note.stringValue = ""
@@ -9359,16 +9495,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func openAddonsOptionsTab() {
         if optionsPanel == nil || optionsPanel?.isVisible != true { showOptions() }
-        if let idx = optionCategoryButtons.firstIndex(where: { $0.title == "Add-ons" }) {
-            selectOptionCategory(optionCategoryButtons[idx])
-        }
+        selectOptionsPage { $0 == "Add-ons" }
     }
 
     private func openSourcesOptionsTab() {
         if optionsPanel == nil || optionsPanel?.isVisible != true { showOptions() }
-        if let idx = optionCategoryButtons.firstIndex(where: { $0.title == "Sources" }) {
-            selectOptionCategory(optionCategoryButtons[idx])
-        }
+        selectOptionsPage { $0 == "Sources" }
     }
 
     private func cancelAddonPromptOnEscape() -> Bool {
@@ -9413,7 +9545,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 return true
             } else {
                 if let idle = snap.addons.first(where: { !$0.isRunning && ($0.openFilesSpec?.accepts(url: url) == true) }) {
-                    setNotice("\(idle.displayName) opens this kind of file but is not running. Turn it on in Options, Add-ons.")
+                    setNotice(tr("{addon} opens this kind of file but is not running. Turn it on in Options, Add-ons.", ["addon": idle.displayName]))
                     return true
                 }
             }
@@ -9423,19 +9555,19 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func beginAddonReview(url: URL, others: Int) {
         if case .installing = addonReview {
-            addonPageNotice = "Wait for the current installation to finish."
+            addonPageNotice = tr("Wait for the current installation to finish.")
             reloadAddonsTab()
             return
         }
         guard let host = addonHost else {
-            addonPageNotice = "Add-ons are not available in this window."
+            addonPageNotice = tr("Add-ons are not available in this window.")
             reloadAddonsTab()
             return
         }
         let extraNote: String? = others > 0
             ? (others == 1
-                ? "Only the first add-on is shown; the other add-on file was not opened."
-                : "Only the first add-on is shown; the other \(others) add-on files were not opened.")
+                ? tr("Only the first add-on is shown; the other add-on file was not opened.")
+                : tr("Only the first add-on is shown; the other {count} add-on files were not opened.", ["count": others]))
             : nil
         addonPageNotice = nil
         addonReview = .reading(url, note: extraNote)
@@ -9463,7 +9595,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         addonSettingControls.removeAll()
         guard addonHost != nil else {
             return optionsTab("Add-ons", groups: [
-                optionGroup(nil, rows: [optionNote("Add-ons are not available in this window.")])
+                optionGroup(nil, rows: [optionNote(tr("Add-ons are not available in this window."))])
             ])
         }
         if let review = addonReview {
@@ -9479,16 +9611,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             topRows.append(lbl)
         }
         if let err = snap.error, !err.isEmpty {
-            let errLbl = optionNote("Add-ons are unavailable: \(err)")
+            let errLbl = optionNote(tr("Add-ons are unavailable: {reason}", ["reason": err]))
             errLbl.textColor = WaveformTheme.statusUnavailable
             topRows.append(errLbl)
         }
         if snap.addons.isEmpty {
-            let emptyHead = optionNote("No add-ons are installed.")
+            let emptyHead = optionNote(tr("No add-ons are installed."))
             emptyHead.textColor = .labelColor
             topRows.append(emptyHead)
-            topRows.append(optionNote("An add-on is a separate program that adds features to Backtracking or changes how it works, for example a new audio source with its own settings and buttons."))
-            topRows.append(optionNote("To add one, choose Install from file, or drop a .btaddon file on a Backtracking window."))
+            topRows.append(optionNote(tr("An add-on is a separate program that adds features to Backtracking or changes how it works, for example a new audio source with its own settings and buttons.")))
+            topRows.append(optionNote(tr("To add one, choose Install from file, or drop a .btaddon file on a Backtracking window.")))
         }
         if !topRows.isEmpty {
             groups.append(optionGroup(nil, rows: topRows))
@@ -9496,10 +9628,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         for addon in snap.addons {
             groups.append(makeAddonCardGroup(addon))
         }
-        let installBtn = NSButton(title: "Install from file…", target: self, action: #selector(installAddonFromFile))
+        let installBtn = NSButton(title: tr("Install from file…"), target: self, action: #selector(installAddonFromFile))
         var footerRows: [NSView] = [buttonRow([installBtn])]
         if !snap.addons.isEmpty {
-            footerRows.append(optionNote("You can also drop a .btaddon file on a Backtracking window."))
+            footerRows.append(optionNote(tr("You can also drop a .btaddon file on a Backtracking window.")))
         }
         groups.append(optionGroup(nil, rows: footerRows))
         return optionsTab("Add-ons", groups: groups)
@@ -9510,19 +9642,19 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         switch review {
         case .reading(let url, let note):
             if let note { rows.append(optionNote(note)) }
-            rows.append(optionNote("Reading \(url.lastPathComponent)…"))
-            rows.append(buttonRow([NSButton(title: "Cancel", target: self, action: #selector(cancelAddonReview))]))
-            return optionGroup("Install this add-on?", rows: rows)
+            rows.append(optionNote(tr("Reading {file}…", ["file": url.lastPathComponent])))
+            rows.append(buttonRow([NSButton(title: tr("Cancel"), target: self, action: #selector(cancelAddonReview))]))
+            return optionGroup(tr("Install this add-on?"), rows: rows)
 
         case .refused(let url, let reason, let note):
             if let note { rows.append(optionNote(note)) }
-            let heading = optionNote("This file cannot be installed.")
+            let heading = optionNote(tr("This file cannot be installed."))
             heading.textColor = WaveformTheme.statusUnavailable
             rows.append(heading)
             rows.append(optionNote(reason))
-            rows.append(optionField("Package file", optionNote(url.path)))
-            rows.append(buttonRow([NSButton(title: "Close", target: self, action: #selector(cancelAddonReview))]))
-            return optionGroup("Install this add-on?", rows: rows)
+            rows.append(optionField(tr("Package file"), optionNote(url.path)))
+            rows.append(buttonRow([NSButton(title: tr("Close"), target: self, action: #selector(cancelAddonReview))]))
+            return optionGroup(tr("Install this add-on?"), rows: rows)
 
         case .ready(let url, let info, let installedVer, let broken, let note),
              .installing(let url, let info, let installedVer, let broken, let note),
@@ -9532,7 +9664,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             let title = NSTextField(labelWithString: m.name)
             title.font = .systemFont(ofSize: 16, weight: .bold)
             rows.append(title)
-            rows.append(optionNote("Version \(m.version) · by \(m.author)"))
+            rows.append(optionNote(tr("Version {version} · by {author}", ["version": m.version, "author": m.author])))
             if !m.description.isEmpty {
                 let desc = optionNote(m.description)
                 desc.textColor = .labelColor
@@ -9544,16 +9676,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 linkBtn.contentTintColor = .linkColor
                 linkBtn.alignment = .left
                 linkBtn.toolTip = homepage
-                rows.append(optionField("Homepage", linkBtn))
+                rows.append(optionField(tr("Homepage"), linkBtn))
             }
             if let license = m.license, !license.isEmpty {
-                rows.append(optionField("License", optionNote(license)))
+                rows.append(optionField(tr("License"), optionNote(license)))
             }
-            rows.append(optionField("Program it runs", optionNote(info.program)))
-            rows.append(optionField("Unpacked size", optionNote(AddonFormatting.sizeInFiles(bytes: info.unpacked_size, files: info.file_count))))
-            rows.append(optionField("Package file", optionNote(url.path)))
+            rows.append(optionField(tr("Program it runs"), optionNote(info.program)))
+            rows.append(optionField(tr("Unpacked size"), optionNote(AddonFormatting.sizeInFiles(bytes: info.unpacked_size, files: info.file_count))))
+            rows.append(optionField(tr("Package file"), optionNote(url.path)))
 
-            let capsHeading = NSTextField(labelWithString: "What it asks for")
+            let capsHeading = NSTextField(labelWithString: tr("What it asks for"))
             capsHeading.font = .systemFont(ofSize: 14, weight: .semibold)
             rows.append(capsHeading)
             for capLine in AddonFormatting.capabilityLines(for: m) {
@@ -9561,45 +9693,45 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 l.textColor = .labelColor
                 rows.append(l)
             }
-            let trust = optionNote("An add-on is a program that runs with your own permissions. It is not sandboxed: it can do anything you can do on this computer, whatever the list above says. Install only add-ons you trust.")
+            let trust = optionNote(tr("An add-on is a program that runs with your own permissions. It is not sandboxed: it can do anything you can do on this computer, whatever the list above says. Install only add-ons you trust."))
             trust.textColor = NSColor(srgbRed: 246 / 255, green: 196 / 255, blue: 118 / 255, alpha: 1)
             rows.append(trust)
 
             if let installedVer {
-                rows.append(optionNote("This replaces version \(installedVer) with version \(m.version). Its settings and saved data are kept."))
+                rows.append(optionNote(tr("This replaces version {old} with version {new}. Its settings and saved data are kept.", ["old": installedVer, "new": m.version])))
             } else if broken {
-                rows.append(optionNote("This replaces a broken installation of the same add-on."))
+                rows.append(optionNote(tr("This replaces a broken installation of the same add-on.")))
             } else {
-                rows.append(optionNote("Once installed, it starts at once and each time Backtracking starts. You can turn it off on the Add-ons page."))
+                rows.append(optionNote(tr("Once installed, it starts at once and each time Backtracking starts. You can turn it off on the Add-ons page.")))
             }
 
             if case .installing = review {
-                rows.append(optionNote("Installing…"))
+                rows.append(optionNote(tr("Installing…")))
             } else if case .failed(_, _, _, _, let reason, _) = review {
-                let err = optionNote("Could not install it: \(reason)")
+                let err = optionNote(tr("Could not install it: {reason}", ["reason": reason]))
                 err.textColor = WaveformTheme.statusUnavailable
                 rows.append(err)
                 if let installedVer {
-                    rows.append(optionNote("The previous version, \(installedVer), is still installed."))
+                    rows.append(optionNote(tr("The previous version, {version}, is still installed.", ["version": installedVer])))
                 } else if broken {
-                    rows.append(optionNote("The broken installation was left as it was."))
+                    rows.append(optionNote(tr("The broken installation was left as it was.")))
                 } else {
-                    rows.append(optionNote("Nothing was installed."))
+                    rows.append(optionNote(tr("Nothing was installed.")))
                 }
-                rows.append(buttonRow([NSButton(title: "Close", target: self, action: #selector(cancelAddonReview))]))
+                rows.append(buttonRow([NSButton(title: tr("Close"), target: self, action: #selector(cancelAddonReview))]))
             } else {
-                let installBtn = NSButton(title: "Install", target: self, action: #selector(confirmAddonInstall))
-                let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(cancelAddonReview))
+                let installBtn = NSButton(title: tr("Install"), target: self, action: #selector(confirmAddonInstall))
+                let cancelBtn = NSButton(title: tr("Cancel"), target: self, action: #selector(cancelAddonReview))
                 rows.append(buttonRow([installBtn, cancelBtn]))
             }
-            return optionGroup("Install this add-on?", rows: rows)
+            return optionGroup(tr("Install this add-on?"), rows: rows)
         }
     }
 
     private func makeAddonCardGroup(_ addon: AddonRecord) -> NSStackView {
         var rows: [NSView] = []
         if let m = addon.manifest {
-            rows.append(optionNote("Version \(m.version) · by \(m.author)"))
+            rows.append(optionNote(tr("Version {version} · by {author}", ["version": m.version, "author": m.author])))
             if !m.description.isEmpty {
                 rows.append(optionNote(m.description))
             }
@@ -9614,7 +9746,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         rows.append(statusLbl)
         if addon.isBroken {
-            rows.append(optionNote("Remove it, or install the package again."))
+            rows.append(optionNote(tr("Remove it, or install the package again.")))
         }
         if let msg = addon.message {
             let msgLbl = optionNote(AddonFormatting.addonMessageText(msg))
@@ -9626,14 +9758,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             rows.append(msgLbl)
         }
 
-        let enabledCheck = NSButton(checkboxWithTitle: "Enabled", target: self, action: #selector(addonEnabledChanged(_:)))
+        let enabledCheck = NSButton(checkboxWithTitle: tr("Enabled"), target: self, action: #selector(addonEnabledChanged(_:)))
         // While a change waits for its answer the switch shows it and cannot be changed again (Windows `addons_page`).
         enabledCheck.state = (addonEnabledChanging[addon.id] ?? addon.enabled) ? .on : .off
         enabledCheck.isEnabled = !addon.isBroken && addonEnabledChanging[addon.id] == nil
         enabledCheck.identifier = NSUserInterfaceItemIdentifier("addon-enabled:\(addon.id)")
         var headerButtons: [NSButton] = [enabledCheck]
         if addon.canStartAgain {
-            let restartBtn = NSButton(title: "Start again", target: self, action: #selector(addonStartAgain(_:)))
+            let restartBtn = NSButton(title: tr("Start again"), target: self, action: #selector(addonStartAgain(_:)))
             restartBtn.identifier = NSUserInterfaceItemIdentifier("addon-start:\(addon.id)")
             headerButtons.append(restartBtn)
         }
@@ -9648,16 +9780,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         // Control consent switch (Pkg 17).
         if addon.declaresControl {
             let controlCheck = NSButton(
-                checkboxWithTitle: "Let this add-on control Backtracking (start and pause recording, select, save files, change sources)",
+                checkboxWithTitle: tr("Let this add-on control Backtracking (start and pause recording, select, save files, change sources)"),
                 target: self, action: #selector(addonControlAllowedChanged(_:))
             )
             controlCheck.state = (addonControlChanging[addon.id] ?? addon.control_allowed) ? .on : .off
             controlCheck.isEnabled = addonControlChanging[addon.id] == nil && addonRemoval?.id != addon.id
             controlCheck.identifier = NSUserInterfaceItemIdentifier("addon-control:\(addon.id)")
             rows.append(controlCheck)
-            rows.append(optionNote("Allowed, it can also clear the audio held, play audio, save to any folder and add sources such as a microphone."))
+            rows.append(optionNote(tr("Allowed, it can also clear the audio held, play audio, save to any folder and add sources such as a microphone.")))
             if addon.control_asked && !addon.control_allowed {
-                let refused = optionNote("It asked to control Backtracking and was refused")
+                let refused = optionNote(tr("It asked to control Backtracking and was refused"))
                 refused.textColor = NSColor(srgbRed: 246 / 255, green: 196 / 255, blue: 118 / 255, alpha: 1)
                 rows.append(refused)
             }
@@ -9671,7 +9803,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         // Settings & Actions while running.
         if addon.isRunning {
             if !addon.settings.isEmpty {
-                let heading = NSTextField(labelWithString: "Settings")
+                let heading = NSTextField(labelWithString: tr("Settings"))
                 heading.font = .systemFont(ofSize: 14, weight: .semibold)
                 rows.append(heading)
                 for entry in addon.settings {
@@ -9679,7 +9811,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 }
             }
             if !addon.actions.isEmpty {
-                let heading = NSTextField(labelWithString: "Actions")
+                let heading = NSTextField(labelWithString: tr("Actions"))
                 heading.font = .systemFont(ofSize: 14, weight: .semibold)
                 rows.append(heading)
                 let buttons = addon.actions.map { act -> NSButton in
@@ -9700,21 +9832,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 }
             }
         } else if !addon.isBroken && (addon.manifest?.hasCapability("settings") == true || addon.manifest?.hasCapability("actions") == true) {
-            rows.append(optionNote("Its settings and buttons appear here while it is running."))
+            rows.append(optionNote(tr("Its settings and buttons appear here while it is running.")))
         }
 
         // Remove inline confirmation or Remove… button.
         if let rem = addonRemoval, rem.id == addon.id {
-            let q = optionNote("Remove \(rem.name)?")
+            let q = optionNote(tr("Remove {name}?", ["name": rem.name]))
             q.textColor = .labelColor
             rows.append(q)
-            rows.append(optionNote("Its program is deleted, and its sources leave the source list."))
-            let delCheck = NSButton(checkboxWithTitle: "Also delete its saved data", target: self, action: #selector(addonRemoveDeleteDataChanged(_:)))
+            rows.append(optionNote(tr("Its program is deleted, and its sources leave the source list.")))
+            let delCheck = NSButton(checkboxWithTitle: tr("Also delete its saved data"), target: self, action: #selector(addonRemoveDeleteDataChanged(_:)))
             delCheck.state = rem.deleteData ? .on : .off
             delCheck.isEnabled = !rem.busy
             rows.append(delCheck)
             if !rem.deleteData {
-                rows.append(optionNote("Unless you delete it, its saved data stays for a later install."))
+                rows.append(optionNote(tr("Unless you delete it, its saved data stays for a later install.")))
             }
             if let err = rem.error {
                 let eLbl = optionNote(err)
@@ -9722,14 +9854,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 rows.append(eLbl)
             }
             if rem.busy {
-                rows.append(optionNote("Removing…"))
+                rows.append(optionNote(tr("Removing…")))
             } else {
-                let confirmBtn = NSButton(title: "Remove", target: self, action: #selector(addonConfirmRemove))
-                let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(addonCancelRemove))
+                let confirmBtn = NSButton(title: tr("Remove"), target: self, action: #selector(addonConfirmRemove))
+                let cancelBtn = NSButton(title: tr("Cancel"), target: self, action: #selector(addonCancelRemove))
                 rows.append(buttonRow([confirmBtn, cancelBtn]))
             }
         } else {
-            let removeBtn = NSButton(title: "Remove…", target: self, action: #selector(addonAskRemove(_:)))
+            let removeBtn = NSButton(title: tr("Remove…"), target: self, action: #selector(addonAskRemove(_:)))
             removeBtn.identifier = NSUserInterfaceItemIdentifier("addon-remove:\(addon.id)")
             rows.append(buttonRow([removeBtn]))
         }
@@ -9826,7 +9958,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     @objc private func installAddonFromFile() {
         let dialog = NSOpenPanel()
-        dialog.title = "Install an add-on"
+        dialog.title = tr("Install an add-on")
         dialog.canChooseFiles = true
         dialog.canChooseDirectories = false
         dialog.allowsMultipleSelection = false
@@ -9849,11 +9981,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             switch result {
             case .success(let summary):
                 self.addonReview = nil
-                self.addonPageNotice = "Installed \(summary.manifest.name) \(summary.manifest.version)."
+                self.addonPageNotice = tr("Installed {name} {version}.", ["name": summary.manifest.name, "version": summary.manifest.version])
                 if !wasInstalled {
                     host.setEnabled(id: summary.manifest.id, enabled: true) { [weak self] enRes in
                         if case .failure(let err) = enRes {
-                            self?.addonProblems["\(summary.manifest.id):"] = "Could not turn it on: \(err)"
+                            self?.addonProblems["\(summary.manifest.id):"] = tr("Could not turn it on: {reason}", ["reason": err])
                             self?.reloadAddonsTab()
                         }
                     }
@@ -9877,7 +10009,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let link = sender.title
         guard AddonFormatting.linkIsOpenable(link), let url = URL(string: link) else { return }
         if !NSWorkspace.shared.open(url) {
-            addonPageNotice = "Could not open the link: \(link)"
+            addonPageNotice = tr("Could not open the link: {reason}", ["reason": link])
             reloadAddonsTab()
         }
     }
@@ -9892,7 +10024,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         host.setEnabled(id: id, enabled: on) { [weak self] result in
             self?.addonEnabledChanging.removeValue(forKey: id)
             if case .failure(let reason) = result {
-                self?.addonProblems["\(id):"] = on ? "Could not turn it on: \(reason)" : "Could not turn it off: \(reason)"
+                self?.addonProblems["\(id):"] = on
+                    ? tr("Could not turn it on: {reason}", ["reason": reason]) : tr("Could not turn it off: {reason}", ["reason": reason])
             }
             self?.reloadAddonsTab()
         }
@@ -9908,7 +10041,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         host.setControlAllowed(id: id, allowed: on) { [weak self] result in
             self?.addonControlChanging.removeValue(forKey: id)
             if case .failure(let reason) = result {
-                self?.addonProblems["\(id):control:"] = on ? "Could not turn it on: \(reason)" : "Could not turn it off: \(reason)"
+                self?.addonProblems["\(id):control:"] = on
+                    ? tr("Could not turn it on: {reason}", ["reason": reason]) : tr("Could not turn it off: {reason}", ["reason": reason])
             }
             self?.reloadAddonsTab()
         }
@@ -9920,7 +10054,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         addonProblems.removeValue(forKey: "\(id):")
         host.start(id: id) { [weak self] result in
             if case .failure(let reason) = result {
-                self?.addonProblems["\(id):"] = "Could not start it: \(reason)"
+                self?.addonProblems["\(id):"] = tr("Could not start it: {reason}", ["reason": reason])
                 self?.reloadAddonsTab()
             }
         }
@@ -10014,7 +10148,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             guard let self else { return }
             self.addonSettingDrafts.removeValue(forKey: slot)
             if case .failure(let reason) = result {
-                self.addonProblems[slot] = "Could not change \(label): \(reason)"
+                self.addonProblems[slot] = tr("Could not change {label}: {reason}", ["label": label, "reason": reason])
             }
             self.reloadAddonsTab()
         }
@@ -10029,7 +10163,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         addonProblems.removeValue(forKey: slot)
         host.runAction(id: id, action: actionID) { [weak self] result in
             if case .failure(let reason) = result {
-                self?.addonProblems[slot] = "Could not run \(label): \(reason)"
+                self?.addonProblems[slot] = tr("Could not run {label}: {reason}", ["label": label, "reason": reason])
                 self?.reloadAddonsTab()
             }
         }
@@ -10063,13 +10197,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             switch result {
             case .success:
                 self.addonRemoval = nil
-                self.addonPageNotice = "Removed \(removeName)."
+                self.addonPageNotice = tr("Removed {name}.", ["name": removeName])
                 self.addonProblems = self.addonProblems.filter { !$0.key.hasPrefix("\(removeID):") }
                 self.addonSettingDrafts = self.addonSettingDrafts.filter { !$0.key.hasPrefix("\(removeID):") }
             case .failure(let reason):
                 if var cur = self.addonRemoval, cur.id == removeID {
                     cur.busy = false
-                    cur.error = "Could not remove it: \(reason)"
+                    cur.error = tr("Could not remove it: {reason}", ["reason": reason])
                     self.addonRemoval = cur
                 }
             }
@@ -10090,27 +10224,27 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let fallbackName = defaultFileName(for: .addon(addonID: addonID, sourceID: sourceID))
 
         guard let addon = snap.addon(addonID) else {
-            let msg = optionNote("The add-on that provides \"\(fallbackName)\" is not installed.")
+            let msg = optionNote(tr("The add-on that provides \"{source}\" is not installed.", ["source": fallbackName]))
             msg.textColor = WaveformTheme.statusUnavailable
             views.append(msg)
-            views.append(optionNote("Install it on the Add-ons page, or choose another source."))
-            views.append(buttonRow([NSButton(title: "Open the Add-ons page", target: self, action: #selector(openAddonsFromSources))]))
+            views.append(optionNote(tr("Install it on the Add-ons page, or choose another source.")))
+            views.append(buttonRow([NSButton(title: tr("Open the Add-ons page"), target: self, action: #selector(openAddonsFromSources))]))
             return (views, true)
         }
         guard addon.isRunning else {
-            let msg = optionNote("\(addon.displayName) is not available. \(addon.statusPresentation.text)")
+            let msg = optionNote(tr("{addon} is not available. {state}", ["addon": addon.displayName, "state": addon.statusPresentation.text]))
             msg.textColor = WaveformTheme.statusUnavailable
             views.append(msg)
-            views.append(optionNote("Turn it on or start it again on the Add-ons page, or choose another source."))
-            views.append(buttonRow([NSButton(title: "Open the Add-ons page", target: self, action: #selector(openAddonsFromSources))]))
+            views.append(optionNote(tr("Turn it on or start it again on the Add-ons page, or choose another source.")))
+            views.append(buttonRow([NSButton(title: tr("Open the Add-ons page"), target: self, action: #selector(openAddonsFromSources))]))
             return (views, true)
         }
         guard let source = addon.sources.first(where: { $0.id == sourceID }) else {
-            let msg = optionNote("\(addon.displayName) no longer offers \"\(fallbackName)\".")
+            let msg = optionNote(tr("{addon} no longer offers \"{source}\".", ["addon": addon.displayName, "source": fallbackName]))
             msg.textColor = WaveformTheme.statusUnavailable
             views.append(msg)
-            views.append(optionNote("Choose another source. If you expected it, restart the add-on on the Add-ons page."))
-            views.append(buttonRow([NSButton(title: "Open the Add-ons page", target: self, action: #selector(openAddonsFromSources))]))
+            views.append(optionNote(tr("Choose another source. If you expected it, restart the add-on on the Add-ons page.")))
+            views.append(buttonRow([NSButton(title: tr("Open the Add-ons page"), target: self, action: #selector(openAddonsFromSources))]))
             return (views, true)
         }
 
@@ -10148,43 +10282,44 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 fmtPopup.addItem(withTitle: activeFormat)
                 fmtPopup.lastItem?.isEnabled = false
                 selectedIdx = fmtPopup.numberOfItems - 1
-                let warn = optionNote("The add-on reports the format \"\(activeFormat)\", which it does not list.")
+                let warn = optionNote(tr("The add-on reports the format \"{format}\", which it does not list.", ["format": activeFormat]))
                 warn.textColor = WaveformTheme.statusUnavailable
                 below.append(warn)
             }
             fmtPopup.selectItem(at: selectedIdx)
             if channels > 0 {
-                below.append(optionNote(channels == 1 ? "1 channel" : "\(channels) channels"))
+                below.append(optionNote(channels == 1 ? tr("1 channel") : tr("{count} channels", ["count": channels])))
             }
             if isWide {
-                below.append(optionNote("Each channel of a wide format has its own row, so there is no route to choose."))
+                below.append(optionNote(tr("Each channel of a wide format has its own row, so there is no route to choose.")))
             }
-            views.append(optionField("Format", fmtPopup, below: below))
+            views.append(optionField(tr("Format"), fmtPopup, below: below))
         }
 
         // Open file…
         if let spec = addon.openFilesSpec {
-            let openBtn = NSButton(title: "Open file…", target: self, action: #selector(addonOpenFileButton(_:)))
+            let openBtn = NSButton(title: tr("Open file…"), target: self, action: #selector(addonOpenFileButton(_:)))
             openBtn.identifier = NSUserInterfaceItemIdentifier("addon-open:\(addonID)")
-            let help = optionNote("Opens \(spec.description) (\(spec.formattedExtensions)). You can also drop the file on a window.")
-            views.append(optionField("File", buttonRow([openBtn]), below: [help]))
+            let help = optionNote(tr("Opens {description} ({extensions}). You can also drop the file on a window.",
+                                     ["description": spec.description, "extensions": spec.formattedExtensions]))
+            views.append(optionField(tr("File"), buttonRow([openBtn]), below: [help]))
         }
 
         // Playback transport.
-        if let tr = source.transport {
-            let playBtn = NSButton(title: tr.isPlaying ? "Pause" : "Play", target: self, action: #selector(addonTransportToggle(_:)))
+        if let transport = source.transport {
+            let playBtn = NSButton(title: transport.isPlaying ? tr("Pause") : tr("Play"), target: self, action: #selector(addonTransportToggle(_:)))
             playBtn.tag = laneIndex
             addonTransportPlayButtons[laneIndex] = playBtn
-            let stopBtn = NSButton(title: "Stop", target: self, action: #selector(addonTransportStop(_:)))
+            let stopBtn = NSButton(title: tr("Stop"), target: self, action: #selector(addonTransportStop(_:)))
             stopBtn.tag = laneIndex
-            let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: tr)
-            let timeText = tr.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
+            let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: transport)
+            let timeText = transport.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
                 ?? AddonFormatting.clock(pos.position)
             let timeLbl = NSTextField(labelWithString: timeText)
             timeLbl.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
             addonTransportTimeLabels[laneIndex] = timeLbl
             var transportRows: [NSView] = [buttonRow([playBtn, stopBtn]), timeLbl]
-            if let dur = tr.duration, dur.isFinite, dur > 0 {
+            if let dur = transport.duration, dur.isFinite, dur > 0 {
                 let slider = NSSlider(value: min(dur, max(0, pos.position)), minValue: 0, maxValue: dur,
                                       target: self, action: #selector(addonTransportSliderChanged(_:)))
                 slider.tag = laneIndex
@@ -10192,11 +10327,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 addonTransportSliders[laneIndex] = slider
                 transportRows.append(slider)
             }
-            let seekNote = optionNote(pos.seeking ? "Moving to \(AddonFormatting.clock(pos.position)). The sound returns in a moment." : "")
+            let seekNote = optionNote(pos.seeking ? tr("Moving to {time}. The sound returns in a moment.", ["time": AddonFormatting.clock(pos.position)]) : "")
             seekNote.isHidden = !pos.seeking
             addonTransportSeekNotes[laneIndex] = seekNote
             transportRows.append(seekNote)
-            views.append(optionField("Playback", optionsStack(transportRows, spacing: 6)))
+            views.append(optionField(tr("Playback"), optionsStack(transportRows, spacing: 6)))
         }
 
         if let msg = addon.message {
@@ -10205,7 +10340,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             views.append(mLbl)
             // An error also says what can be done about it (Windows `addon_error_hint`).
             if msg.level == "error" {
-                views.append(optionNote("Try another file or format, or restart the add-on on the Add-ons page."))
+                views.append(optionNote(tr("Try another file or format, or restart the add-on on the Add-ons page.")))
             }
         }
         if let prob = addonSourceProblems[addonID] {
@@ -10230,20 +10365,20 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         for (laneIndex, lane) in captureLanes.enumerated() {
             guard case .addon(let addonID, let sourceID) = lane.source,
                   let (_, source) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID),
-                  let tr = source.transport else { continue }
-            let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: tr)
-            let timeText = tr.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
+                  let transport = source.transport else { continue }
+            let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: transport)
+            let timeText = transport.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
                 ?? AddonFormatting.clock(pos.position)
-            addonTransportPlayButtons[laneIndex]?.title = tr.isPlaying ? "Pause" : "Play"
+            addonTransportPlayButtons[laneIndex]?.title = transport.isPlaying ? tr("Pause") : tr("Play")
             addonTransportTimeLabels[laneIndex]?.stringValue = timeText
-            if let slider = addonTransportSliders[laneIndex], let dur = tr.duration, dur > 0 {
+            if let slider = addonTransportSliders[laneIndex], let dur = transport.duration, dur > 0 {
                 slider.maxValue = dur
                 if NSApp.currentEvent?.type != .leftMouseDragged {
                     slider.doubleValue = min(dur, max(0, pos.position))
                 }
             }
             if let note = addonTransportSeekNotes[laneIndex] {
-                note.stringValue = pos.seeking ? "Moving to \(AddonFormatting.clock(pos.position)). The sound returns in a moment." : ""
+                note.stringValue = pos.seeking ? tr("Moving to {time}. The sound returns in a moment.", ["time": AddonFormatting.clock(pos.position)]) : ""
                 note.isHidden = !pos.seeking
             }
         }
@@ -10253,19 +10388,19 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard captureLanes.indices.contains(lane),
               case .addon(let addonID, let sourceID) = captureLanes[lane].source,
               let (_, source) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID),
-              let tr = source.transport else { return nil }
-        let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: tr)
-        let text = tr.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
+              let transport = source.transport else { return nil }
+        let pos = shownTransportPosition(addonID: addonID, sourceID: sourceID, transport: transport)
+        let text = transport.duration.map { "\(AddonFormatting.clock(pos.position)) / \(AddonFormatting.clock($0))" }
             ?? AddonFormatting.clock(pos.position)
-        return (tr.isPlaying, text, source.name)
+        return (transport.isPlaying, text, source.name)
     }
 
     func toggleAddonTransport(lane: Int) {
         guard captureLanes.indices.contains(lane),
               case .addon(let addonID, let sourceID) = captureLanes[lane].source,
               let (_, source) = currentAddonSnapshot.source(addonID: addonID, sourceID: sourceID),
-              let tr = source.transport, let host = addonHost else { return }
-        let cmd = tr.isPlaying ? "pause" : "play"
+              let transport = source.transport, let host = addonHost else { return }
+        let cmd = transport.isPlaying ? "pause" : "play"
         addonSourceProblems.removeValue(forKey: addonID)
         host.transport(id: addonID, source: sourceID, command: cmd) { [weak self] result in
             if case .failure(let reason) = result {
@@ -10291,7 +10426,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             guard let self else { return }
             if case .failure(let reason) = result {
                 self.addonPendingFormats.removeValue(forKey: slotKey)
-                self.addonSourceProblems[addonID] = "Could not choose \(label): \(reason)"
+                self.addonSourceProblems[addonID] = tr("Could not choose {label}: {reason}", ["label": label, "reason": reason])
                 self.rebuildOptionsPage("Sources")
                 self.refreshSourceOptions()
             }
@@ -10303,7 +10438,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let addonID = String(raw.dropFirst("addon-open:".count))
         guard let addon = currentAddonSnapshot.addon(addonID), let spec = addon.openFilesSpec else { return }
         let dialog = NSOpenPanel()
-        dialog.title = "Open a file with \(addon.displayName)"
+        dialog.title = tr("Open a file with {addon}", ["addon": addon.displayName])
         dialog.canChooseFiles = true
         dialog.canChooseDirectories = false
         dialog.allowsMultipleSelection = false
@@ -10324,17 +10459,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             guard let self else { return }
             switch result {
             case .success:
-                var msg = "Sent \(fileName) to \(addonName)."
+                var msg = tr("Sent {file} to {addon}.", ["file": fileName, "addon": addonName])
                 let inUse = self.captureLanes.contains {
                     if case .addon(let a, _) = $0.source { return a == id }
                     return false
                 }
                 if !inUse, let firstSource = currentAddonSnapshot.addon(id)?.sources.first {
-                    msg += " Choose \"\(firstSource.name)\" as an audio source in Options, Sources, to see it."
+                    msg += " " + tr("Choose \"{source}\" as an audio source in Options, Sources, to see it.", ["source": firstSource.name])
                 }
                 self.setNotice(msg)
             case .failure(let reason):
-                let msg = "Could not open \(fileName): \(reason)"
+                let msg = tr("Could not open {file}: {reason}", ["file": fileName, "reason": reason])
                 self.addonSourceProblems[id] = msg
                 self.setNotice(msg)
             }
@@ -10550,7 +10685,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case "start_capture":
             switch runWindowAction(.startCapture) {
             case .success:
-                setNotice("Capture started · by \(by)")
+                setNotice(tr("{what} · by {addon}", ["what": tr("Capture started"), "addon": by]))
                 host.controlReply(call: call, result: AddonControlResult(state: buildControlState()))
             case .failure(let ref):
                 host.controlReply(call: call, error: AddonControlError(code: ref.code, message: ref.message))
@@ -10559,7 +10694,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case "pause_capture":
             switch runWindowAction(.pauseCapture) {
             case .success:
-                setNotice("by \(by)")
+                setNotice(tr("by {addon}", ["addon": by]))
                 host.controlReply(call: call, result: AddonControlResult(state: buildControlState()))
             case .failure(let ref):
                 host.controlReply(call: call, error: AddonControlError(code: ref.code, message: ref.message))
@@ -10568,7 +10703,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case "clear_history":
             switch runWindowAction(.clearHistory) {
             case .success:
-                setNotice("Cleared · by \(by)")
+                setNotice(tr("{what} · by {addon}", ["what": tr("Cleared"), "addon": by]))
                 host.controlReply(call: call, result: AddonControlResult(state: buildControlState()))
             case .failure(let ref):
                 host.controlReply(call: call, error: AddonControlError(code: ref.code, message: ref.message))
@@ -10693,7 +10828,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             }
             switch runWindowAction(.addSource(found.source)) {
             case .success:
-                setNotice("Sources changed, recording started over · by \(by)")
+                setNotice(tr("{what} · by {addon}", ["what": tr("Sources changed, recording started over"), "addon": by]))
                 host.controlReply(call: call, result: AddonControlResult(state: buildControlState(), history_restarted: true))
             case .failure(let ref):
                 host.controlReply(call: call, error: AddonControlError(code: ref.code, message: ref.message))
@@ -10710,7 +10845,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             }
             switch runWindowAction(.removeSource(idx)) {
             case .success:
-                setNotice("Sources changed, recording started over · by \(by)")
+                setNotice(tr("{what} · by {addon}", ["what": tr("Sources changed, recording started over"), "addon": by]))
                 host.controlReply(call: call, result: AddonControlResult(state: buildControlState(), history_restarted: true))
             case .failure(let ref):
                 host.controlReply(call: call, error: AddonControlError(code: ref.code, message: ref.message))
@@ -11326,17 +11461,18 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         var lines: [String] = []
         if displayedLaneCount > 2 {
             let letter = captureLaneLetter(row.lane)
-            let src = laneSourceLabels.indices.contains(row.lane) ? laneSourceLabels[row.lane] : "Source \(letter)"
-            lines.append("Source \(letter): \(src)")
+            let src = laneSourceLabels.indices.contains(row.lane) ? laneSourceLabels[row.lane] : tr("Source {source}", ["source": letter])
+            lines.append(tr("Source {letter}: {name}", ["letter": letter, "name": src]))
             if let problem = laneProblems[row.lane] { lines.append(problem) }
         }
         switch id {
         case .pair(_, let side):
             lines.append(side == 0
-                ? "L: the left side of all channels mixed to stereo"
-                : "R: the right side of all channels mixed to stereo")
+                ? tr("L: the left side of all channels mixed to stereo")
+                : tr("R: the right side of all channels mixed to stereo"))
         case .channel(_, let ch):
-            lines.append("Channel \(ch + 1) of \(row.laneChannelCount): \(row.fullLabel)")
+            lines.append(tr("Channel {number} of {count}: {label}",
+                            ["number": ch + 1, "count": row.laneChannelCount, "label": row.fullLabel]))
         case .stereoSide(_, let side):
             lines.append(side == 0 ? "L" : "R")
         case .whole:
@@ -11345,9 +11481,9 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         let scrollsColumn = columnBox?.scrolls == true
         let scrollsLane = laneBoxes.indices.contains(row.lane) && laneBoxes[row.lane].scrolls
         if scrollsColumn {
-            lines.append("Scroll here or drag the bar on the right to see the other sources.")
+            lines.append(tr("Scroll here or drag the bar on the right to see the other sources."))
         } else if scrollsLane {
-            lines.append("Scroll here or drag the bar on the right to see the other channels.")
+            lines.append(tr("Scroll here or drag the bar on the right to see the other channels."))
         }
         return lines.joined(separator: "\n")
     }
@@ -11389,7 +11525,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
 
     private func drawEmptyHint() {
         guard visibleFrames.isEmpty, showsOverlay || compactStatus?.problem == nil else { return }
-        let text = NSAttributedString(string: "No captured audio", attributes: [
+        let text = NSAttributedString(string: tr("No captured audio"), attributes: [
             .font: NSFont.systemFont(ofSize: showsOverlay ? 13 : 12),
             .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1)
         ])
@@ -11558,7 +11694,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             guard let material else {
                 self.controller?.onEditMaterialUnavailable()
                 self.dragFailed = true
-                self.controller?.setNotice("No audio available for this selection.")
+                self.controller?.setNotice(tr("No audio available for this selection."))
                 return
             }
             self.editMaterial = material
@@ -11573,7 +11709,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 self.selection = first..<end
                 if first == end && self.anchor == nil {
                     self.clearSelection()
-                    self.controller?.setNotice("The selected audio is unavailable.")
+                    self.controller?.setNotice(tr("The selected audio is unavailable."))
                     return
                 }
             }
@@ -11780,7 +11916,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         guard let selection = selectionForSaving() else { return false }
         guard anchor == nil, fadeGesture == nil, mouseDownEvent == nil, !dragging else { return true }
         if TestCopyConfig.current.isTestCopy {
-            controller?.setNotice("a test copy of Backtracking does not play audio")
+            controller?.setNotice(tr("A test copy does not play audio."))
             return true
         }
         if player?.range != nil {
@@ -11788,7 +11924,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             return true
         }
         guard let editMaterial else {
-            controller?.setNotice(materialPending ? "Preparing selection…" : "The selected audio is unavailable.")
+            controller?.setNotice(materialPending ? tr("Preparing selection…") : tr("The selected audio is unavailable."))
             return true
         }
         #if BACKTRACKING_CAPTURE_VERIFY
@@ -11800,7 +11936,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             player?.onProblem = { [weak self] msg in self?.controller?.setNotice(msg) }
         }
         guard let player else {
-            controller?.setNotice("Could not open the playback device (unavailable)")
+            controller?.setNotice(tr("Could not open the playback device"))
             return true
         }
         let problem = player.play(
@@ -12339,14 +12475,14 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         if materialPending { return }
         guard let controller, let job = controller.frozenExport(range: selectionForSaving()) else {
             dragFailed = true
-            controller?.setNotice("No audio captured yet.")
+            controller?.setNotice(tr("No audio captured yet."))
             return
         }
         let version = exportVersion
         let range = selectionForSaving() ?? job.span
         guard range.lowerBound >= job.span.lowerBound, range.upperBound <= job.span.upperBound, !range.isEmpty else {
             dragFailed = true
-            controller.setNotice("The selected audio is unavailable.")
+            controller.setNotice(tr("The selected audio is unavailable."))
             return
         }
         let ticket = reserveMarker()
@@ -12424,7 +12560,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             pendingDragMarker = nil
         } else { discardPreparedFile() }
         endGesture()
-        if let saved { controller?.setNotice("Saved \(saved)") }
+        if let saved { controller?.setNotice(tr("Saved {files}", ["files": saved])) }
     }
 
     private func endGesture(keepingSelection: Bool = false) {
@@ -12749,7 +12885,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                         let w = widths[i]
                         let isCurrent = g.id == currentGroupID
                         let r = NSRect(x: cursorX, y: laneBottomY, width: w, height: chipH)
-                        let tip = isCurrent ? "\(g.label) is on show and is what you drag out" : "Show \(g.label)"
+                        let tip = isCurrent ? tr("{label} is on show and is what you drag out", ["label": g.label])
+                            : tr("Show {label}", ["label": g.label])
                         chips.append(OverlayChip(
                             rect: r, text: g.label, current: isCurrent, toolTip: tip,
                             action: .selectGroup(lane: lane, groupID: g.id)
@@ -12764,7 +12901,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                     let r = NSRect(x: cursorX, y: laneBottomY, width: w, height: chipH)
                     chips.append(OverlayChip(
                         rect: r, text: cur.label, current: false,
-                        toolTip: "Show \(next.label)",
+                        toolTip: tr("Show {label}", ["label": next.label]),
                         action: .cycleGroup(lane: lane)
                     ))
                     cursorX += w + gap
@@ -12773,14 +12910,15 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             }
 
             // Compact add-on transport chip (Pkg 18 / ADD-W35).
-            if let tr = controller.compactTransportChip(for: lane) {
-                let symbol = tr.playing ? "⏸" : "▶"
-                let label = "\(symbol) \(tr.text)"
+            if let transport = controller.compactTransportChip(for: lane) {
+                let symbol = transport.playing ? "⏸" : "▶"
+                let label = "\(symbol) \(transport.text)"
                 let w = ceil((label as NSString).size(withAttributes: [.font: font]).width) + padX * 2
                 if Self.transportChipFits(plotWidth: audioRect.width, laneHeight: box.height,
                                           right: cursorX + w, plotRight: audioRect.maxX) {
                     let r = NSRect(x: cursorX, y: laneBottomY, width: w, height: chipH)
-                    let tip = tr.playing ? "Pause \(tr.sourceName)" : "Play \(tr.sourceName)"
+                    let tip = transport.playing ? tr("Pause {source}", ["source": transport.sourceName])
+                        : tr("Play {source}", ["source": transport.sourceName])
                     chips.append(OverlayChip(
                         rect: r, text: label, current: false, toolTip: tip,
                         action: .toggleTransport(lane: lane)
@@ -12852,8 +12990,9 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         if let fadeGesture {
             let fitted = fadesForSaving()
             let frames = fadeGesture.end == 0 ? fitted.fade_in : fitted.fade_out
-            let s = String(format: "%@ %.2f s", fadeGesture.end == 0 ? "Fade in" : "Fade out",
-                           Double(frames) / Double(sampleRate))
+            let seconds = String(format: "%.2f", Double(frames) / Double(sampleRate))
+            let s = fadeGesture.end == 0 ? tr("Fade in {seconds} s", ["seconds": seconds])
+                : tr("Fade out {seconds} s", ["seconds": seconds])
             fullText = s
             shortText = s
         } else if let sel = selection, !sel.isEmpty {

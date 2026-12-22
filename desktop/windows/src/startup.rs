@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
+use backtracking_ui::text::{Language, tr};
 use windows::core::{PCWSTR, w};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError,
@@ -80,7 +81,9 @@ fn startup_command(path: &OsStr) -> io::Result<Vec<u16>> {
     if command.len() > 261 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "The Backtracking executable path is too long for Windows startup. Move it to a shorter permanent path.",
+            tr(
+                "The path of Backtracking is too long to start with Windows. Move it to a shorter path.",
+            ),
         ));
     }
     Ok(command)
@@ -110,6 +113,13 @@ pub(crate) fn test_instance() -> Option<&'static str> {
 /// start rather than run as the normal instance.
 pub(crate) fn test_instance_invalid() -> bool {
     std::env::var_os(TEST_INSTANCE_VARIABLE).is_some() && test_instance().is_none()
+}
+
+/// The language a test copy was asked for with `BACKTRACKING_TEST_LANGUAGE`, `en` or `zh-Hant`,
+/// so that a picture of either can be taken on any computer.
+pub(crate) fn test_language() -> Option<Language> {
+    let tag = test_instance().and_then(|_| std::env::var("BACKTRACKING_TEST_LANGUAGE").ok())?;
+    Some(Language::from_tag(&tag))
 }
 
 fn valid_test_instance(name: &str) -> bool {

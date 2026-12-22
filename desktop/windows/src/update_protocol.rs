@@ -1,3 +1,4 @@
+use backtracking_ui::text::tr;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -84,14 +85,14 @@ impl Manifest {
         expected_version: &Version,
     ) -> Result<Self, String> {
         if json.len() > MAX_MANIFEST {
-            return Err("Update manifest is too large.".into());
+            return Err(tr("The update manifest is invalid.").into());
         }
         let signature = Signature::from_slice(signature)
-            .map_err(|_| "The release has an invalid update signature.")?;
+            .map_err(|_| tr("The release has an invalid update signature."))?;
         key.verify_strict(json, &signature)
-            .map_err(|_| "The release signature does not match the trusted key.")?;
+            .map_err(|_| tr("The release signature does not match the trusted key."))?;
         let manifest: Self =
-            serde_json::from_slice(json).map_err(|_| "The update manifest is invalid.")?;
+            serde_json::from_slice(json).map_err(|_| tr("The update manifest is invalid."))?;
         if stable_version(&manifest.version).as_ref() != Some(expected_version)
             || manifest.platform != PLATFORM
             || manifest.artifact != ARTIFACT
@@ -99,21 +100,21 @@ impl Manifest {
             || manifest.size > MAX_ARTIFACT
             || hex_array::<32>(&manifest.sha256).is_none()
         {
-            return Err("The manifest does not match the requested Windows update.".into());
+            return Err(tr("The update manifest does not describe this update.").into());
         }
         Ok(manifest)
     }
 
     pub(crate) fn verify_artifact(&self, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() != self.size {
-            return Err("The update download is incomplete.".into());
+            return Err(tr("The update download is incomplete.").into());
         }
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         if Some(digest) != hex_array::<32>(&self.sha256) {
-            return Err("The update download failed its SHA-256 integrity check.".into());
+            return Err(tr("The update download failed its SHA-256 integrity check.").into());
         }
         if !is_x64_executable(bytes) {
-            return Err("The update is not a Windows x64 executable.".into());
+            return Err(tr("The update is not a Windows x64 executable.").into());
         }
         Ok(())
     }

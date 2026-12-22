@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::Display;
 use std::future::Future;
 use std::io::{self, Cursor};
 use std::ops::Range;
@@ -19,16 +20,17 @@ use backtracking_core::{
     waveform::{PairSide, PreviewLane},
 };
 use backtracking_ui::stack::{self, LaneBox};
+use backtracking_ui::text::{Language, LanguageChoice, tr, tr_with};
 use backtracking_ui::{
     CENTER_LINE, FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, PLOT_BACKGROUND,
     RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS,
-    WAV_SAMPLE_RATES, accent_color, configure_options_style, dragged_fades, fade_end_at,
-    fade_waveform_bins, fit_frame_range, flag_handle_at, icon_button, meter_number, muted_accent,
-    options_choice, options_control_width, options_field, options_group_heading,
-    options_heading_text, options_list, options_navigation_item, options_note, options_value,
-    paint_colored_waveform_trace, paint_fades, paint_guide_lines, paint_playhead,
-    paint_transport_glyph, paint_waveform_trace, selected_waveform_color, status_led, trace_bin,
-    waveform_press,
+    WAV_SAMPLE_RATES, accent_color, auto_resume_label, cleanup_age_label, configure_options_style,
+    dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
+    icon_button, meter_number, muted_accent, options_choice, options_control_width, options_field,
+    options_group_heading, options_heading_text, options_list, options_navigation_item,
+    options_note, options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines,
+    paint_playhead, paint_transport_glyph, paint_waveform_trace, selected_waveform_color,
+    short_history_note, status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -44,11 +46,11 @@ use crate::session::{EditingSnapshot, Session, WaveformPeaks, WaveformTimeline, 
 use crate::settings::{
     BORDER_WIDTHS, CaptureInput, DEFAULT_ACCENT, MeterMode, PairRender, SessionSettings,
     StatusMark, TRANSPARENCY_LEVELS, WIDE_EXPORT_MODES, WaveformColoring, WaveformLayout,
-    wide_export_label,
 };
 use crate::surround::{WideLayout, WideRow, WideSave};
 
 mod keys;
+mod language;
 #[cfg(target_os = "windows")]
 mod win_drag;
 #[cfg(target_os = "windows")]
@@ -95,8 +97,6 @@ const PAIR_BACKING: Color32 = Color32::from_rgba_premultiplied(7, 7, 7, 7);
 const PAIR_DIVIDER: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 /// The tallest the editor grows by itself for the rows of a capture wider than stereo.
 const MAX_GROWN_HEIGHT: f32 = 560.0;
-const NO_LOUDNESS: &str = "Loudness is measured for mono and stereo sources only.";
-const SCROLL_HINT: &str = "Scroll here or drag the bar on the right to see the other channels.";
 
 /// The editor as the host opens and measures it.
 pub struct CaptureEditor {
@@ -326,8 +326,24 @@ enum FolderKind {
 impl FolderKind {
     fn label(self) -> &'static str {
         match self {
-            Self::Export => "Drag-and-drop folder",
-            Self::Saved => "Saved snapshots folder",
+            Self::Export => tr("Drag-and-drop folder"),
+            Self::Saved => tr("Saved snapshots folder"),
+        }
+    }
+
+    fn dialog_title(self) -> &'static str {
+        match self {
+            Self::Export => tr("Choose the drag-and-drop folder"),
+            Self::Saved => tr("Choose the saved snapshots folder"),
+        }
+    }
+
+    /// For the status line once `folder` was chosen.
+    fn chosen(self, folder: &Path) -> String {
+        let folder = folder.display();
+        match self {
+            Self::Export => tr_with("Drag-and-drop folder: {folder}", &[("folder", &folder)]),
+            Self::Saved => tr_with("Saved snapshots folder: {folder}", &[("folder", &folder)]),
         }
     }
 
@@ -367,11 +383,11 @@ impl OptionsTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Actions => "Actions",
-            Self::Capture => "Capture",
-            Self::Sources => "Sources",
-            Self::Appearance => "Appearance",
-            Self::Export => "Export",
+            Self::Actions => tr("Actions"),
+            Self::Capture => tr("Capture"),
+            Self::Sources => tr("Sources"),
+            Self::Appearance => tr("Appearance"),
+            Self::Export => tr("Export"),
         }
     }
 }
@@ -604,7 +620,7 @@ impl ClipSender {
     fn send(&self, job: impl Into<ClipJob>) -> io::Result<()> {
         self.0
             .send(job.into())
-            .map_err(|_| io::Error::other("snapshot writer stopped unexpectedly"))
+            .map_err(|_| io::Error::other(tr("Saving has stopped")))
     }
 }
 
@@ -697,6 +713,7 @@ impl NiceEguiApp for CaptureUi {
             window.set_key_filter(move |event| keys.get().takes(event));
         }
         context.set_fonts(editor_fonts());
+        language::load();
         // Deleting is permanent, so a pass waits a while after the editor opens.
         self.output_cleanup.restart(Instant::now());
         Ok(())
@@ -713,9 +730,9 @@ impl NiceEguiApp for CaptureUi {
                     let marker = self.markers.issue(range);
                     let wav = SavedWav { paths, marker };
                     self.markers.accept(wav.marker.clone());
-                    format!("Saved snapshot {}", wav.description())
+                    snapshot_saved(&wav)
                 }
-                Err(error) => format!("Could not save snapshot: {error}"),
+                Err(error) => snapshot_not_saved(&error),
             };
         }
         if let Some(results) = &self.drag_results {
@@ -726,11 +743,11 @@ impl NiceEguiApp for CaptureUi {
                     let description = wav.description();
                     self.markers.accept(wav.marker);
                     self.reset_selection_preview();
-                    self.message = format!("Saved {description}");
+                    self.message = tr_with("Saved {files}", &[("files", &description)]);
                     self.drag_results = None;
                 }
                 Ok(Err(error)) => {
-                    self.message = format!("Could not drag file: {error}");
+                    self.message = file_not_dragged(&error);
                     self.drag_results = None;
                 }
                 Err(TryRecvError::Disconnected) => self.drag_results = None,
@@ -842,8 +859,10 @@ impl NiceEguiApp for CaptureUi {
                         paused = self.session.is_paused();
                     }
                     if self.timeline.channels > 2 {
-                        // The plug-in's window is in English, like its other labels.
-                        ui.label(format!("{} ch", self.timeline.channels));
+                        ui.label(tr_with(
+                            "{channels} ch",
+                            &[("channels", &self.timeline.channels)],
+                        ));
                     }
                     self.recording_indicator(ui, paused, settings.status_mark);
                     if clear_button(ui, controls_enabled && self.seconds > 0.0).clicked() {
@@ -911,7 +930,7 @@ impl NiceEguiApp for CaptureUi {
             response.on_hover_cursor(cursor);
         }
         if !waveform_only && dropped != 0 {
-            let mut status = format!("Dropped {dropped} audio frames");
+            let mut status = tr_with("Dropped {count} audio frames", &[("count", &dropped)]);
             if !self.message.is_empty() {
                 status.push_str(" · ");
                 status.push_str(&self.message);
@@ -1054,7 +1073,7 @@ impl CaptureUi {
         // A capture wider than stereo has a peak and a VU reading but no loudness, as on the
         // desktop, so LUFS reads "—".
         if mode == MeterMode::Lufs && self.timeline.wide.is_some() {
-            response.on_hover_text(NO_LOUDNESS);
+            response.on_hover_text(no_loudness());
         }
     }
 
@@ -1072,13 +1091,13 @@ impl CaptureUi {
             let started = self.recording_since.get_or_insert_with(Instant::now);
             let phase = started.elapsed().as_millis() / RECORDING_BLINK.as_millis();
             let color = if phase.is_multiple_of(2) { RECORDING_LIT } else { RECORDING_DIM };
-            ("Recording", color)
+            (tr("Recording"), color)
         } else {
             self.recording_since = None;
             if paused {
-                ("Paused", Color32::from_rgb(51, 56, 61))
+                (tr("Paused"), Color32::from_rgb(51, 56, 61))
             } else {
-                ("Waiting for sound", Color32::from_rgb(74, 81, 88))
+                (tr("Waiting for sound"), Color32::from_rgb(74, 81, 88))
             }
         };
         status_led(ui, size, 4.0, color, status);
@@ -1102,12 +1121,20 @@ impl CaptureUi {
         // A file being offered for a drag was written a moment ago, so no age reaches it.
         match self.output_cleanup.poll(folder.as_deref(), &[], now) {
             Some(Ok(0)) | None => {}
-            Some(Ok(1)) => self.message = "Deleted 1 old file from the drag-and-drop folder".into(),
+            Some(Ok(1)) => {
+                self.message = tr("Deleted 1 old file from the drag-and-drop folder").into();
+            }
             Some(Ok(count)) => {
-                self.message = format!("Deleted {count} old files from the drag-and-drop folder");
+                self.message = tr_with(
+                    "Deleted {count} old files from the drag-and-drop folder",
+                    &[("count", &count)],
+                );
             }
             Some(Err(error)) => {
-                self.message = format!("Could not clean the drag-and-drop folder: {error}");
+                self.message = tr_with(
+                    "Could not clean the drag-and-drop folder: {error}",
+                    &[("error", &error)],
+                );
             }
         }
     }
@@ -1119,12 +1146,18 @@ impl CaptureUi {
         let mut edited = settings.clone();
         let mut folder_action = None;
         let mut selected_tab = self.options_tab;
+        let mut language = language::choice();
         let window_size = (bounds.size() - Vec2::splat(16.0))
             .min(OPTIONS_EDITOR_SIZE - Vec2::splat(16.0))
             .max(Vec2::new(220.0, 100.0));
-        let history_note = self.short_history_note(settings.retention);
+        let channels = self.timeline.channels + self.timeline.b_channels.unwrap_or(0);
+        let history_note = short_history_note(
+            settings.retention,
+            self.timeline.retention_seconds,
+            channels,
+        );
         let wide = self.timeline.wide.is_some();
-        egui::Window::new("Options")
+        egui::Window::new(tr("Options"))
             .id(egui::Id::unique("backtracking-options"))
             .open(&mut open)
             .fixed_rect(Rect::from_center_size(bounds.center(), window_size))
@@ -1145,7 +1178,9 @@ impl CaptureUi {
                             self.session.sidechain_available(),
                             self.session.host_track_name().as_deref(),
                         ),
-                        OptionsTab::Appearance => appearance_page(ui, &mut edited, wide),
+                        OptionsTab::Appearance => {
+                            appearance_page(ui, &mut edited, &mut language, wide);
+                        }
                         OptionsTab::Export => folder_action = export_options(ui, &mut edited),
                     }
                     if !self.message.is_empty() {
@@ -1158,6 +1193,13 @@ impl CaptureUi {
         self.options_tab = selected_tab;
         self.options_open = open;
         self.apply_options(settings, edited);
+        if language != language::choice() {
+            // What it says is still in the language it was written in.
+            self.message = language::choose(language).map_or_else(
+                |error| tr_with("Could not save settings: {error}", &[("error", &error)]),
+                |()| String::new(),
+            );
+        }
         if let Some(action) = folder_action {
             self.apply_folder_action(frame, settings, action);
         }
@@ -1166,23 +1208,26 @@ impl CaptureUi {
     fn capture_actions(&mut self, ui: &mut egui::Ui, settings: &SessionSettings) {
         let paused = self.session.is_paused();
         let can_toggle = self.can_toggle_capture();
-        options_group_heading(ui, "Capture controls");
+        options_group_heading(ui, tr("Capture controls"));
         let (toggle, cancel, clear) = ui.horizontal_wrapped(|ui| {
+            let mut button = |enabled, label| {
+                ui.add_enabled(enabled, egui::Button::new(label)).clicked()
+            };
             (
-                ui.add_enabled(can_toggle, egui::Button::new(if paused { "Play" } else { "Pause" }))
-                    .clicked(),
-                ui.add_enabled(self.can_cancel_selection(), egui::Button::new("Cancel selection"))
-                    .clicked(),
-                ui.add_enabled(can_toggle && self.seconds > 0.0, egui::Button::new("Clear capture"))
-                    .clicked(),
+                button(can_toggle, toggle_label(paused)),
+                button(self.can_cancel_selection(), tr("Cancel selection")),
+                button(can_toggle && self.seconds > 0.0, tr("Clear capture")),
             )
         }).inner;
         if toggle { self.toggle_capture(ui, paused); }
         if cancel { self.cancel_selection(); }
         if clear { self.clear_capture(); }
         ui.separator();
-        options_group_heading(ui, "Snapshots");
-        if ui.add_enabled(can_toggle, egui::Button::new("Save snapshot")).clicked() {
+        options_group_heading(ui, tr("Snapshots"));
+        if ui
+            .add_enabled(can_toggle, egui::Button::new(tr("Save snapshot")))
+            .clicked()
+        {
             self.save_snapshot(settings);
         }
     }
@@ -1218,7 +1263,7 @@ impl CaptureUi {
                     return;
                 }
                 let mut dialog = rfd::AsyncFileDialog::new()
-                    .set_title(kind.label())
+                    .set_title(kind.dialog_title())
                     .set_parent(frame.baseview_window());
                 if kind.path(settings).is_dir() {
                     dialog = dialog.set_directory(kind.path(settings));
@@ -1239,13 +1284,13 @@ impl CaptureUi {
                     let shown =
                         std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder));
                     if let Err(error) = shown {
-                        let _ = errors.send(format!("Could not open {}: {error}", kind.label()));
+                        let _ = errors.send(folder_not_opened(&error));
                     }
                 };
                 // The shell runs a message loop while it opens a folder.
                 #[cfg(target_os = "windows")]
                 if let Err(error) = win_drag::after_draw(frame.baseview_window(), move |_| show()) {
-                    self.message = format!("Could not open {}: {error}", kind.label());
+                    self.message = folder_not_opened(&error);
                 }
                 #[cfg(not(target_os = "windows"))]
                 show();
@@ -1268,7 +1313,7 @@ impl CaptureUi {
         let Some(folder) = choice.map(|folder| folder.path().to_owned()) else {
             return;
         };
-        self.message = format!("{}: {}", kind.label(), folder.display());
+        self.message = kind.chosen(&folder);
         match kind {
             FolderKind::Export => {
                 self.session.set_output_dir(folder.clone());
@@ -1336,7 +1381,7 @@ impl CaptureUi {
                     });
                     self.preview_requested = Some(key.clone());
                 } else {
-                    self.message = "Waveform preview worker unavailable.".into();
+                    self.message = tr("Could not draw the selection.").into();
                 }
             }
             let result = self.preview_worker.as_ref().and_then(PreviewWorker::try_take);
@@ -1493,7 +1538,7 @@ impl CaptureUi {
                 });
                 self.rows_requested = Some(key.clone());
             } else {
-                self.message = "Waveform preview worker unavailable.".into();
+                self.message = tr("Could not draw the selection.").into();
             }
         }
         let result = self.rows_worker.as_ref().and_then(RowsWorker::try_take);
@@ -1648,14 +1693,14 @@ impl CaptureUi {
             return;
         };
         let Some(editing) = self.session.editing_snapshot() else {
-            self.message = "Preparing selected audio…".into();
+            self.message = tr("Preparing selection…").into();
             return;
         };
         // Keep the Capture page's L/R render ready for a bus with a different layout.
         let binaural = editing.timeline.wide.is_some() && settings.pair_render.binaural();
         let model = if binaural {
             let Some(model) = self.head_model(editing.timeline.sample_rate) else {
-                self.message = "The selected audio is no longer available.".into();
+                self.message = tr("The selected audio is unavailable.").into();
                 return;
             };
             Some(model)
@@ -1693,7 +1738,7 @@ impl CaptureUi {
                 self.session.preview.play(preview);
                 self.preview_started = Some(Instant::now());
             }
-            None => self.message = "The selected audio is no longer available.".into(),
+            None => self.message = tr("The selected audio is unavailable.").into(),
         }
     }
 
@@ -1732,7 +1777,7 @@ impl CaptureUi {
             self.preview_started = None;
         } else if started.elapsed() >= PREVIEW_WAIT {
             self.preview_started = None;
-            self.message = "The preview plays once the host processes audio.".into();
+            self.message = tr("The preview starts once your DAW processes audio.").into();
         }
     }
 
@@ -2015,14 +2060,21 @@ impl CaptureUi {
         }
         if !waveform_only && let Some(Gesture::Fade { end, .. }) = &self.gesture {
             let rate = f64::from(self.timeline.sample_rate.max(1));
-            let (name, frames) = match end {
-                FadeEnd::In => ("Fade in", fades.fade_in),
-                FadeEnd::Out => ("Fade out", fades.fade_out),
+            let seconds = |frames| format!("{:.2}", frames as f64 / rate);
+            let text = match end {
+                FadeEnd::In => tr_with(
+                    "Fade in {seconds} s",
+                    &[("seconds", &seconds(fades.fade_in))],
+                ),
+                FadeEnd::Out => tr_with(
+                    "Fade out {seconds} s",
+                    &[("seconds", &seconds(fades.fade_out))],
+                ),
             };
             painter.text(
                 audio_rect.right_bottom() - Vec2::new(4.0, 2.0),
                 egui::Align2::RIGHT_BOTTOM,
-                format!("{name} {:.2} s", frames as f64 / rate),
+                text,
                 egui::FontId::monospace(11.0),
                 Color32::WHITE,
             );
@@ -2297,7 +2349,9 @@ impl CaptureUi {
         let mut text = row_tooltip(&wide, wide_row(&wide, index, row)?)?;
         if boxes[index].scrolls() {
             text.push('\n');
-            text.push_str(SCROLL_HINT);
+            text.push_str(tr(
+                "Scroll here or drag the bar on the right to see the other channels.",
+            ));
         }
         Some(text)
     }
@@ -2322,21 +2376,6 @@ impl CaptureUi {
                 .scroll_zones
                 .first()
                 .is_some_and(|track| track.contains(position))
-    }
-
-    /// Under the history setting, when the capture's width leaves room for less than was asked
-    /// for, says how much memory keeps, as on the desktop.
-    fn short_history_note(&self, retention: DurationChoice) -> Option<String> {
-        let requested = f64::from(retention.seconds());
-        let kept = self.timeline.retention_seconds;
-        if !kept.is_finite() || kept <= 0.0 || kept >= requested - 0.5 {
-            return None;
-        }
-        let channels = self.timeline.channels + self.timeline.b_channels.unwrap_or(0);
-        Some(format!(
-            "With {channels} channels, memory holds the latest {}.",
-            kept_duration(kept)
-        ))
     }
 
     /// The head model for a binaural preview at `rate`, made the first time it is needed.
@@ -2573,9 +2612,9 @@ impl CaptureUi {
                         if self.session.editing_snapshot().is_none() && !self.session.editing_pending() {
                             self.editing_seconds.get_or_insert(settings.retention.seconds() as f32);
                             self.session.begin_waveform_gesture();
-                            self.message = "Preparing selected audio…".into();
+                            self.message = tr("Preparing selection…").into();
                         } else if self.session.editing_pending() {
-                            self.message = "Preparing selected audio…".into();
+                            self.message = tr("Preparing selection…").into();
                         } else {
                             self.gesture = Some(Gesture::Drag {
                                 origin,
@@ -2629,7 +2668,7 @@ impl CaptureUi {
                 .first()
                 .is_some_and(|snapshot| snapshot.frame_count() > 0)
         }) else {
-            self.message = "No captured audio to save yet.".into();
+            self.message = tr("No audio captured yet.").into();
             return;
         };
         self.sync_timeline(material.epoch);
@@ -2641,7 +2680,7 @@ impl CaptureUi {
             settings.wav_profile,
             settings.force_mono,
         ) else {
-            self.message = "The selected audio is no longer available.".into();
+            self.message = tr("The selected audio is unavailable.").into();
             return;
         };
         let clip = ClipJob { clip, wide };
@@ -2681,7 +2720,7 @@ impl CaptureUi {
                     worker,
                 });
             }
-            Err(error) => self.message = format!("Could not prepare file drag: {error}"),
+            Err(error) => self.message = wav_not_prepared(&error),
         }
     }
 
@@ -2704,7 +2743,7 @@ impl CaptureUi {
         match result {
             Ok(file) => Some(file),
             Err(error) => {
-                self.message = format!("Could not prepare file drag: {error}");
+                self.message = wav_not_prepared(&error);
                 None
             }
         }
@@ -2714,15 +2753,15 @@ impl CaptureUi {
         let selected = self.selection.is_some();
         if !selected {
             if self.seconds <= 0.0 {
-                self.message = "No captured audio to save yet.".into();
+                self.message = tr("No audio captured yet.").into();
                 return;
             }
             self.session.request_snapshot();
-            self.message = "Saving snapshot…".into();
+            self.message = tr("Saving snapshot…").into();
             return;
         }
         if selected && self.session.editing_pending() {
-            self.message = "Preparing selected audio…".into();
+            self.message = tr("Preparing selection…").into();
             return;
         }
         let snapshots = self.session.export_snapshots(false);
@@ -2731,7 +2770,7 @@ impl CaptureUi {
                 .first()
                 .is_some_and(|snapshot| snapshot.frame_count() > 0)
         }) else {
-            self.message = "No captured audio to save yet.".into();
+            self.message = tr("No audio captured yet.").into();
             return;
         };
         self.sync_timeline(material.epoch);
@@ -2743,7 +2782,7 @@ impl CaptureUi {
             settings.wav_profile,
             settings.force_mono,
         ) else {
-            self.message = "The selected audio is no longer available.".into();
+            self.message = tr("The selected audio is unavailable.").into();
             return;
         };
         if selected {
@@ -2751,8 +2790,8 @@ impl CaptureUi {
         }
         let result = self.queue_saved_snapshot(ClipJob { clip, wide });
         self.message = match result {
-            Ok(()) => "Saving snapshot…".into(),
-            Err(error) => format!("Could not save snapshot: {error}"),
+            Ok(()) => tr("Saving snapshot…").into(),
+            Err(error) => snapshot_not_saved(&error),
         };
     }
 
@@ -2793,11 +2832,11 @@ impl CaptureUi {
             for result in writer.results.try_iter() {
                 self.message = match result {
                     Ok(wav) => {
-                        let description = wav.description();
+                        let saved = snapshot_saved(&wav);
                         self.markers.accept(wav.marker);
-                        format!("Saved snapshot {description}")
+                        saved
                     }
-                    Err(error) => format!("Could not save snapshot: {error}"),
+                    Err(error) => snapshot_not_saved(&error),
                 };
             }
         }
@@ -2819,7 +2858,7 @@ impl CaptureUi {
         let started = mac_drag::start(frame, _origin, drag);
         match started {
             Ok(()) => self.drag_results = Some(receiver),
-            Err(error) => self.message = format!("Could not start file drag: {error}"),
+            Err(error) => self.message = file_not_dragged(&error),
         }
     }
 
@@ -2956,24 +2995,27 @@ fn row_label(wide: &WideLayout, row: WideRow) -> String {
     }
 }
 
-/// The tooltip of a row's label, in the desktop's English words. The sidechain's has none.
+/// The tooltip of a row's label, in the desktop's words. The sidechain's has none.
 fn row_tooltip(wide: &WideLayout, row: WideRow) -> Option<String> {
     match row {
         WideRow::Pair(PairSide::Left) => {
-            Some("L: the left side of all channels mixed to stereo".into())
+            Some(tr("L: the left side of all channels mixed to stereo").into())
         }
         WideRow::Pair(PairSide::Right) => {
-            Some("R: the right side of all channels mixed to stereo".into())
+            Some(tr("R: the right side of all channels mixed to stereo").into())
         }
         WideRow::Channel(channel) => {
             let label = wide
                 .labels
                 .get(channel)
                 .map_or_else(|| (channel + 1).to_string(), Clone::clone);
-            Some(format!(
-                "Channel {} of {}: {label}",
-                channel + 1,
-                wide.labels.len()
+            Some(tr_with(
+                "Channel {number} of {count}: {label}",
+                &[
+                    ("number", &(channel + 1)),
+                    ("count", &wide.labels.len()),
+                    ("label", &label),
+                ],
             ))
         }
         WideRow::Sidechain => None,
@@ -2988,15 +3030,39 @@ fn scroll_track(rect: Rect, inner: Rect, lane: &LaneBox) -> Rect {
     )
 }
 
-/// A length of history as the desktop says it: "1 minute 56 seconds".
-fn kept_duration(seconds: f64) -> String {
-    let total = seconds.max(0.0).floor() as u64;
-    let part =
-        |value: u64, unit: &str| format!("{value} {unit}{}", if value == 1 { "" } else { "s" });
-    match (total / 60, total % 60) {
-        (0, seconds) => part(seconds, "second"),
-        (minutes, 0) => part(minutes, "minute"),
-        (minutes, seconds) => format!("{} {}", part(minutes, "minute"), part(seconds, "second")),
+fn snapshot_saved(wav: &SavedWav) -> String {
+    tr_with("Saved snapshot {files}", &[("files", &wav.description())])
+}
+
+fn snapshot_not_saved(error: &dyn Display) -> String {
+    tr_with("Could not save the snapshot: {error}", &[("error", error)])
+}
+
+fn wav_not_prepared(error: &io::Error) -> String {
+    tr_with("Could not prepare the WAV: {error}", &[("error", error)])
+}
+
+fn file_not_dragged(error: &dyn Display) -> String {
+    tr_with(
+        "Could not start dragging the file: {error}",
+        &[("error", error)],
+    )
+}
+
+fn folder_not_opened(error: &dyn Display) -> String {
+    tr_with("Could not open the folder: {error}", &[("error", error)])
+}
+
+fn no_loudness() -> &'static str {
+    tr("Loudness is measured for mono and stereo sources only.")
+}
+
+/// The button that pauses capture, or goes on with it.
+fn toggle_label(paused: bool) -> &'static str {
+    if paused {
+        tr("Resume capture")
+    } else {
+        tr("Pause capture")
     }
 }
 
@@ -3108,55 +3174,47 @@ fn capture_options(ui: &mut egui::Ui, settings: &mut SessionSettings) {
 /// The Capture page. `history_note` says how much history memory keeps when the capture's
 /// width leaves room for less than the setting asks for.
 fn capture_page(ui: &mut egui::Ui, settings: &mut SessionSettings, history_note: Option<&str>) {
-    option_combo(ui, "Retain the latest audio", &mut settings.retention,
-        DurationChoice::ALL.map(|duration| (duration, duration_label(duration.seconds()))));
+    option_combo(
+        ui,
+        tr("Keep the latest audio"),
+        &mut settings.retention,
+        DurationChoice::ALL.map(|history| (history, history_label(history))),
+    );
     if let Some(note) = history_note {
         options_note(ui, note);
     }
-    ui.checkbox(&mut settings.retain_silence, "Keep quiet sections");
-    option_combo(ui, "Auto-resume delay", &mut settings.idle_resume,
+    ui.checkbox(&mut settings.retain_silence, tr("Keep quiet sections"));
+    option_combo(ui, tr("Auto-resume delay"), &mut settings.idle_resume,
         AutoResumeDelay::ALL.map(|delay| (delay, auto_resume_label(delay))));
     ui.separator();
-    options_group_heading(ui, "Multichannel sources");
+    options_group_heading(ui, tr("Multichannel sources"));
     option_combo(
         ui,
-        "L/R of multichannel sources",
+        tr("L/R of multichannel sources"),
         &mut settings.pair_render,
         PairRender::ALL.map(|pair| (pair, pair.label().to_owned())),
     );
     options_note(
         ui,
-        "How L and R sound on export and when preview plays as L/R. Binaural places each channel around your head, for headphones.",
+        tr(
+            "How L and R sound on export and when preview plays as L/R. Binaural places each channel around your head, for headphones.",
+        ),
     );
     option_combo(
         ui,
-        "Preview of multichannel sources",
+        tr("Preview of multichannel sources"),
         &mut settings.preview_as_lr,
         [
-            (false, "In their own channels".into()),
-            (true, "As L/R".into()),
+            (false, tr("In their own channels").into()),
+            (true, tr("As L/R").into()),
         ],
     );
     options_note(
         ui,
-        "With a matching bus, each channel plays on the same channel for your DAW to monitor. As L/R plays the mix above on the first two channels.",
+        tr(
+            "With a matching bus, each channel plays on the same channel for your DAW to monitor. As L/R plays the mix above on the first two channels.",
+        ),
     );
-}
-
-/// "Off" leaves a paused capture paused. It is stored as 0 seconds, which never meant "at once".
-fn auto_resume_label(delay: AutoResumeDelay) -> String {
-    match delay.delay() {
-        Some(delay) => format!("{} seconds", delay.as_secs()),
-        None => "Off".into(),
-    }
-}
-
-fn duration_label(seconds: u32) -> String {
-    if seconds <= 60 {
-        format!("{seconds} seconds")
-    } else {
-        format!("{} minutes", seconds / 60)
-    }
 }
 
 fn source_options(
@@ -3167,23 +3225,26 @@ fn source_options(
 ) {
     let mut input = if sidechain_available { settings.capture_input } else { CaptureInput::Main };
     ui.add_enabled_ui(sidechain_available, |ui| {
-        option_combo(ui, "Capture input", &mut input,
+        option_combo(ui, tr("Capture input"), &mut input,
             [CaptureInput::Main, CaptureInput::Sidechain, CaptureInput::Both]
                 .map(|input| (input, input.label().to_owned())));
     });
     if sidechain_available {
         settings.capture_input = input;
     }
-    ui.checkbox(&mut settings.sender_enabled, "Send to Backtracking desktop");
+    ui.checkbox(
+        &mut settings.sender_enabled,
+        tr("Send to Backtracking desktop"),
+    );
     if settings.sender_enabled {
-        options_field(ui, "Sender name", |ui| {
+        options_field(ui, tr("Sender name"), |ui| {
             if let Some(name) = host_track_name {
                 options_value(ui, name);
             } else {
                 ui.add(egui::TextEdit::singleline(&mut settings.sender_name)
                     .desired_width(options_control_width(ui))
                     .char_limit(80)
-                    .hint_text("Sender name"));
+                    .hint_text(tr("Sender name")));
             }
         });
     }
@@ -3191,16 +3252,16 @@ fn source_options(
 
 fn export_options(ui: &mut egui::Ui, settings: &mut SessionSettings) -> Option<FolderAction> {
     wav_format_controls(ui, &mut settings.wav_profile);
-    ui.checkbox(&mut settings.force_mono, "Export every file as mono");
+    ui.checkbox(&mut settings.force_mono, tr("Export every file as mono"));
     option_combo(
         ui,
-        "Multichannel sources",
+        tr("Multichannel sources"),
         &mut settings.wide_export,
         WIDE_EXPORT_MODES.map(|mode| (mode, wide_export_label(mode).to_owned())),
     );
     options_note(
         ui,
-        "Binaural files let you hear on headphones where each channel sits.",
+        tr("Binaural files let you hear on headphones where each channel sits."),
     );
     ui.separator();
     folder_options(ui, settings)
@@ -3208,65 +3269,81 @@ fn export_options(ui: &mut egui::Ui, settings: &mut SessionSettings) -> Option<F
 
 #[cfg(test)]
 fn appearance_options(ui: &mut egui::Ui, settings: &mut SessionSettings) {
-    appearance_page(ui, settings, false);
+    appearance_page(ui, settings, &mut LanguageChoice::System, false);
 }
 
 /// The Appearance page. `wide` says the capture is wider than stereo, which has no loudness.
-fn appearance_page(ui: &mut egui::Ui, settings: &mut SessionSettings, wide: bool) {
-    options_group_heading(ui, "Window");
-    ui.checkbox(&mut settings.show_waveform_only, "Show waveform only");
-    option_combo(ui, "Background transparency", &mut settings.panel_transparency,
+fn appearance_page(
+    ui: &mut egui::Ui,
+    settings: &mut SessionSettings,
+    language: &mut LanguageChoice,
+    wide: bool,
+) {
+    options_group_heading(ui, tr("Window"));
+    option_combo(
+        ui,
+        tr("Language"),
+        language,
+        LanguageChoice::ALL.map(|choice| (choice, choice.label().to_owned())),
+    );
+    ui.checkbox(&mut settings.show_waveform_only, tr("Show waveform only"));
+    option_combo(ui, tr("Background transparency"), &mut settings.panel_transparency,
         TRANSPARENCY_LEVELS.map(|percent| (percent, format!("{percent}%"))));
-    options_field(ui, "Theme color", |ui| {
+    options_field(ui, tr("Theme color"), |ui| {
         ui.horizontal(|ui| {
             ui.color_edit_button_srgb(&mut settings.accent);
-            if ui.button("Reset").clicked() {
+            if ui.button(tr("Reset")).clicked() {
                 settings.accent = DEFAULT_ACCENT;
             }
         });
     });
     spectrum::waveform_color_options(ui, settings);
     ui.separator();
-    options_group_heading(ui, "Show");
-    ui.checkbox(&mut settings.show_title, "App name in the toolbar");
-    ui.checkbox(&mut settings.show_meter, "Level meter");
-    option_combo(ui, "Capture status mark", &mut settings.status_mark,
+    options_group_heading(ui, tr("Show"));
+    ui.checkbox(&mut settings.show_title, tr("App name in the toolbar"));
+    ui.checkbox(&mut settings.show_meter, tr("Level meter"));
+    option_combo(ui, tr("Capture status mark"), &mut settings.status_mark,
         StatusMark::ALL.map(|mark| (mark, mark.label().to_owned())));
     ui.separator();
-    options_group_heading(ui, "Timeline guides");
-    ui.checkbox(&mut settings.show_bar_lines, "Show bar lines");
-    ui.checkbox(&mut settings.show_seconds_lines, "Show seconds lines");
+    options_group_heading(ui, tr("Timeline guides"));
+    ui.checkbox(&mut settings.show_bar_lines, tr("Show bar lines"));
+    ui.checkbox(&mut settings.show_seconds_lines, tr("Show seconds lines"));
     ui.add_enabled_ui(settings.show_seconds_lines, |ui| {
-        option_combo(ui, "Seconds interval", &mut settings.seconds_interval,
-            [1, 5, 10].map(|seconds| {
-                (seconds, if seconds == 1 { "1 second".to_owned() } else { format!("{seconds} seconds") })
-            }));
+        option_combo(
+            ui,
+            tr("Seconds interval"),
+            &mut settings.seconds_interval,
+            [1, 5, 10].map(|seconds| (seconds, Language::current().seconds(seconds.into()))),
+        );
     });
     ui.separator();
-    options_group_heading(ui, "Waveform border");
-    ui.checkbox(&mut settings.border_enabled, "Show a border");
+    options_group_heading(ui, tr("Waveform border"));
+    ui.checkbox(&mut settings.border_enabled, tr("Show a border"));
     ui.add_enabled_ui(settings.border_enabled, |ui| {
-        option_combo(ui, "Border width", &mut settings.border_width,
+        option_combo(ui, tr("Border width"), &mut settings.border_width,
             BORDER_WIDTHS.map(|width| (width, format!("{width} px"))));
         let mut theme = settings.border_color.is_none();
-        let theme_changed = ui.checkbox(&mut theme, "Use theme color").changed();
+        let theme_changed = ui.checkbox(&mut theme, tr("Use theme color")).changed();
         let mut color = settings.border_color.unwrap_or(settings.accent);
-        let color_changed = options_field(ui, "Custom border color", |ui| {
+        let color_changed = options_field(ui, tr("Custom border color"), |ui| {
             ui.add_enabled_ui(!theme, |ui| ui.color_edit_button_srgb(&mut color)).inner.changed()
         });
         if theme_changed || color_changed {
             settings.border_color = (!theme).then_some(color);
         }
-        ui.checkbox(&mut settings.border_follows_background, "Follow background opacity");
+        ui.checkbox(
+            &mut settings.border_follows_background,
+            tr("Follow background opacity"),
+        );
     });
     ui.separator();
-    options_group_heading(ui, "Display");
-    option_combo(ui, "Waveform", &mut settings.waveform_layout,
+    options_group_heading(ui, tr("Display"));
+    option_combo(ui, tr("Waveform"), &mut settings.waveform_layout,
         WaveformLayout::ALL.map(|layout| (layout, layout.label().to_owned())));
-    option_combo(ui, "Meter", &mut settings.meter_mode,
+    option_combo(ui, tr("Meter"), &mut settings.meter_mode,
         MeterMode::ALL.map(|mode| (mode, mode.label().to_owned())));
     if wide && settings.meter_mode == MeterMode::Lufs {
-        options_note(ui, NO_LOUDNESS);
+        options_note(ui, no_loudness());
     }
 }
 
@@ -3276,10 +3353,10 @@ fn folder_options(ui: &mut egui::Ui, settings: &mut SessionSettings) -> Option<F
         options_field(ui, kind.label(), |ui| {
             options_value(ui, &kind.path(settings).display().to_string());
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose folder…").clicked() {
+                if ui.button(tr("Choose folder…")).clicked() {
                     action = Some(FolderAction::Select(kind));
                 }
-                if ui.button("Open folder").clicked() {
+                if ui.button(tr("Open folder")).clicked() {
                     action = Some(FolderAction::Open(kind));
                 }
             });
@@ -3293,37 +3370,34 @@ fn folder_options(ui: &mut egui::Ui, settings: &mut SessionSettings) -> Option<F
 
 fn output_cleanup_options(ui: &mut egui::Ui, settings: &mut SessionSettings) {
     let note = match settings.output_cleanup {
-        None => "Files you drag into other programs stay in this folder.".to_owned(),
+        None => tr("Files you drag into other programs stay in this folder.").to_owned(),
         Some(_) if cleanup::same_folder(&settings.output_dir, &settings.saved_dir) => {
-            "Not active while this is also the saved snapshots folder.".to_owned()
+            tr("Not active while this is also the saved snapshots folder.").to_owned()
         }
-        Some(days) => format!(
+        Some(days) => tr_with(
             "Backtracking's WAV files in this folder are permanently deleted {days} days \
-             after they were written. A project that still uses one loses it."
+             after they were written. A project that still uses one loses it.",
+            &[("days", &days)],
         ),
     };
-    options_field(ui, "Delete old drag-and-drop files", |ui| {
+    options_field(ui, tr("Delete old drag-and-drop files"), |ui| {
         let choices = std::iter::once(None).chain(cleanup::AGE_CHOICES.map(Some));
         options_choice(ui, "output-cleanup", &mut settings.output_cleanup,
-            choices.map(|age| (age, cleanup::age_label(age))));
+            choices.map(|age| (age, cleanup_age_label(age))));
         options_note(ui, note);
     });
 }
 
 fn wav_format_controls(ui: &mut egui::Ui, profile: &mut WavExportProfile) {
-    option_combo(ui, "WAV sample rate", &mut profile.sample_rate,
+    option_combo(ui, tr("WAV sample rate"), &mut profile.sample_rate,
         WAV_SAMPLE_RATES.map(|(rate, label)| (rate, label.to_owned())));
-    option_combo(ui, "WAV encoding", &mut profile.sample_format,
-        WAV_SAMPLE_FORMATS.map(|(format, label)| (format, label.to_owned())));
+    option_combo(ui, tr("WAV encoding"), &mut profile.sample_format,
+        WAV_SAMPLE_FORMATS.map(|format| (format, wav_format_label(format).to_owned())));
 }
 
 fn capture_button(ui: &mut egui::Ui, paused: bool, enabled: bool) -> egui::Response {
     let response = ui.add_enabled(enabled, icon_button(TOOLBAR_CONTROL_HEIGHT));
-    let label = if paused {
-        "Start capture"
-    } else {
-        "Pause capture"
-    };
+    let label = toggle_label(paused);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let center = response.rect.center();
     let color = ui.style().interact(&response).fg_stroke.color;
@@ -3333,7 +3407,7 @@ fn capture_button(ui: &mut egui::Ui, paused: bool, enabled: bool) -> egui::Respo
 
 fn settings_button(ui: &mut egui::Ui) -> egui::Response {
     let response = ui.add(icon_button(TOOLBAR_CONTROL_HEIGHT));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Options"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Options")));
     let center = response.rect.center();
     let stroke = ui.style().interact(&response).fg_stroke;
     let outline = (0..32)
@@ -3345,12 +3419,12 @@ fn settings_button(ui: &mut egui::Ui) -> egui::Response {
         .collect();
     ui.painter().add(egui::Shape::closed_line(outline, stroke));
     ui.painter().circle_stroke(center, 2.1, stroke);
-    response.on_hover_text("Options")
+    response.on_hover_text(tr("Options"))
 }
 
 fn clear_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     let response = ui.add_enabled(enabled, icon_button(TOOLBAR_CONTROL_HEIGHT));
-    let label = "Clear captured audio";
+    let label = tr("Clear capture");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let center = response.rect.center();
     let stroke = ui.style().interact(&response).fg_stroke;
@@ -3531,12 +3605,6 @@ fn paint_flag(painter: &egui::Painter, rect: Rect, fraction: f32, direction: f32
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn auto_resume_choices_are_labelled_by_what_they_do() {
-        let labels = AutoResumeDelay::ALL.map(auto_resume_label);
-        assert_eq!(labels, ["Off", "5 seconds", "10 seconds"]);
-    }
 
     #[test]
     fn space_toggles_once_per_press_and_only_without_modifiers() {

@@ -10,21 +10,6 @@ struct MessageError: Error, CustomStringConvertible, ExpressibleByStringLiteral,
     var description: String { message }
 }
 
-enum AppLanguage: Equatable {
-    case english
-    case zhHant
-
-    static var current: AppLanguage {
-        #if BACKTRACKING_CAPTURE_VERIFY
-        if let verifyLanguage { return verifyLanguage }
-        #endif
-        return TestCopyConfig.current.language
-    }
-    #if BACKTRACKING_CAPTURE_VERIFY
-    nonisolated(unsafe) static var verifyLanguage: AppLanguage?
-    #endif
-}
-
 final class TestCopyConfig: @unchecked Sendable {
     static let instanceVariable = "BACKTRACKING_TEST_INSTANCE"
     static let dataDirVariable = "BACKTRACKING_TEST_DATA_DIR"
@@ -90,7 +75,8 @@ final class TestCopyConfig: @unchecked Sendable {
     let showOptionsOnStart: Bool
     let windowSizeOverride: NSSize?
     let windowPositionOverride: NSPoint?
-    let language: AppLanguage
+    /// The language a test copy is started in, or nil when it follows its own setting.
+    let language: AppLanguage?
     let syntheticSystemFormat: String?
     let screenshotPath: URL?
     let screenshotDelayMs: UInt64
@@ -258,12 +244,11 @@ final class TestCopyConfig: @unchecked Sendable {
             windowSizeOverride = nil
         }
         windowPositionOverride = testCopy ? Self.parseWindowPosition(environment[Self.windowPositionVariable]) : nil
-        if testCopy,
-           let lang = environment[Self.languageVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           lang.caseInsensitiveCompare("zh-Hant") == .orderedSame {
-            language = .zhHant
+        if testCopy, let lang = environment[Self.languageVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !lang.isEmpty {
+            language = lang.caseInsensitiveCompare("zh-Hant") == .orderedSame ? .zhHant : .english
         } else {
-            language = .english
+            language = nil
         }
         if testCopy, let spec = environment[Self.systemFormatVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !spec.isEmpty {
@@ -408,6 +393,27 @@ final class PreferencesStore {
         switch storage {
         case .userDefaults(let ud, _): return ud.dictionary(forKey: key)
         case .file: return entries[key] as? [String: Any]
+        }
+    }
+
+    /// The languages chosen for this app alone, which macOS reads from the app's own settings.
+    /// Asking for the key itself would give the user's languages when there are none.
+    var appLanguages: [String]? {
+        get {
+            switch storage {
+            case .userDefaults:
+                let own = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) }
+                return own?[LanguageChoice.key] as? [String]
+            case .file: return entries[LanguageChoice.key] as? [String]
+            }
+        }
+        set {
+            switch storage {
+            case .userDefaults:
+                if let newValue { UserDefaults.standard.set(newValue, forKey: LanguageChoice.key) }
+                else { UserDefaults.standard.removeObject(forKey: LanguageChoice.key) }
+            case .file: self.set(newValue, forKey: LanguageChoice.key)
+            }
         }
     }
 

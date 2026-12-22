@@ -4,6 +4,7 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
+use backtracking_ui::text::{tr, tr_with};
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_FLAG_NUMBER,
@@ -47,7 +48,7 @@ pub(super) fn get(
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
     if Instant::now() >= deadline {
-        return Err("The update request timed out.".into());
+        return Err(tr("The update request timed out.").into());
     }
     let agent = wide(concat!("Backtracking/", env!("CARGO_PKG_VERSION")));
     let host = wide(host);
@@ -100,14 +101,17 @@ pub(super) fn get(
         )
     })?;
     if status != 200 {
-        return Err(format!("GitHub returned HTTP {status}."));
+        return Err(tr_with(
+            "GitHub returned HTTP {status}.",
+            &[("status", &status)],
+        ));
     }
 
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 32 * 1024];
     loop {
         if Instant::now() >= deadline {
-            return Err("The update download timed out.".into());
+            return Err(tr("The update download timed out.").into());
         }
         let mut count = 0;
         check(unsafe {
@@ -123,7 +127,7 @@ pub(super) fn get(
             return Ok(bytes);
         }
         if count > buffer.len() || bytes.len().saturating_add(count) > max_bytes {
-            return Err("The update response exceeds its size limit.".into());
+            return Err(tr("The update file exceeds its size limit.").into());
         }
         bytes.extend_from_slice(&buffer[..count]);
     }

@@ -25,13 +25,6 @@ pub fn age_from_days(days: u16) -> Option<u16> {
     AGE_CHOICES.contains(&days).then_some(days)
 }
 
-pub fn age_label(age: Option<u16>) -> String {
-    match age {
-        Some(days) => format!("After {days} days"),
-        None => "Off".to_owned(),
-    }
-}
-
 /// Whether two folder settings name the same folder on disk.
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -357,7 +350,5 @@ mod tests {
         for days in [0, 1, 9, 15, 365] {
             assert_eq!(age_from_days(days), None);
         }
-        assert_eq!(age_label(None), "Off");
-        assert_eq!(age_label(Some(30)), "After 30 days");
     }
 }

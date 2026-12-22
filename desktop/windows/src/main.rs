@@ -49,6 +49,14 @@ fn main() {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{HSTRING, PCWSTR, w};
 
+    // Before anything that shows words: the update dialogs come ahead of the window.
+    startup::test_language()
+        .unwrap_or_else(|| {
+            preferences::Preferences::for_current_user()
+                .language()
+                .language()
+        })
+        .make_current();
     // A test copy runs beside the installed app and never touches its updates.
     let test_instance = startup::test_instance().is_some();
     let result = (|| {
@@ -90,7 +98,7 @@ fn main() {
         }
         let message = HSTRING::from(format!(
             "{}\n\n{error}",
-            messages::pick("Backtracking could not start.", "無法開啟 Backtracking。")
+            backtracking_ui::text::tr("Backtracking could not start.")
         ));
         unsafe {
             MessageBoxW(

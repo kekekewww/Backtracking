@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use backtracking_core::{AutoResumeDelay, DurationChoice, WavExportProfile, WavSampleFormat, cleanup};
 use backtracking_core::wide_export::WideExportMode;
+#[cfg(feature = "editor")]
+use backtracking_ui::text::tr;
 use nice_plug::params::persist::{PersistentField, deserialize_field, serialize_field};
 
 pub(crate) const TRANSPARENCY_LEVELS: [u8; 5] = [0, 25, 50, 75, 100];
@@ -30,9 +32,9 @@ impl StatusMark {
     #[cfg(feature = "editor")]
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Always => "Always",
-            Self::Paused => "Only when paused",
-            Self::Never => "Never",
+            Self::Always => tr("Always"),
+            Self::Paused => tr("Only when paused"),
+            Self::Never => tr("Never"),
         }
     }
 
@@ -66,6 +68,7 @@ pub(crate) enum MeterMode {
 impl MeterMode {
     pub(crate) const ALL: [Self; 3] = [Self::Dbfs, Self::Vu, Self::Lufs];
 
+    /// The unit, which the project keeps as well and which reads the same in every language.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Dbfs => "dBFS",
@@ -88,8 +91,8 @@ impl WaveformLayout {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Merged => "Merged",
-            Self::Stereo => "Left / Right",
+            Self::Merged => tr("Merged"),
+            Self::Stereo => tr("Left / Right"),
         }
     }
 }
@@ -109,8 +112,8 @@ impl WaveformColoring {
     #[cfg(feature = "editor")]
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Single => "Single color",
-            Self::Frequency => "By frequency",
+            Self::Single => tr("Single color"),
+            Self::Frequency => tr("By frequency"),
         }
     }
 
@@ -216,11 +219,12 @@ pub(crate) enum CaptureInput {
 }
 
 impl CaptureInput {
-    pub(crate) const fn label(self) -> &'static str {
+    #[cfg(feature = "editor")]
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Main => "Main",
-            Self::Sidechain => "Sidechain",
-            Self::Both => "Main + Sidechain",
+            Self::Main => tr("Main"),
+            Self::Sidechain => tr("Sidechain"),
+            Self::Both => tr("Main + Sidechain"),
         }
     }
 }
@@ -240,8 +244,8 @@ impl PairRender {
     #[cfg(feature = "editor")]
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Stereo => "Stereo",
-            Self::Binaural => "Binaural",
+            Self::Stereo => tr("Stereo"),
+            Self::Binaural => tr("Binaural"),
         }
     }
 
@@ -265,16 +269,6 @@ pub(crate) const WIDE_EXPORT_MODES: [WideExportMode; 4] = [
     WideExportMode::Multichannel,
     WideExportMode::BinauralMix,
 ];
-
-#[cfg(feature = "editor")]
-pub(crate) fn wide_export_label(mode: WideExportMode) -> &'static str {
-    match mode {
-        WideExportMode::BinauralFiles => "Binaural, one file per channel",
-        WideExportMode::MonoFiles => "Mono, one file per channel",
-        WideExportMode::Multichannel => "One multichannel file",
-        WideExportMode::BinauralMix => "One binaural mix",
-    }
-}
 
 /// The value kept in the project, the same as the desktop's.
 fn wide_export_stored(mode: WideExportMode) -> &'static str {

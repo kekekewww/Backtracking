@@ -87,11 +87,14 @@ jobs:
             test "$embedded_key" = "$BACKTRACKING_UPDATE_PUBLIC_KEY"
           fi
           codesign --verify --strict --deep target/bundled/Backtracking.app
+          chinese=target/bundled/Backtracking.app/Contents/Resources/zh-Hant.lproj/Localizable.strings
+          test "$(plutil -extract Quit raw "$chinese")" = 結束
       - name: Test signed update and rollback on macOS
         if: ${{ !cancelled() }}
         run: |
           xcrun swiftc -swift-version 5 -parse-as-library -D BACKTRACKING_UPDATER_TESTS \
-            desktop/macos/StartupUpdater.swift desktop/macos/tests/StartupUpdaterTests.swift \
+            desktop/macos/StartupUpdater.swift desktop/macos/Localization.swift \
+            desktop/macos/tests/StartupUpdaterTests.swift \
             -framework AppKit -o "$RUNNER_TEMP/backtracking-updater-tests"
           "$RUNNER_TEMP/backtracking-updater-tests"
       - name: Verify Swift capture routes and paired WAV export

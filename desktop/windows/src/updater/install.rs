@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use backtracking_ui::text::{tr, tr_with};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
@@ -19,7 +20,6 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 
-use crate::messages::{chinese, pick};
 use crate::update_protocol::{MAX_ARTIFACT, MAX_MANIFEST, Manifest, stable_version};
 
 use super::{CURRENT, Download, dialog, key};
@@ -64,7 +64,7 @@ pub(super) fn directory() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .map(|path| path.join("Backtracking").join("Updates"))
-        .ok_or_else(|| "Windows did not provide a per-user application data directory.".into())
+        .ok_or_else(|| tr("Windows did not say where this user's application data is.").into())
 }
 
 pub(super) fn state<T: for<'a> Deserialize<'a>>(name: &str) -> Result<T, String> {
@@ -119,7 +119,7 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(display)?;
     if bytes.len() as u64 > limit {
-        return Err("The update file exceeds its size limit.".into());
+        return Err(tr("The update file exceeds its size limit.").into());
     }
     Ok(bytes)
 }
@@ -152,7 +152,7 @@ fn transaction(path: &Path) -> Result<PathBuf, String> {
     {
         return Ok(dir);
     }
-    Err("The update transaction directory is invalid.".into())
+    Err(tr("The update transaction directory is invalid.").into())
 }
 
 fn request(dir: &Path) -> Result<Request, String> {
@@ -168,7 +168,7 @@ fn lock(allow_existing: bool) -> Result<Handle, String> {
     let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let handle = Handle(raw);
     if !allow_existing && already_exists {
-        return Err("Another Backtracking update is already running.".into());
+        return Err(tr("Another Backtracking update is already running.").into());
     }
     Ok(handle)
 }
@@ -222,7 +222,7 @@ pub(super) fn helper_entry() -> Result<bool, String> {
     }
     let dir = transaction(&dir)?;
     if target_path()? != dir.join(HELPER) {
-        return Err("The update helper was not started from its transaction directory.".into());
+        return Err(tr("The update helper was not started from its transaction directory.").into());
     }
     apply(&dir)?;
     Ok(true)
@@ -270,7 +270,7 @@ pub(super) fn schedule(download: Download) -> Result<(), String> {
         }
         let _ = helper.kill();
         let _ = helper.wait();
-        Err("The Backtracking update helper did not start.".into())
+        Err(tr("The Backtracking update helper did not start.").into())
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&dir);
@@ -303,12 +303,16 @@ fn apply(dir: &Path) -> Result<(), String> {
     // The original process owns the first handle until this helper has attached.
     let _lock = lock(true)?;
     let request = request(dir)?;
-    let version = stable_version(&request.version).ok_or("The staged version is invalid.")?;
-    if version <= stable_version(CURRENT).ok_or("The installed version is invalid.")? {
-        return Err("The staged update would not upgrade Backtracking.".into());
+    let version = stable_version(&request.version)
+        .ok_or_else(|| tr("The version of the update is invalid."))?;
+    if version
+        <= stable_version(CURRENT)
+            .ok_or_else(|| tr("The installed Backtracking version is invalid."))?
+    {
+        return Err(tr("The update is not newer than this version.").into());
     }
     let parent = parent_process(&request)?;
-    let key = key().ok_or("The update helper has no trusted signing key.")?;
+    let key = key().ok_or_else(|| tr("This build does not have a trusted update signing key."))?;
     let manifest = read_bounded(&dir.join("manifest.json"), MAX_MANIFEST as u64)?;
     let signature = read_bounded(&dir.join("manifest.sig"), 64)?;
     let manifest = Manifest::verify(&key, &manifest, &signature, &version)?;
@@ -316,7 +320,7 @@ fn apply(dir: &Path) -> Result<(), String> {
     manifest.verify_artifact(&bytes)?;
     write_new(&dir.join("attached"), b"")?;
     if unsafe { WaitForSingleObject(parent.0, 60_000) } != WAIT_OBJECT_0 {
-        return Err("Backtracking did not exit before the update deadline.".into());
+        return Err(tr("Backtracking did not close in time for the update.").into());
     }
 
     let result = replace_and_launch(dir, &request, &bytes);
@@ -368,7 +372,9 @@ fn parent_process(request: &Request) -> Result<Handle, String> {
     use std::os::windows::ffi::OsStringExt;
     let path = std::ffi::OsString::from_wide(&path[..len as usize]);
     if dunce::canonicalize(path).map_err(display)? != request.target {
-        return Err("The update target does not match the running Backtracking executable.".into());
+        return Err(
+            tr("The update target does not match the running Backtracking executable.").into(),
+        );
     }
     Ok(process)
 }
@@ -394,7 +400,7 @@ fn replace(target: &Path, incoming: &Path, backup: Option<&Path>) -> io::Result<
 }
 
 fn previous_started() -> &'static str {
-    pick("The previous version was started again.", "已啟動原版本。")
+    tr("The previous version was started again.")
 }
 
 fn rollback(target: &Path, backup: &Path) -> Result<(), String> {
@@ -404,12 +410,10 @@ fn rollback(target: &Path, backup: &Path) -> Result<(), String> {
         fs::rename(backup, target)
     };
     result.map_err(|error| {
-        let place = backup.display();
-        if chinese() {
-            format!("無法還原原版本。備份位於 {place}。\n{error}")
-        } else {
-            format!("Could not restore the previous version. Its backup is {place}.\n{error}")
-        }
+        tr_with(
+            "Could not restore the previous version. Its backup is {place}.\n{error}",
+            &[("place", &backup.display()), ("error", &error)],
+        )
     })
 }
 
@@ -417,15 +421,15 @@ fn replace_and_launch(dir: &Path, request: &Request, bytes: &[u8]) -> Result<(),
     let target = &request.target;
     let parent = target
         .parent()
-        .ok_or("Backtracking has no installation directory.")?;
+        .ok_or_else(|| tr("Backtracking has no installation folder."))?;
     let current = read_bounded(target, MAX_ARTIFACT as u64)?;
     if current != read_bounded(&dir.join(HELPER), MAX_ARTIFACT as u64)? {
-        return Err("The Backtracking executable changed while the update was staged.".into());
+        return Err(tr("Backtracking changed on disk while the update was prepared.").into());
     }
     let nonce = dir
         .file_name()
         .and_then(OsStr::to_str)
-        .ok_or("The transaction name is invalid.")?;
+        .ok_or_else(|| tr("The update transaction directory is invalid."))?;
     let incoming = parent.join(format!(".backtracking-{nonce}.new"));
     let backup = parent.join(format!(".backtracking-{nonce}.old"));
     let replacement = (|| {
@@ -463,7 +467,7 @@ fn replace_and_launch(dir: &Path, request: &Request, bytes: &[u8]) -> Result<(),
             return Ok(());
         }
         rollback(target, &backup)?;
-        Err("The new Backtracking version did not report a healthy startup.".into())
+        Err(tr("The new version of Backtracking did not start properly.").into())
     })();
     let _ = fs::remove_file(incoming);
     replacement

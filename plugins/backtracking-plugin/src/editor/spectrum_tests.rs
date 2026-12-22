@@ -512,7 +512,7 @@ fn shots() {
     let mut tab = OptionsTab::Appearance;
     picture(OPTIONS_EDITOR_SIZE, &folder.join("options-appearance.png"), |ui| {
         let accent = accent_color(appearance.accent);
-        options_layout(ui, &mut tab, accent, |ui, _| appearance_page(ui, &mut appearance, false));
+        options_layout(ui, &mut tab, accent, |ui, _| appearance_options(ui, &mut appearance));
     });
     let gradient = appearance.waveform_gradient.clone();
     shoot("sweep-user-gradient", &swept, &SessionSettings { waveform_gradient: gradient, ..frequency() }, None);

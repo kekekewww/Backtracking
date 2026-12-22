@@ -53,6 +53,7 @@ enum Verify {
     static func checks() throws {
         try verifyMacCaptureRouting()
         try verifyMacOptions()
+        try verifyMacLanguages()
         try verifyMacTestCopyIsolation()
         try verifyMacFlagDragKeepsRows()
         try verifyMacChipToolTips()
@@ -88,7 +89,7 @@ enum Verify {
         try verifyMacSourceChannelChange()
         try verifyMacControlSaveReply()
         try verifyMacSavedFilesReadHeadersOnly()
-        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
+        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, languages, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
     }
 
     static func verifyFrequencyColors() throws {
@@ -368,10 +369,12 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D BACKTRACKING_CAP
   -import-objc-header "$source_dir/BacktrackingBridging.h" \
   "$source_dir/BacktrackingApp.swift" "$source_dir/SystemAudioTap.swift" "$source_dir/StartupUpdater.swift" \
   "$source_dir/FrequencyWaveform.swift" "$source_dir/RecorderHotkeys.swift" "$source_dir/TestCopy.swift" \
-  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" \
+  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" "$source_dir/Localization.swift" \
   "$scratch/Verify.swift" "$target_dir/$rust_target/release/libbacktracking_addon_host.a" \
   -framework AppKit -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
   -framework ServiceManagement -framework Carbon -framework CoreGraphics -o "$scratch/verify"
+# The app has the Chinese texts inside; this bare program reads the file they come from.
+export BACKTRACKING_VERIFY_STRINGS="$repo_dir/crates/backtracking-ui/text/zh-Hant.strings"
 "$scratch/verify"
 # N1: rebuilding an Options page under a field being typed into, then changing category, in a
 # child that exits 11 on a crash instead of leaving a crash report.

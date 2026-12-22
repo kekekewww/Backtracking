@@ -11,6 +11,8 @@ use backtracking_core::{
     AutoResumeDelay, ChannelRoute, DurationChoice, WavExportProfile, WavSampleFormat,
 };
 
+use backtracking_ui::text::{LanguageChoice, tr};
+
 use crate::controller::{CaptureSource, SourceSettings};
 use crate::data_paths::DataPaths;
 use crate::hotkeys::Hotkeys;
@@ -112,9 +114,9 @@ impl StatusMark {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Always => "Always",
-            Self::Attention => "Only when paused or failing",
-            Self::Never => "Never",
+            Self::Always => tr("Always"),
+            Self::Attention => tr("Only when paused or failing"),
+            Self::Never => tr("Never"),
         }
     }
 
@@ -254,6 +256,7 @@ pub(crate) enum Key {
     AddonLook,
     WaveformColor,
     WaveformGradient,
+    Language,
 }
 
 impl Key {
@@ -309,6 +312,8 @@ impl Key {
             Self::WaveformColor => "waveform-color",
             // The user's own gradient (`serialize_gradient`); absent or empty is the default.
             Self::WaveformGradient => "waveform-gradient-v1",
+            // `system` or a language tag; the plug-in reads and writes it too.
+            Self::Language => LanguageChoice::FILE,
         }
     }
 }
@@ -358,6 +363,7 @@ pub(crate) struct Settings {
     pub(crate) waveform_coloring: WaveformColoring,
     /// The gradient the user made for "By frequency", or `None` when they made none.
     pub(crate) waveform_gradient: Option<backtracking_ui::Spectrum>,
+    pub(crate) language: LanguageChoice,
 }
 
 impl Default for Settings {
@@ -409,6 +415,7 @@ impl Default for Settings {
             addon_look: None,
             waveform_coloring: WaveformColoring::Single,
             waveform_gradient: None,
+            language: LanguageChoice::default(),
         }
     }
 }
@@ -433,6 +440,14 @@ impl Preferences {
                 .ok()
                 .map(|paths| paths.settings()),
         }
+    }
+
+    /// Read on its own as well, before there is a window: the update dialogs need it.
+    pub(crate) fn language(&self) -> LanguageChoice {
+        self.read(Key::Language)
+            .map_or_else(LanguageChoice::default, |tag| {
+                LanguageChoice::from_preference(&tag)
+            })
     }
 
     pub(crate) fn load(&self) -> Settings {
@@ -544,6 +559,7 @@ impl Preferences {
         {
             settings.status_mark = mark;
         }
+        settings.language = self.language();
         settings.show_title = self.read_number::<u8>(Key::ShowTitle) != Some(0);
         settings.show_meters = self.read_number::<u8>(Key::ShowMeters) != Some(0);
         settings.waveform_border_color = self

@@ -23,7 +23,7 @@ use eframe::egui::{self, Color32, Stroke};
 use super::addons_page::{
     ERROR_TEXT, PROBLEM, Tone, is_package, problem_line, state_line, state_words,
 };
-use super::text::Language;
+use super::text::{Language, Words, tr};
 use crate::addons::{AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState};
 
 /// After a seek the add-on is silent for a moment while it prepares the new position. The
@@ -285,7 +285,7 @@ fn reply_state<T>(reply: &AddonReply<T>) -> Option<Result<T, String>> {
         Ok(result) => Some(result),
         Err(mpsc::TryRecvError::Empty) => None,
         Err(mpsc::TryRecvError::Disconnected) => {
-            Some(Err("The add-on manager stopped answering".into()))
+            Some(Err(tr("The add-on manager stopped answering").into()))
         }
     }
 }
@@ -333,14 +333,17 @@ impl AddonSources {
                 (Purpose::Format { slot, label, .. }, Err(reason)) => {
                     self.formats.remove(&slot);
                     self.problems
-                        .insert(id, language.could_not_choose_format(&label, &reason));
+                        .insert(id, language.tr_with("Could not choose {label}: {reason}", &[("label", &label), ("reason", &reason)]));
                 }
                 (Purpose::Transport, Err(reason)) => {
                     self.problems.insert(id, reason);
                 }
                 (Purpose::Open { file, addon }, Ok(())) => {
                     self.problems.remove(&id);
-                    let mut text = language.opened_file(&file, &addon);
+                    let mut text = language.tr_with(
+                        "Sent {file} to {addon}.",
+                        &[("file", &file), ("addon", &addon)],
+                    );
                     if !in_use(&id)
                         && let Some(source) = self
                             .snapshot
@@ -348,12 +351,15 @@ impl AddonSources {
                             .and_then(|addon| addon.sources.first())
                     {
                         text.push(' ');
-                        text.push_str(&language.choose_its_source(&source.name));
+                        text.push_str(&language.tr_with("Choose \"{source}\" as an audio source in Options, Sources, to see it.", &[("source", &source.name)]));
                     }
                     message = Some(text);
                 }
                 (Purpose::Open { file, .. }, Err(reason)) => {
-                    let text = language.could_not_open_file(&file, &reason);
+                    let text = language.tr_with(
+                        "Could not open {file}: {reason}",
+                        &[("file", &file), ("reason", &reason)],
+                    );
                     self.problems.insert(id, text.clone());
                     message = Some(text);
                 }
@@ -381,13 +387,13 @@ impl AddonSources {
         let source = self
             .snapshot
             .source(addon_id, source_id)
-            .ok_or("The source is not available")?;
+            .ok_or_else(|| tr("The add-on does not offer this source now"))?;
         let label = source
             .formats
             .iter()
             .find(|format| format.id == format_id)
             .map(|format| format.label.clone())
-            .ok_or("The add-on does not offer this format")?;
+            .ok_or_else(|| tr("The add-on does not offer this format"))?;
         let slot = (addon_id.to_owned(), source_id.to_owned());
         self.problems.remove(addon_id);
         self.formats
@@ -411,7 +417,7 @@ impl AddonSources {
         let addon = self
             .snapshot
             .addon(addon_id)
-            .ok_or("The add-on is not installed")?;
+            .ok_or_else(|| tr("The add-on is not installed"))?;
         if self.guard_speakers && open_files(addon).is_some() && speakers_may_be_on(addon) {
             return Err(format!(
                 "a test copy does not open files while {SPEAKER_SETTING} is on or not yet known"
@@ -444,7 +450,7 @@ impl AddonSources {
         };
         match plan_drop(&self.snapshot, paths) {
             DropPlan::Ignore => DropResult::Ignored,
-            DropPlan::NotRunning(name) => DropResult::Message(language.opener_not_running(&name)),
+            DropPlan::NotRunning(name) => DropResult::Message(language.tr_with("{addon} opens this kind of file but is not running. Turn it on in Options, Add-ons.", &[("addon", &name)])),
             DropPlan::Choose(path, openers) => {
                 self.question = Some(Question { path, openers });
                 DropResult::Choose
@@ -454,7 +460,7 @@ impl AddonSources {
                 match self.open_file(handle, &opener.id, path) {
                     Ok(()) => DropResult::Opening,
                     Err(reason) => {
-                        DropResult::Message(language.could_not_open_file(&file, &reason))
+                        DropResult::Message(language.tr_with("Could not open {file}: {reason}", &[("file", &file), ("reason", &reason)]))
                     }
                 }
             }
@@ -565,14 +571,14 @@ impl AddonSources {
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(language.which_addon(&file));
+                ui.label(language.tr_with("Which add-on should open {file}?", &[("file", &file)]));
                 ui.horizontal_wrapped(|ui| {
                     for opener in &question.openers {
                         if ui.button(&opener.name).clicked() {
                             chosen = Some(opener.id.clone());
                         }
                     }
-                    cancel = ui.button(language.cancel()).clicked();
+                    cancel = ui.button(language.tr("Cancel")).clicked();
                 });
             });
         if let Some(id) = chosen {
@@ -617,32 +623,56 @@ impl AddonSources {
                 &mut outcome,
             ),
             SourceState::NotInstalled => {
-                problem_line(ui, &language.source_not_installed(source_name));
-                options_note(ui, language.source_not_installed_hint());
-                outcome.add_ons_page = ui.button(language.open_addons_page()).clicked();
+                problem_line(
+                    ui,
+                    &language.tr_with(
+                        "The add-on that provides \"{source}\" is not installed.",
+                        &[("source", &source_name)],
+                    ),
+                );
+                options_note(
+                    ui,
+                    language.tr("Install it on the Add-ons page, or choose another source."),
+                );
+                outcome.add_ons_page = ui.button(language.tr("Open the Add-ons page")).clicked();
             }
             SourceState::NotRunning(addon) => {
                 let (tone, words) = state_words(language, &addon.state, addon.enabled);
                 let name = name_of(addon);
                 if tone == Tone::Problem {
-                    problem_line(ui, &language.source_not_running(&name, &words));
+                    problem_line(
+                        ui,
+                        &language.tr_with(
+                            "{addon} is not available. {state}",
+                            &[("addon", &name), ("state", &words)],
+                        ),
+                    );
                 } else {
                     state_line(
                         ui,
                         tone,
-                        &language.source_not_running(&name, &words),
+                        &language.tr_with(
+                            "{addon} is not available. {state}",
+                            &[("addon", &name), ("state", &words)],
+                        ),
                         accent,
                     );
                 }
-                options_note(ui, language.source_not_running_hint());
+                options_note(ui, language.tr("Turn it on or start it again on the Add-ons page, or choose another source."));
                 self.notice(ui, language, addon, true);
-                outcome.add_ons_page = ui.button(language.open_addons_page()).clicked();
+                outcome.add_ons_page = ui.button(language.tr("Open the Add-ons page")).clicked();
             }
             SourceState::Gone(addon) => {
-                problem_line(ui, &language.source_gone(&name_of(addon), source_name));
-                options_note(ui, language.source_gone_hint());
+                problem_line(
+                    ui,
+                    &language.tr_with(
+                        "{addon} no longer offers \"{source}\".",
+                        &[("addon", &name_of(addon)), ("source", &source_name)],
+                    ),
+                );
+                options_note(ui, language.tr("Choose another source. If you expected it, restart the add-on on the Add-ons page."));
                 self.notice(ui, language, addon, true);
-                outcome.add_ons_page = ui.button(language.open_addons_page()).clicked();
+                outcome.add_ons_page = ui.button(language.tr("Open the Add-ons page")).clicked();
             }
         }
         if let Some(problem) = self.problems.get(addon_id) {
@@ -666,7 +696,7 @@ impl AddonSources {
             MessageLevel::Error => {
                 ui.add(egui::Label::new(egui::RichText::new(text).color(ERROR_TEXT)).wrap());
                 if !has_hint {
-                    options_note(ui, language.addon_error_hint());
+                    options_note(ui, language.tr("Try another file or format, or restart the add-on on the Add-ons page."));
                 }
             }
         }
@@ -701,7 +731,7 @@ impl AddonSources {
         };
         let listed = source.formats.iter().position(|format| format.id == shown);
         let mut picked = None;
-        options_field(ui, language.format_field(), |ui| {
+        options_field(ui, language.tr("Format"), |ui| {
             let width = options_control_width(ui);
             let text = listed.map_or(shown, |index| source.formats[index].label.as_str());
             let combo = ui.make_persistent_id(egui::IdSalt::new("format"));
@@ -727,7 +757,13 @@ impl AddonSources {
                 .on_hover_text(text);
         });
         if listed.is_none() {
-            problem_line(ui, &language.format_unavailable(shown));
+            problem_line(
+                ui,
+                &language.tr_with(
+                    "The add-on reports the format \"{format}\", which it does not list.",
+                    &[("format", &shown)],
+                ),
+            );
         }
         if let (Some(index), Some(handle)) = (picked, handle) {
             let format = source.formats[index].id.clone();
@@ -737,7 +773,7 @@ impl AddonSources {
             let mut line = language.channel_count(count);
             if count > 2 {
                 line.push_str(". ");
-                line.push_str(language.routes_only_for_narrow());
+                line.push_str(language.tr("Each channel of a wide format has its own row, so there is no route to choose."));
             }
             options_note(ui, line);
         }
@@ -754,14 +790,14 @@ impl AddonSources {
                 .map(|extension| format!(".{}", extension.trim_start_matches('.')))
                 .collect::<Vec<_>>()
                 .join(", ");
-            options_field(ui, language.file_field(), |ui| {
+            options_field(ui, language.tr("File"), |ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new(language.open_file_button()))
+                    .add_enabled(!busy, egui::Button::new(language.tr("Open file…")))
                     .clicked()
                 {
                     outcome.open_file = Some(addon.id.clone());
                 }
-                options_note(ui, language.open_file_help(&files.description, &extensions));
+                options_note(ui, language.tr_with("Opens {description} ({extensions}). You can also drop the file on a window.", &[("description", &files.description), ("extensions", &extensions)]));
             });
         }
 
@@ -786,13 +822,13 @@ impl AddonSources {
         let mut command = None;
         let mut released = None;
         let mut next_draft = draft;
-        options_field(ui, language.playback_field(), |ui| {
+        options_field(ui, language.tr("Playback"), |ui| {
             ui.horizontal(|ui| {
                 let playing = transport.state == TransportState::Playing;
                 let label = if playing {
-                    language.pause()
+                    language.tr("Pause")
                 } else {
-                    language.play()
+                    language.tr("Play")
                 };
                 if ui
                     .add_enabled(handle.is_some(), egui::Button::new(label))
@@ -807,7 +843,7 @@ impl AddonSources {
                 if ui
                     .add_enabled(
                         handle.is_some() && transport.state != TransportState::Stopped,
-                        egui::Button::new(language.stop()),
+                        egui::Button::new(language.tr("Stop")),
                     )
                     .clicked()
                 {
@@ -847,7 +883,13 @@ impl AddonSources {
                 );
             });
             if moving {
-                options_note(ui, language.moving_to(&clock(reported)));
+                options_note(
+                    ui,
+                    language.tr_with(
+                        "Moving to {time}. The sound returns in a moment.",
+                        &[("time", &clock(reported))],
+                    ),
+                );
             }
         });
         self.drafts.insert(slot.clone(), next_draft);

@@ -16,7 +16,7 @@ struct CaptureError: LocalizedError {
 
     var errorDescription: String? {
         if let status {
-            return "\(operation) (Core Audio status \(status))."
+            return tr("{problem} (Core Audio status {status}).", ["problem": operation, "status": status])
         }
         return operation
     }
@@ -78,10 +78,10 @@ enum CaptureSource: Hashable {
 
     var label: String {
         switch self {
-        case .system: "System audio"
+        case .system: tr("System audio")
         case .microphone(let uid):
-            if uid.isEmpty { "Default microphone" } else { "Microphone · \(uid)" }
-        case .application(let identifier): "Application · \(identifier)"
+            if uid.isEmpty { tr("Default microphone") } else { tr("Microphone · {id}", ["id": uid]) }
+        case .application(let identifier): tr("Application · {id}", ["id": identifier])
         case .sender: senderMark
         case .addon(_, let sourceID): sourceID
         }
@@ -125,13 +125,13 @@ enum CaptureRoute: UInt32, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .merged: "Merged"
-        case .allChannels: "All channels"
-        case .left: "Left"
-        case .right: "Right"
-        case .center: "Center"
-        case .mid: "Mid"
-        case .side: "Side"
+        case .merged: tr("Merged")
+        case .allChannels: tr("All channels")
+        case .left: tr("Left")
+        case .right: tr("Right")
+        case .center: tr("Center")
+        case .mid: tr("Mid")
+        case .side: tr("Side")
         }
     }
 
@@ -419,7 +419,8 @@ func scanCaptureSources(
 
 /// What a source's files are called when the user has not named it: its name in the source
 /// list, without the mark before a Sender. A source that is gone keeps the name it was last
-/// found under, or else its identifier.
+/// found under, or else its identifier. The names are English in every language, so a setting
+/// does not change what files are called.
 @MainActor
 func defaultFileName(for source: CaptureSource) -> String {
     if let name = presentFileName(for: source), !name.isEmpty {
@@ -429,7 +430,7 @@ func defaultFileName(for source: CaptureSource) -> String {
     if let known = knownFileNames[source.key] { return known }
     switch source {
     case .system:
-        return source.label
+        return "System audio"
     case .microphone(let uid):
         return uid
     case .application(let identifier):
@@ -448,9 +449,9 @@ func defaultFileName(for source: CaptureSource) -> String {
 private func presentFileName(for source: CaptureSource) -> String? {
     switch source {
     case .system:
-        return source.label
+        return "System audio"
     case .microphone(let uid):
-        guard !uid.isEmpty else { return source.label }
+        guard !uid.isEmpty else { return "Default microphone" }
         let device = audioObjects(kAudioHardwarePropertyDevices).first {
             audioString($0, kAudioDevicePropertyDeviceUID) == uid
         }
@@ -713,14 +714,6 @@ private func speakerName(_ label: AudioChannelLabel) -> String? {
     }
 }
 
-func localizedBilingual(_ text: String) -> String {
-    guard let range = text.range(of: " / ") else { return text }
-    switch AppLanguage.current {
-    case .english: return String(text[..<range.lowerBound])
-    case .zhHant: return String(text[range.upperBound...])
-    }
-}
-
 private struct InputFormat {
     let channels: Int
     let sampleRate: Double
@@ -800,7 +793,7 @@ private struct InputFormat {
               stream.mBitsPerChannel == 32, (1...64).contains(count),
               (1...384_000).contains(stream.mSampleRate),
               stream.mBytesPerFrame == sampleBytes * (separate ? 1 : stream.mChannelsPerFrame) else {
-            throw CaptureError("This source's audio format is not supported")
+            throw CaptureError(tr("This source's audio format is not supported"))
         }
         channels = count
         sampleRate = stream.mSampleRate
@@ -902,7 +895,7 @@ private final class TimelineHandle: @unchecked Sendable {
             bt_tracks_new_lanes(SystemAudioTap.timelineRate, $0.baseAddress, $0.count,
                 history, ProcessInfo.processInfo.physicalMemory)
         }) else {
-            throw CaptureError("Could not allocate the capture buffer")
+            throw CaptureError(tr("There is not enough memory to capture audio"))
         }
         self.core = core
         setRetainSilence(retainSilence)
@@ -1135,7 +1128,8 @@ private final class SenderInput: NativeInput {
         // An add-on that opens another file gives its Sender the new channels first and describes
         // them after, so the two can differ for a moment.
         guard groups.isEmpty || labels.count == Int(channels) else {
-            throw CaptureError("Add-on groups describe \(labels.count) channels, but its Sender has \(channels) / 附加元件說明的聲道共有 \(labels.count) 個，但它的 Sender 有 \(channels) 個")
+            throw CaptureError(tr("The add-on describes {declared} channels, but sends {channels}",
+                                  ["declared": labels.count, "channels": channels]))
         }
         self.id = id
         var format = InputFormat(senderID: id, senderChannels: channels, sampleRate: rate,
@@ -1150,7 +1144,7 @@ private final class SenderInput: NativeInput {
         for producer in producers {
             guard producer.attachSender(id) else {
                 try stop()
-                throw CaptureError("Could not connect to the sender")
+                throw CaptureError(tr("Could not connect to the Sender"))
             }
         }
     }
@@ -1198,7 +1192,7 @@ private final class PlaybackTap: NativeInput {
         tap.uuid = UUID()
         tap.isPrivate = true
         tap.muteBehavior = .unmuted
-        try checkAudio(AudioHardwareCreateProcessTap(tap, &tapID), "Could not create the system or application audio capture")
+        try checkAudio(AudioHardwareCreateProcessTap(tap, &tapID), tr("Could not create the system or application audio capture"))
         let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Backtracking Capture",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -1208,11 +1202,11 @@ private final class PlaybackTap: NativeInput {
                 [kAudioSubTapUIDKey: tap.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]
             ]
         ]
-        try checkAudio(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID), "Could not create the audio capture device")
+        try checkAudio(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID), tr("Could not create the audio capture device"))
         var address = property(kAudioTapPropertyFormat)
         var stream = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout.size(ofValue: stream))
-        try checkAudio(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &stream), "Could not read the source format")
+        try checkAudio(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &stream), tr("Could not read the source's audio format"))
         streamFormat = try InputFormat(stream, labels: labels)
     }
 
@@ -1225,7 +1219,7 @@ private final class PlaybackTap: NativeInput {
                 let timestamp = packetTime(hostTime: stamp.pointee.mHostTime, frames: frames, sampleRate: format.sampleRate)
                 for producer in producers { producer.push(buffers, format: format, frameLimit: frames, time: timestamp) }
             },
-            "Could not install the audio capture callback"
+            tr("Could not set up audio capture")
         )
     }
 
@@ -1233,14 +1227,14 @@ private final class PlaybackTap: NativeInput {
         guard let ioProc, !running else { return }
         try checkAudio(
             AudioDeviceStart(aggregateID, ioProc),
-            "Could not start system audio capture. Check the Screen & System Audio Recording permission"
+            tr("Could not start system audio capture. Check the Screen & System Audio Recording permission")
         )
         running = true
     }
 
     func stop() throws {
         guard let ioProc, running else { return }
-        try checkAudio(AudioDeviceStop(aggregateID, ioProc), "Could not pause the audio capture device")
+        try checkAudio(AudioDeviceStop(aggregateID, ioProc), tr("Could not pause audio capture"))
         running = false
     }
 
@@ -1266,13 +1260,13 @@ private final class MicrophoneInput: NativeInput {
         let engine = AVAudioEngine()
         let node = engine.inputNode
         if device != defaultDevice(kAudioHardwarePropertyDefaultInputDevice) {
-            guard let unit = node.audioUnit else { throw CaptureError("Could not open the microphone input") }
+            guard let unit = node.audioUnit else { throw CaptureError(tr("Could not open the microphone input")) }
             var selected = device
             try checkAudio(
                 AudioUnitSetProperty(
                     unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                     &selected, UInt32(MemoryLayout.size(ofValue: selected))
-                ), "Could not switch the microphone device"
+                ), tr("Could not switch the microphone device")
             )
         }
         let audioFormat = node.outputFormat(forBus: 0)
@@ -1398,20 +1392,22 @@ final class SystemAudioTap {
         zip(held, laneCapErrors).reduce(0) { $0 + ($1.1 == nil ? 0 : $1.0.width) }
     }
 
-    /// The Sources page's count, in English and Traditional Chinese: the channels in use, and the
-    /// ones kept for sources that cannot start, which count toward the 64 too.
+    /// The Sources page's count: the channels in use, and the ones kept for sources that cannot
+    /// start, which count toward the 64 too.
     nonisolated static func channelsInUseNote(used: UInt32, kept: UInt32) -> String {
-        guard kept > 0 else { return "\(used) of 64 channels in use / 已使用 \(used) 個聲道，上限 64 個" }
-        return "\(used) of 64 channels in use, and \(kept) kept for sources that cannot start / 已使用 \(used) 個聲道，另有 \(kept) 個保留給無法開始的來源，上限 64 個"
+        guard kept > 0 else { return tr("{channels} of 64 channels in use", ["channels": used]) }
+        return tr("{channels} of 64 channels in use, and {kept} kept for sources that cannot start",
+                  ["channels": used, "kept": kept])
     }
 
     /// The Sources page's line when the 64 channels are taken, in Windows' words, saying so when
     /// some of them are kept for sources that cannot start.
     nonisolated static func channelsFullNote(kept: UInt32) -> String {
         guard kept > 0 else {
-            return "All 64 channels are in use. A source added now cannot start. / 64 個聲道已全部使用，現在新增的來源無法開始。"
+            return tr("All 64 channels are in use. A source added now cannot start.")
         }
-        return "All 64 channels are in use, \(kept) of them kept for sources that cannot start. A source added now cannot start. / 64 個聲道已全部使用，其中 \(kept) 個保留給無法開始的來源。現在新增的來源無法開始。"
+        return tr("All 64 channels are in use, {kept} of them kept for sources that cannot start. A source added now cannot start.",
+                  ["kept": kept])
     }
 
     /// Why source `lane` cannot be added or changed: the sources would hold `total` channels,
@@ -1419,9 +1415,11 @@ final class SystemAudioTap {
     nonisolated static func addRefusal(lane: Int, total: UInt32, kept: UInt32) -> String {
         let letter = captureLaneLetter(lane)
         guard kept > 0 else {
-            return "Source \(letter) would bring the total to \(total) channels. The limit is 64. / 來源 \(letter) 會使總數變成 \(total) 個聲道，上限為 64。"
+            return tr("Source {source} would bring the total to {channels} channels. The limit is 64.",
+                      ["source": letter, "channels": total])
         }
-        return "Source \(letter) would bring the total to \(total) channels, with one channel kept for each source that cannot start. The limit is 64. / 來源 \(letter) 會使總數變成 \(total) 個聲道（每個無法開始的來源保留 1 個），上限為 64。"
+        return tr("Source {source} would bring the total to {channels} channels, with one channel kept for each source that cannot start. The limit is 64.",
+                  ["source": letter, "channels": total])
     }
 
     nonisolated static func channelsInUse(widths: [UInt32], capErrors: [String?]) -> UInt32 {
@@ -1462,16 +1460,15 @@ final class SystemAudioTap {
     nonisolated static func captureOverLimitMessage(_ held: [UInt32]) -> String? {
         let total = held.reduce(0, +)
         guard total > 64 else { return nil }
-        return "Capture cannot start: with one channel kept for each source that cannot start, the sources would hold \(total) channels; the limit is 64. Remove a source or choose a narrower route. / 無法開始擷取：每個無法開始的來源保留 1 個聲道後，這些來源合計會有 \(total) 個聲道，上限為 64。請移除一個來源，或選擇聲道較少的路由。"
+        return tr("Capture cannot start: with one channel kept for each source that cannot start, the sources would hold {channels} channels; the limit is 64. Remove a source or choose a narrower route.",
+                  ["channels": total])
     }
 
-    /// Why lane `lane` cannot start after lanes holding `total - width` channels, in English and
-    /// Traditional Chinese on one line, worded as Windows `controller::lane_fits`.
+    /// Why lane `lane` cannot start after lanes holding `total - width` channels, worded as
+    /// Windows `controller::lane_fits`.
     nonisolated static func overLimitMessage(lane: Int, total: UInt32) -> String {
-        let letter = captureLaneLetter(lane)
-        let english = lane <= 1 ? "lanes A and \(letter)" : "lanes A to \(letter)"
-        let chinese = lane <= 1 ? "來源 A 與 \(letter)" : "來源 A 到 \(letter)"
-        return "Lane \(letter) cannot start: \(english) would contain \(total) channels; the limit is 64 / 來源 \(letter) 無法開始：\(chinese) 合計會有 \(total) 個聲道，上限為 64。"
+        tr("Source {source} cannot start: the sources up to it would have {channels} channels in all, and the limit is 64.",
+           ["source": captureLaneLetter(lane), "channels": total])
     }
     var retainedSeconds: Double { Double(bt_tracks_retention_frames(core)) / Self.timelineRate }
     /// The frames that are held now. The window's picture is behind them while it is hidden, or
@@ -1574,7 +1571,7 @@ final class SystemAudioTap {
 
     init(history: UInt32, lanes: [CaptureLane], retainSilence: Bool = false) throws {
         guard (1...maximumCaptureLanes).contains(lanes.count) else {
-            throw CaptureError("Capture takes 1 to 64 sources")
+            throw CaptureError(tr("64 sources is the most the app can hold."))
         }
         cachedMeters = Array(repeating: Self.silentMeter, count: lanes.count)
         activeTrackers = Array(repeating: ChannelActivityTracker(), count: lanes.count)
@@ -1746,59 +1743,56 @@ final class SystemAudioTap {
     /// The short capture status of an add-on source that is not delivering audio, in Windows'
     /// words (`controller.rs`); the Sources page explains it at length.
     nonisolated static func addonCaptureStatus(_ addon: AddonRecord?, sourceID: String) -> String {
-        guard let addon else { return "Add-on is not installed" }
+        guard let addon else { return tr("The add-on is not installed") }
         switch addon.state {
         case "running":
-            return addon.sources.contains(where: { $0.id == sourceID }) ? "Waiting for add-on audio" : "Add-on source is not available"
-        case "starting": return "Add-on is starting"
-        case "stopping": return "Add-on is stopping"
-        case "stopped": return "Add-on is stopped"
-        case "not_responding": return "Add-on is not responding"
-        default: return "Add-on unavailable: \(addon.reason ?? addon.state)"
+            return addon.sources.contains(where: { $0.id == sourceID })
+                ? tr("Waiting for the add-on's audio") : tr("The add-on does not offer this source now")
+        case "starting": return tr("The add-on is starting")
+        case "stopping": return tr("The add-on is stopping")
+        case "stopped": return tr("The add-on is stopped")
+        case "not_responding": return tr("The add-on is not responding")
+        default: return tr("The add-on is not available: {reason}", ["reason": addon.reason ?? addon.state])
         }
     }
 
     func sourceProblem(for lane: Int) -> String? {
         guard lanes.indices.contains(lane) else { return nil }
         if let capError = laneCapErrors[lane] {
-            return localizedBilingual(capError)
+            return capError
         }
         guard let slot = slots.first(where: { $0.indexes.contains(lane) }) else { return nil }
-        if let error = slot.error { return localizedBilingual(error) }
+        if let error = slot.error { return error }
         if slot.input == nil {
             if case .addon(let addonID, let sourceID) = slot.source {
                 return Self.addonCaptureStatus(currentAddonSnapshot.addon(addonID), sourceID: sourceID)
             }
             if slot.source.isSender {
-                return "Sender audio is unavailable"
+                return tr("The Sender is not running")
             }
             if slot.source.isMicrophone, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-                return "needs microphone permission"
+                return tr("Needs permission to use the microphone")
             }
             if case .application(let identifier) = slot.source {
-                return localizedBilingual("Waiting for application to start or allow access (\(identifier)) / 等待應用程式啟動或允許存取（\(identifier)）")
+                return withDetail(tr("Waiting for the application to start or allow access"), identifier)
             }
-            return "waiting for the source"
+            return tr("Waiting for the source")
         }
         if let input = slot.input, !lanes[lane].source.isSenderBacked, !input.format.supports(lanes[lane].route) {
             if lanes[lane].route == .allChannels, sources[lane].route == .merged {
-                return "capturing in Merged because this source has fewer than three channels"
+                return tr("All channels is unavailable. Using Merged.")
             }
-            return "this source has no \(lanes[lane].route.label) channel"
+            return tr("The source does not have the selected channel")
         }
         if !Self.hasHeardPlayback, slot.silence.hasLasted(at: ProcessInfo.processInfo.systemUptime) {
-            return localizedBilingual(Self.onlySilenceNote)
+            return tr("Only silence arrives. If you can hear the sound, allow Backtracking in System Settings > Privacy & Security > Screen & System Audio Recording.")
         }
         // Until the history holds only audio from after it (Windows `SourceStatus::from_session`).
         if let start = startedOver[lane], heldFrames.upperBound < start + bt_tracks_retention_frames(core) {
-            return localizedBilingual(Self.startedOverNote)
+            return tr("This source came back in another format, so its history started over.")
         }
         return nil
     }
-
-    nonisolated static let onlySilenceNote = "Only silence arrives. If you can hear the sound, allow Backtracking in System Settings > Privacy & Security > Screen & System Audio Recording. / 只收到無聲的訊號。如果你聽得到聲音，請到「系統設定 > 隱私權與安全性 > 螢幕與系統錄音」允許 Backtracking。"
-
-    nonisolated static let startedOverNote = "This source came back in another format, so its history started over. / 此來源的音訊格式已改變，歷史從這裡重新開始。"
 
     /// This capture took the place of one whose audio could not go on in the channels that the
     /// sources have now, and says so.
@@ -1813,14 +1807,14 @@ final class SystemAudioTap {
             return first.1
         }
         let letter = captureLaneLetter(first.0)
-        let head = AppLanguage.current == .zhHant ? "來源 \(letter)：\(first.1)" : "Source \(letter): \(first.1)"
+        // Why a source cannot start names the source already (Windows `lane_problem`).
+        let head = first.1.hasPrefix(tr("Source {source} cannot start", ["source": letter]))
+            ? first.1 : tr("Source {source}: {text}", ["source": letter, "text": first.1])
         let extra = problems.count - 1
         if extra == 0 { return head }
-        if AppLanguage.current == .zhHant {
-            return "\(head) · 另有 \(extra) 個來源有問題"
-        }
-        if extra == 1 { return "\(head) · 1 more source has a problem" }
-        return "\(head) · \(extra) more sources have a problem"
+        let more = extra == 1 ? tr("1 more source has a problem")
+            : tr("{count} more sources have a problem", ["count": extra])
+        return "\(head) · \(more)"
     }
 
     private func start(_ index: Int) {

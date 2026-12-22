@@ -1,10 +1,10 @@
 //! Drawing, widgets and interaction math shared by the Backtracking desktop window and the
 //! plug-in editor.
 //!
-//! Both show the same waveform, toolbar and options form, with their own sizes, colours and
-//! wording. Whatever differs between them is a parameter here, so each keeps its own look.
+//! Both show the same waveform, toolbar and options form in the same words, with their own sizes
+//! and colours. Whatever differs between them is a parameter here, so each keeps its own look.
 //! The crate depends on egui and `backtracking-core` only, except on Windows, where it also
-//! maps the system fonts.
+//! calls the system for its fonts and its language.
 
 mod form;
 mod options;
@@ -13,6 +13,7 @@ mod spectrum;
 pub mod stack;
 #[cfg(any(windows, target_os = "macos"))]
 mod system_fonts;
+pub mod text;
 mod theme;
 mod timeline;
 mod toolbar;
@@ -27,7 +28,10 @@ pub use form::{
     options_menu_height, options_navigation_item, options_note, options_value,
     remeasure_options_menu,
 };
-pub use options::{WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, combo_popup_height, combo_row_height};
+pub use options::{
+    WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, auto_resume_label, cleanup_age_label, combo_popup_height,
+    combo_row_height, history_label, short_history_note, wav_format_label, wide_export_label,
+};
 pub use selection::{
     FadeEnd, dragged_fades, fade_end_at, fade_waveform_bins, paint_fades, paint_playhead,
 };

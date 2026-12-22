@@ -31,7 +31,7 @@ use windows::core::{BOOL, HRESULT, PCWSTR, implement};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{SHCreateShellItemArrayFromIDLists, SHParseDisplayName};
 
-use super::ActiveDrag;
+use super::{ActiveDrag, tr};
 
 /// Runs the job [`after_draw`] posted.
 const RUN_JOB: u32 = WM_APP + 0x425;
@@ -43,7 +43,7 @@ pub(super) fn editor_hwnd(window: &impl HasWindowHandle) -> Result<HWND, String>
     let RawWindowHandle::Win32(handle) =
         window.window_handle().map_err(|e| e.to_string())?.as_raw()
     else {
-        return Err("editor window is unavailable".into());
+        return Err(tr("The editor window is not available").into());
     };
     Ok(HWND(handle.hwnd.get() as _))
 }
@@ -105,7 +105,7 @@ pub(super) fn after_draw(
     unsafe {
         if !SetWindowSubclass(hwnd, Some(job_message), id, data as usize).as_bool() {
             drop(Box::from_raw(data));
-            return Err("the editor window does not take messages".into());
+            return Err(tr("The editor window is not available").into());
         }
         if let Err(error) = PostMessageW(Some(hwnd), RUN_JOB, WPARAM(id), LPARAM(0)) {
             if RemoveWindowSubclass(hwnd, Some(job_message), id).as_bool() {
