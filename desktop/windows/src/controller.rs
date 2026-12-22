@@ -15,11 +15,11 @@ use backtracking_core::{
     discover_senders,
 };
 
-use backtracking_ui::text::{tr, tr_with};
+use backtracking_ui::text::{Language, tr, tr_with};
 
 use crate::addons::{AddonHandle, AddonPositions, AddonSnapshot, AddonState};
-use crate::addons::position_timeline::PositionTimeline;
-use crate::messages::with_detail;
+use crate::messages::{self, with_detail};
+use crate::position_timeline::PositionTimeline;
 use crate::preferences::{
     Key, PreferenceWriter, Preferences, SourceGroupChoices, serialize_shown_groups,
     source_preference_key,
@@ -1663,10 +1663,10 @@ impl CaptureSession {
             AddonState::Stopping => Some(tr("The add-on is stopping").into()),
             AddonState::Stopped => Some(tr("The add-on is stopped").into()),
             AddonState::NotResponding => Some(tr("The add-on is not responding").into()),
-            AddonState::Failed(reason) | AddonState::BrokenPackage(reason) => {
+            AddonState::Failed(error) | AddonState::BrokenPackage(error) => {
                 Some(tr_with(
                     "The add-on is not available: {reason}",
-                    &[("reason", reason)],
+                    &[("reason", &messages::reason(Language::current(), error))],
                 ))
             }
         };
@@ -3452,7 +3452,7 @@ mod tests {
         for state in [
             AddonState::Stopped,
             AddonState::Starting,
-            AddonState::Failed("crashed".into()),
+            AddonState::Failed(backtracking_addon::Error::new("crashed")),
         ] {
             let mut session = retained_addon_session();
             let samples = retained_samples(&session);

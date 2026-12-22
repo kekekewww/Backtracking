@@ -76,9 +76,10 @@ impl Manifest {
                     .as_str()
                     .filter(|_| Capability::deserialize(capability).is_err())
                 {
-                    return Err(Error::new(format!(
-                        "Unknown add-on capability {name:?}. A newer Backtracking is needed."
-                    )));
+                    return Err(Error::shown_with(
+                        "It uses {feature}, which needs a newer version of Backtracking",
+                        &[("feature", &name)],
+                    ));
                 }
             }
         }
@@ -91,11 +92,15 @@ impl Manifest {
     /// Check the manifest rules, including support for the current platform.
     /// Program existence is checked by the package module.
     pub fn validate(&self) -> Result<()> {
-        if self.contract != 1 {
-            return Err(Error::new(format!(
-                "addon.json contract {} is not supported; use contract 1",
-                self.contract
-            )));
+        match self.contract {
+            1 => {}
+            0 => return Err(Error::new("addon.json contract must be 1")),
+            newer => {
+                return Err(Error::shown_with(
+                    "It uses {feature}, which needs a newer version of Backtracking",
+                    &[("feature", &format_args!("add-on contract {newer}"))],
+                ));
+            }
         }
         validate_id(&self.id)?;
         validate_text("name", &self.name, 80)?;
@@ -166,9 +171,10 @@ impl Manifest {
     /// Return the program for a platform key such as `windows-x86_64`.
     pub fn run_for(&self, platform: &str) -> Result<&RunEntry> {
         self.run.get(platform).ok_or_else(|| {
-            Error::new(format!(
-                "This add-on has no run entry for {platform}; install a package that supports this platform"
-            ))
+            Error::shown_with(
+                "It has no program for {platform}. Get the package made for this computer.",
+                &[("platform", &platform)],
+            )
         })
     }
 
@@ -406,7 +412,7 @@ mod tests {
         value["capabilities"] = json!(["appearance", "future-feature"]);
         let error = parse(&value).unwrap_err().to_string();
         assert!(
-            error.contains("future-feature") && error.contains("newer Backtracking is needed"),
+            error.contains("future-feature") && error.contains("newer version of Backtracking"),
             "{error}"
         );
     }

@@ -282,12 +282,21 @@ enum AddonStateTone: Equatable {
     case problem
 }
 
+/// Why the host refused something, or why an add-on does not run. The host keeps the values apart
+/// from its English text, so that it can be told in the language of the windows.
+struct AddonReason: Codable, Equatable {
+    let text: String
+    let values: [String: String]?
+
+    var shown: String { trAny(text, values ?? [:]) }
+}
+
 struct AddonRecord: Codable, Equatable {
     let id: String
     let manifest: AddonManifest?
     let enabled: Bool
     let state: String // stopped | starting | running | stopping | not_responding | failed | broken_package
-    let reason: String?
+    let reason: AddonReason?
     let pid: UInt32?
     let message: AddonNotice?
     let sources: [AddonSource]
@@ -295,6 +304,11 @@ struct AddonRecord: Codable, Equatable {
     let actions: [AddonAction]
     let control_allowed: Bool
     let control_asked: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, manifest, enabled, state, pid, message, sources, settings, actions, control_allowed, control_asked
+        case reason = "reason_parts"
+    }
 
     var displayName: String {
         manifest?.name ?? id
@@ -326,9 +340,9 @@ struct AddonRecord: Codable, Equatable {
         case "not_responding":
             return (.problem, tr("Not responding: it did not connect within 10 seconds, so it was stopped."))
         case "failed":
-            return (.problem, tr("Stopped because of a problem: {reason}", ["reason": reason ?? tr("unknown error")]))
+            return (.problem, tr("Stopped because of a problem: {reason}", ["reason": reason?.shown ?? tr("unknown error")]))
         case "broken_package":
-            return (.problem, tr("Broken package: {reason}", ["reason": reason ?? tr("unknown error")]))
+            return (.problem, tr("Broken package: {reason}", ["reason": reason?.shown ?? tr("unknown error")]))
         default:
             return (.off, state)
         }
@@ -375,10 +389,15 @@ struct AddonSnapshot: Codable, Equatable {
     let schema: Int
     let generation: UInt64
     let ready: Bool
-    let error: String?
+    let error: AddonReason?
     let addons: [AddonRecord]
     let appearances: [String: AddonAppearance]
     let completed: [UInt64]
+
+    enum CodingKeys: String, CodingKey {
+        case schema, generation, ready, addons, appearances, completed
+        case error = "error_parts"
+    }
 
     static let empty = AddonSnapshot(
         schema: 1,
@@ -611,23 +630,19 @@ private struct AddonTicketEnvelope: Codable {
     let schema: Int
     let ok: Bool
     let ticket: UInt64?
-    let code: String?
-    let message: String?
 }
 
 private struct AddonValueEnvelope<T: Decodable>: Decodable {
     let schema: Int
     let ok: Bool
     let value: T?
-    let code: String?
-    let message: String?
 }
 
 private struct AddonErrorEnvelope: Decodable {
     let schema: Int
     let ok: Bool
     let code: String?
-    let message: String?
+    let message_parts: AddonReason?
 }
 
 // MARK: - AddonHostClient
@@ -755,20 +770,24 @@ final class AddonHostClient {
             callbacks[ticket] = onResult
             return .success(ticket)
         }
-        return .failure(MessageError(envelope.message ?? envelope.code ?? tr("unknown error")))
+        return .failure(refusal(data))
+    }
+
+    /// Why the host did not do what it was asked.
+    private func refusal(_ data: Data) -> MessageError {
+        guard let answer = try? decoder.decode(AddonErrorEnvelope.self, from: data) else {
+            return MessageError(tr("The add-on manager stopped answering"))
+        }
+        return MessageError(answer.message_parts?.shown ?? answer.code ?? tr("unknown error"))
     }
 
     private func submitVoid(_ payload: [String: Any], completion: @escaping (Result<Void, MessageError>) -> Void) {
         let admitted = submitTicket(payload) { [weak self] data in
             guard let self else { return }
-            if let env = try? self.decoder.decode(AddonErrorEnvelope.self, from: data) {
-                if env.ok {
-                    completion(.success(()))
-                } else {
-                    completion(.failure(MessageError(env.message ?? env.code ?? tr("unknown error"))))
-                }
+            if let env = try? self.decoder.decode(AddonErrorEnvelope.self, from: data), env.ok {
+                completion(.success(()))
             } else {
-                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
+                completion(.failure(self.refusal(data)))
             }
         }
         if case .failure(let message) = admitted {
@@ -784,10 +803,8 @@ final class AddonHostClient {
             if let env = try? self.decoder.decode(AddonValueEnvelope<AddonInspectResult>.self, from: data),
                env.ok, let value = env.value {
                 completion(.success(value))
-            } else if let err = try? self.decoder.decode(AddonErrorEnvelope.self, from: data) {
-                completion(.failure(MessageError(err.message ?? err.code ?? tr("unknown error"))))
             } else {
-                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
+                completion(.failure(self.refusal(data)))
             }
         }
         if case .failure(let message) = admitted {
@@ -806,10 +823,8 @@ final class AddonHostClient {
             if let env = try? self.decoder.decode(AddonValueEnvelope<AddonPackageSummary>.self, from: data),
                env.ok, let value = env.value {
                 completion(.success(value))
-            } else if let err = try? self.decoder.decode(AddonErrorEnvelope.self, from: data) {
-                completion(.failure(MessageError(err.message ?? err.code ?? tr("unknown error"))))
             } else {
-                completion(.failure(MessageError(tr("The add-on manager stopped answering"))))
+                completion(.failure(self.refusal(data)))
             }
         }
         if case .failure(let message) = admitted {
@@ -1631,6 +1646,10 @@ enum AddonFormatting {
 }
 
 #if BACKTRACKING_CAPTURE_VERIFY
+extension AddonReason: ExpressibleByStringLiteral {
+    init(stringLiteral text: String) { self.init(text: text, values: nil) }
+}
+
 extension AddonHostClient {
     /// The host's own generation counter, read without polling.
     var verifyHostGeneration: UInt64? { handle.map { bt_addon_host_generation($0) } }
@@ -1687,6 +1706,47 @@ extension AddonHostClient {
             throw MessageError("Completion callbacks ran A \(calls["A"] ?? 0) and B \(calls["B"] ?? 0) times; each must run exactly once")
         }
         guard client.callbacks.isEmpty else { throw MessageError("A completed ticket kept its callback") }
+    }
+
+    /// What the host refuses, and why an add-on or all of them do not run, is told in the language
+    /// of the windows with its values in place.
+    static func verifyReasons() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-reasons-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("addons/com.example.empty"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        AppLanguage.zhHant.makeCurrent()
+        defer { AppLanguage.english.makeCurrent() }
+        func client() throws -> AddonHostClient {
+            guard let client = AddonHostClient(dataRoot: root.path, appVersion: "0.2.1", primary: true) else {
+                throw MessageError("AddonHostClient failed to start")
+            }
+            return client
+        }
+        func pump(_ client: AddonHostClient, until done: () -> Bool) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            while !done() && ProcessInfo.processInfo.systemUptime < deadline {
+                client.pollSnapshot()
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        let first = try client()
+        defer { first.shutdownAndFree() }
+        pump(first) { first.snapshot.ready }
+        var refused: String?
+        first.start(id: "com.example.none") { result in
+            if case .failure(let reason) = result { refused = reason.message }
+        }
+        pump(first) { refused != nil }
+        let broken = first.snapshot.addon("com.example.empty")?.statusPresentation.text ?? "no such add-on"
+        // The folder belongs to the first host as long as that runs.
+        let second = try client()
+        defer { second.shutdownAndFree() }
+        pump(second) { second.snapshot.error != nil }
+        let unavailable = second.snapshot.error?.shown ?? "no error"
+        guard refused == "附加元件尚未安裝", broken.hasPrefix("套件已損壞：無法讀取它的 addon.json："),
+              unavailable.hasPrefix("附加元件的資料夾可能正由另一個 Backtracking 使用（") else {
+            throw MessageError("Reasons in Traditional Chinese: \(refused ?? "none"), \(broken), \(unavailable)")
+        }
     }
 
     /// Each control request in a batch is checked against the grant at that moment: a grant

@@ -2129,6 +2129,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var addonReview: AddonReviewStage?
     private var addonRemoval: (id: String, name: String, deleteData: Bool, busy: Bool, error: String?)?
     private var addonPageNotice: String?
+    /// What the removal of an add-on left behind, whose card is gone.
+    private var addonLeftBehind: String?
     private var addonProblems: [String: String] = [:]
     private var addonPendingDropChoice: (url: URL, openers: [(id: String, name: String)])?
     private var addonSeekingTargets: [String: (target: Double, at: TimeInterval)] = [:]
@@ -3872,6 +3874,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             problems.append("the removal card has no delete-data box or note")
         }
+        // The add-on can be gone although its data could not be deleted. Then the page itself says so.
+        controller.addonRemoval = (id: addon.id, name: "Verify", deleteData: true, busy: false, error: "its data is in use")
+        let page = controller.makeAddonsTab().view.map(texts) ?? []
+        if controller.addonRemoval != nil || !page.contains("its data is in use") {
+            problems.append("what a removal left behind is not told: \(page)")
+        }
         guard problems.isEmpty else { throw CaptureError("Add-on settings: " + problems.joined(separator: "; ")) }
     }
 
@@ -4116,7 +4124,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     /// An add-on source without audio shows Windows' short capture status, not the Sources page's sentence.
     static func verifyAddonCaptureStatus() throws {
-        func addon(_ state: String, reason: String? = nil, sources: [AddonSource] = [], message: AddonNotice? = nil) -> AddonRecord {
+        func addon(_ state: String, reason: AddonReason? = nil, sources: [AddonSource] = [], message: AddonNotice? = nil) -> AddonRecord {
             AddonRecord(id: "verify.status", manifest: nil, enabled: true, state: state, reason: reason, pid: nil,
                         message: message, sources: sources, settings: [], actions: [], control_allowed: false, control_asked: false)
         }
@@ -4205,7 +4213,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         // The Sources page, hidden: a play position that moves marks nothing; a new format does,
         // and the page is rebuilt once when it is shown.
-        func receiveSource(position: Double?, format: String, name: String = "Main", state: String = "running", reason: String? = nil,
+        func receiveSource(position: Double?, format: String, name: String = "Main", state: String = "running", reason: AddonReason? = nil,
                            duration: Double? = 10, says: String? = nil) {
             generation += 1
             let source = AddonSource(id: "main", name: name, sender: "s", formats: [], format: format, groups: nil,
@@ -9900,6 +9908,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 : tr("Only the first add-on is shown; the other {count} add-on files were not opened.", ["count": others]))
             : nil
         addonPageNotice = nil
+        addonLeftBehind = nil
         addonReview = .reading(url, note: extraNote)
         reloadAddonsTab()
         host.inspect(path: url.path) { [weak self] result in
@@ -9933,6 +9942,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
 
         let snap = currentAddonSnapshot
+        // The question, or why the removal failed, goes with the card. The add-on can be gone
+        // although something of it could not be deleted, which the page itself then says.
+        if let removal = addonRemoval, !removal.busy, snap.addon(removal.id) == nil {
+            if removal.error != nil { addonPageNotice = nil }
+            addonLeftBehind = removal.error
+            addonRemoval = nil
+            forgetAddon(removal.id)
+        }
         var groups: [NSView] = []
         var topRows: [NSView] = []
         if let notice = addonPageNotice, !notice.isEmpty {
@@ -9940,12 +9957,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             lbl.textColor = .labelColor
             topRows.append(lbl)
         }
-        if let err = snap.error, !err.isEmpty {
-            let errLbl = optionNote(tr("Add-ons are unavailable: {reason}", ["reason": err]))
-            errLbl.textColor = WaveformTheme.statusUnavailable
-            topRows.append(errLbl)
+        for problem in [addonLeftBehind, snap.error?.shown].compactMap({ $0 }) {
+            let label = optionNote(problem)
+            label.textColor = WaveformTheme.statusUnavailable
+            topRows.append(label)
         }
-        if snap.addons.isEmpty {
+        // After a problem of the manager, an empty list does not mean that none is installed.
+        if snap.addons.isEmpty, snap.error == nil {
             let emptyHead = optionNote(tr("No add-ons are installed."))
             emptyHead.textColor = .labelColor
             topRows.append(emptyHead)
@@ -10178,8 +10196,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if !rem.deleteData {
                 rows.append(optionNote(tr("Unless you delete it, its saved data stays for a later install.")))
             }
-            if let err = rem.error {
-                let eLbl = optionNote(err)
+            if let reason = rem.error {
+                let eLbl = optionNote(tr("Could not remove it: {reason}", ["reason": reason]))
                 eLbl.textColor = WaveformTheme.statusUnavailable
                 rows.append(eLbl)
             }
@@ -10519,6 +10537,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         rem.busy = true
         rem.error = nil
         addonRemoval = rem
+        addonLeftBehind = nil
         reloadAddonsTab()
         let removeID = rem.id
         let removeName = rem.name
@@ -10528,17 +10547,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             case .success:
                 self.addonRemoval = nil
                 self.addonPageNotice = tr("Removed {name}.", ["name": removeName])
-                self.addonProblems = self.addonProblems.filter { !$0.key.hasPrefix("\(removeID):") }
-                self.addonSettingDrafts = self.addonSettingDrafts.filter { !$0.key.hasPrefix("\(removeID):") }
+                self.forgetAddon(removeID)
             case .failure(let reason):
                 if var cur = self.addonRemoval, cur.id == removeID {
                     cur.busy = false
-                    cur.error = tr("Could not remove it: {reason}", ["reason": reason])
+                    cur.error = reason.message
                     self.addonRemoval = cur
                 }
             }
             self.reloadAddonsTab()
         }
+    }
+
+    private func forgetAddon(_ id: String) {
+        addonProblems = addonProblems.filter { !$0.key.hasPrefix("\(id):") }
+        addonSettingDrafts = addonSettingDrafts.filter { !$0.key.hasPrefix("\(id):") }
     }
 
     @objc private func addonCancelRemove() {

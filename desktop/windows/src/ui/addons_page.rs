@@ -19,7 +19,7 @@ use backtracking_ui::{
 use eframe::egui::{self, Color32, Stroke};
 use serde_json::Value;
 
-use super::text::{Language, Words, tr};
+use super::text::{Language, Words};
 use crate::addons::{
     AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState, InspectedPackage,
 };
@@ -136,16 +136,19 @@ pub(super) fn state_words(language: Language, state: &AddonState, enabled: bool)
                 .tr("Not responding: it did not connect within 10 seconds, so it was stopped.")
                 .into(),
         ),
-        AddonState::Failed(reason) => (
+        AddonState::Failed(error) => (
             Tone::Problem,
             language.tr_with(
                 "Stopped because of a problem: {reason}",
-                &[("reason", &reason)],
+                &[("reason", &language.reason(error))],
             ),
         ),
-        AddonState::BrokenPackage(reason) => (
+        AddonState::BrokenPackage(error) => (
             Tone::Problem,
-            language.tr_with("Broken package: {reason}", &[("reason", &reason)]),
+            language.tr_with(
+                "Broken package: {reason}",
+                &[("reason", &language.reason(error))],
+            ),
         ),
     }
 }
@@ -340,6 +343,7 @@ struct Removal {
     name: String,
     delete_data: bool,
     reply: Option<AddonReply<()>>,
+    /// Why it could not be removed, or what of it could not be deleted.
     error: Option<String>,
     /// Whether the page has scrolled the question into view. It opens at the foot of the
     /// add-on's card, where its buttons can be below the window's edge.
@@ -397,15 +401,21 @@ pub(super) struct AddonsPage {
     /// `action:<id>` an action.
     problems: HashMap<(String, String), String>,
     notice: Option<String>,
+    /// What the removal of an add-on left behind, whose card is gone.
+    left_behind: Option<String>,
 }
 
-fn reply_state<T>(reply: &AddonReply<T>) -> Option<Result<T, String>> {
+/// What the manager answered, with its reason in the language of the window.
+pub(super) fn reply_state<T>(
+    reply: &AddonReply<T>,
+    language: Language,
+) -> Option<Result<T, String>> {
     match reply.try_recv() {
-        Ok(result) => Some(result),
+        Ok(result) => Some(result.map_err(|error| language.reason(&error))),
         Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => {
-            Some(Err(tr("The add-on manager stopped answering").into()))
-        }
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(language
+            .tr("The add-on manager stopped answering")
+            .to_owned())),
     }
 }
 
@@ -417,7 +427,7 @@ impl AddonsPage {
         }
         let mut still_waiting = Vec::with_capacity(self.requests.len());
         for request in std::mem::take(&mut self.requests) {
-            let Some(result) = reply_state(&request.reply) else {
+            let Some(result) = reply_state(&request.reply, language) else {
                 still_waiting.push(request);
                 continue;
             };
@@ -478,7 +488,7 @@ impl AddonsPage {
         self.requests = still_waiting;
 
         let read = match self.review.as_ref().map(|review| &review.stage) {
-            Some(Stage::Reading(reply)) => reply_state(reply),
+            Some(Stage::Reading(reply)) => reply_state(reply, language),
             _ => None,
         };
         if let (Some(result), Some(review)) = (read, self.review.as_mut()) {
@@ -495,7 +505,7 @@ impl AddonsPage {
             };
         }
         let finished = match self.review.as_ref().map(|review| &review.stage) {
-            Some(Stage::Installing(_, reply)) => reply_state(reply),
+            Some(Stage::Installing(_, reply)) => reply_state(reply, language),
             _ => None,
         };
         if let Some(result) = finished
@@ -532,25 +542,34 @@ impl AddonsPage {
             }
         }
 
-        if let Some(removal) = &mut self.removal
-            && let Some(result) = removal.reply.as_ref().and_then(reply_state)
-        {
-            removal.reply = None;
-            match result {
-                Ok(()) => {
-                    self.notice =
-                        Some(language.tr_with("Removed {name}.", &[("name", &removal.name)]));
-                    let id = removal.id.clone();
-                    self.removal = None;
-                    self.drafts.retain(|(addon, _), _| *addon != id);
-                    self.problems.retain(|(addon, _), _| *addon != id);
-                }
-                Err(reason) => {
-                    removal.error = Some(
-                        language.tr_with("Could not remove it: {reason}", &[("reason", &reason)]),
-                    )
-                }
+        let Some(removal) = &mut self.removal else {
+            return;
+        };
+        let answered = removal
+            .reply
+            .as_ref()
+            .and_then(|reply| reply_state(reply, language));
+        let removed = match answered {
+            Some(result) => {
+                removal.reply = None;
+                removal.error = result.err();
+                removal.error.is_none()
             }
+            None => false,
+        };
+        // The add-on can be gone although something of it could not be deleted.
+        let gone = removal.reply.is_none() && self.snapshot.addon(&removal.id).is_none();
+        if (removed || gone)
+            && let Some(removal) = self.removal.take()
+        {
+            if removed {
+                self.notice = Some(language.tr_with("Removed {name}.", &[("name", &removal.name)]));
+            } else if removal.error.is_some() {
+                self.notice = None;
+            }
+            self.left_behind = removal.error;
+            self.drafts.retain(|(addon, _), _| *addon != removal.id);
+            self.problems.retain(|(addon, _), _| *addon != removal.id);
         }
     }
 
@@ -595,6 +614,7 @@ impl AddonsPage {
             return;
         };
         self.notice = None;
+        self.left_behind = None;
         self.review = Some(Review {
             stage: Stage::Reading(handle.inspect(path.clone())),
             path,
@@ -714,6 +734,7 @@ impl AddonsPage {
                 });
             }
             Intent::Remove => {
+                self.left_behind = None;
                 if let Some(removal) = &mut self.removal {
                     removal.error = None;
                     removal.reply = Some(handle.remove(&removal.id, removal.delete_data));
@@ -762,12 +783,16 @@ impl AddonsPage {
         if let Some(notice) = &self.notice {
             options_value(ui, notice);
         }
+        if let Some(left_behind) = &self.left_behind {
+            problem_line(ui, left_behind);
+        }
         let snapshot = Arc::clone(&self.snapshot);
         if let Some(error) = &snapshot.error {
-            problem_line(ui, error);
+            problem_line(ui, &language.reason(error));
         }
         let empty = snapshot.addons.is_empty();
-        if empty {
+        // After a problem of the manager, an empty list does not mean that none is installed.
+        if empty && snapshot.error.is_none() {
             ui.label(
                 egui::RichText::new(language.tr("No add-ons are installed."))
                     .color(OPTIONS_VALUE_TEXT),
@@ -1149,8 +1174,11 @@ impl AddonsPage {
                             .tr("Unless you delete it, its saved data stays for a later install."),
                     );
                 }
-                if let Some(error) = &removal.error {
-                    problem_line(ui, error);
+                if let Some(reason) = &removal.error {
+                    problem_line(
+                        ui,
+                        &language.tr_with("Could not remove it: {reason}", &[("reason", reason)]),
+                    );
                 }
                 ui.horizontal_wrapped(|ui| {
                     if removing {
@@ -1480,6 +1508,7 @@ mod tests {
     use super::*;
     use crate::addons::{AddonNotice, AddonSetting};
     use Language::{English, TraditionalChinese};
+    use backtracking_addon::Error;
     use backtracking_addon::protocol::{Action, ChoiceOption};
 
     fn manifest(capabilities: &str, open_files: &str) -> Manifest {
@@ -1583,15 +1612,16 @@ mod tests {
                 "Not responding: it did not connect within 10 seconds, so it was stopped.",
             ),
             (
-                AddonState::Failed(
-                    "Add-on exited with code 1; stopped after 3 exits within 60 seconds".into(),
-                ),
+                AddonState::Failed(Error::shown_with(
+                    "It ended {count} times within 60 seconds, last with exit code {code}",
+                    &[("count", &3), ("code", &1)],
+                )),
                 true,
                 Tone::Problem,
-                "Stopped because of a problem: Add-on exited with code 1; stopped after 3 exits within 60 seconds",
+                "Stopped because of a problem: It ended 3 times within 60 seconds, last with exit code 1",
             ),
             (
-                AddonState::BrokenPackage("addon.json is missing".into()),
+                AddonState::BrokenPackage(Error::new("addon.json is missing")),
                 false,
                 Tone::Problem,
                 "Broken package: addon.json is missing",
@@ -1608,7 +1638,7 @@ mod tests {
         }
         let (_, broken) = state_words(
             TraditionalChinese,
-            &AddonState::BrokenPackage("x".into()),
+            &AddonState::BrokenPackage(Error::new("x")),
             true,
         );
         assert_eq!(broken, "套件已損壞：x");
@@ -1819,7 +1849,7 @@ mod tests {
                 addon(
                     "com.example.broken",
                     None,
-                    AddonState::BrokenPackage("bad".into()),
+                    AddonState::BrokenPackage(Error::new("bad")),
                 ),
             ],
             error: None,
@@ -1882,7 +1912,8 @@ mod tests {
         // A package that fails inspection is refused with its reason.
         let (send, reply) = mpsc::channel();
         let mut page = page_with(Stage::Reading(reply));
-        send.send(Err("Cannot read addon.json".into())).unwrap();
+        send.send(Err(Error::new("Cannot read addon.json")))
+            .unwrap();
         page.poll(None, English);
         assert!(
             matches!(&page.review, Some(Review { stage: Stage::Refused(reason), .. }) if reason == "Cannot read addon.json")
@@ -1905,7 +1936,7 @@ mod tests {
             page.review.is_some(),
             "an install in progress cannot be cancelled"
         );
-        send.send(Err("disk full".into())).unwrap();
+        send.send(Err(Error::new("disk full"))).unwrap();
         page.poll(None, English);
         assert!(
             matches!(&page.review, Some(Review { stage: Stage::Failed(reviewed, reason), .. })
@@ -1928,7 +1959,7 @@ mod tests {
         assert_eq!(page.notice.as_deref(), Some("Installed Tone 0.2.0."));
 
         // A manager that went away is a reason too, not a wait that never ends.
-        let (send, reply) = mpsc::channel::<Result<InspectedPackage, String>>();
+        let (send, reply) = mpsc::channel::<Result<InspectedPackage, Error>>();
         drop(send);
         let mut page = page_with(Stage::Reading(reply));
         page.poll(None, English);
@@ -1950,7 +1981,7 @@ mod tests {
             },
             reply,
         });
-        send.send(Err("out of range".into())).unwrap();
+        send.send(Err(Error::new("out of range"))).unwrap();
         page.poll(None, English);
         assert!(!page.drafts.contains_key(&slot));
         assert_eq!(
@@ -1978,6 +2009,102 @@ mod tests {
             )
             .drop_without_applying_deltas();
         request
+    }
+
+    /// The texts one headless frame of the page draws.
+    fn texts(page: &mut AddonsPage, language: Language) -> Vec<String> {
+        let mut output = egui::Context::default().run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| drop(page.draw(ui, language, Color32::WHITE)),
+        );
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_problem_of_the_manager_is_told_instead_of_an_empty_list() {
+        let mut page = AddonsPage::default();
+        let none = English.tr("No add-ons are installed.");
+        assert!(texts(&mut page, English).iter().any(|text| text == none));
+        page.snapshot = Arc::new(AddonSnapshot {
+            revision: 1,
+            addons: Vec::new(),
+            error: Some(Error::shown_with(
+                "The add-on folder cannot be used ({reason})",
+                &[("reason", &"D:")],
+            )),
+        });
+        for (language, reason) in [
+            (English, "The add-on folder cannot be used (D:)"),
+            (TraditionalChinese, "無法使用附加元件的資料夾（D:）"),
+        ] {
+            let texts = texts(&mut page, language);
+            assert!(texts.iter().any(|text| text == reason), "{texts:?}");
+            let none = language.tr("No add-ons are installed.");
+            assert!(texts.iter().all(|text| text != none), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_removal_left_behind_is_told_when_the_card_is_gone() {
+        let id = "com.example.tone";
+        let installed = Arc::new(AddonSnapshot {
+            revision: 1,
+            addons: vec![addon(id, Some(manifest("", "")), AddonState::Stopped)],
+            error: None,
+        });
+        let mut page = AddonsPage {
+            snapshot: installed.clone(),
+            ..AddonsPage::default()
+        };
+        let refuse = |page: &mut AddonsPage, error: Error| {
+            page.ask_to_remove(id).unwrap();
+            let (send, reply) = mpsc::channel();
+            page.removal.as_mut().unwrap().reply = Some(reply);
+            send.send(Err(error)).unwrap();
+            page.poll(None, English);
+            texts(page, English)
+        };
+        // An add-on that is still there keeps the reason, and the question, in its card.
+        let shown = refuse(&mut page, Error::new("in use"));
+        assert!(
+            shown
+                .iter()
+                .any(|text| text == "Could not remove it: in use")
+        );
+        assert!(shown.iter().any(|text| text == "Remove Tone?"));
+
+        // The answer can come before the list that does not have the add-on any more.
+        let left = "The add-on is removed, but its data cannot be deleted (in use)";
+        refuse(&mut page, Error::new(left));
+        page.snapshot = Arc::default();
+        page.poll(None, English);
+        assert!(page.removal.is_none());
+        assert!(texts(&mut page, English).iter().any(|text| text == left));
+
+        // The next removal that goes well says so instead.
+        page.snapshot = installed;
+        page.ask_to_remove(id).unwrap();
+        let (send, reply) = mpsc::channel();
+        page.removal.as_mut().unwrap().reply = Some(reply);
+        send.send(Ok(())).unwrap();
+        page.poll(None, English);
+        let shown = texts(&mut page, English);
+        assert!(shown.iter().any(|text| text == "Removed Tone."));
+        assert!(shown.iter().all(|text| text != left), "{shown:?}");
     }
 
     #[test]
@@ -2026,10 +2153,10 @@ mod tests {
                 addon(
                     "com.example.broken",
                     None,
-                    AddonState::BrokenPackage("bad".into()),
+                    AddonState::BrokenPackage(Error::new("bad")),
                 ),
             ],
-            error: Some("listener failed".into()),
+            error: Some(Error::new("listener failed")),
         });
         page.ask_to_remove("com.example.tone").unwrap();
         assert!(page.ask_to_remove("com.example.none").is_err());

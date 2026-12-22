@@ -59,6 +59,13 @@ func tr(_ english: String, _ values: [String: CustomStringConvertible] = [:]) ->
     return text + String(rest)
 }
 
+/// A text that the add-on host hands on with its values, such as the reason why an add-on does not
+/// run. The tests look those up as well. Any other text stays as it is: what the maker of an add-on
+/// did wrong is told in English.
+func trAny(_ english: String, _ values: [String: String]) -> String {
+    tr(english, values)
+}
+
 /// `problem`, followed by what the system says about it.
 func withDetail(_ problem: String, _ detail: String) -> String {
     tr("{problem}: {detail}", ["problem": problem, "detail": detail])

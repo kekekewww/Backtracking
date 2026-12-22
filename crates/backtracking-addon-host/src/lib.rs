@@ -1,6 +1,6 @@
-//! Combined archive for the macOS application (core + add-on host).
-#![cfg(unix)]
-mod addons;
+//! Runs the add-ons of both desktop applications. The one for Windows uses [`addons`]; the one
+//! for macOS uses the C functions, from a combined archive with the core.
+pub mod addons;
 pub use backtracking_core as core;
 use serde_json::Value;
 use std::ffi::{CStr, CString, c_char};
@@ -43,10 +43,9 @@ pub unsafe extern "C" fn bt_addon_host_generation(h: *const BtAddonHost) -> u64 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_snapshot(h: *const BtAddonHost) -> *mut c_char {
-    output(unsafe { h.as_ref() }.map_or_else(
-        || host::failure("invalid_request", "Missing host"),
-        BtAddonHost::snapshot,
-    ))
+    output(
+        unsafe { h.as_ref() }.map_or_else(|| host::invalid("Missing host"), BtAddonHost::snapshot),
+    )
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_command(
@@ -56,7 +55,7 @@ pub unsafe extern "C" fn bt_addon_host_command(
     let request = unsafe { input(p) }.and_then(|s| serde_json::from_str(s).ok());
     output(match (unsafe { h.as_ref() }, request) {
         (Some(h), Some(v)) => h.command(v),
-        _ => host::failure("invalid_request", "Invalid host or command JSON"),
+        _ => host::invalid("Invalid host or command JSON"),
     })
 }
 #[unsafe(no_mangle)]
@@ -77,5 +76,7 @@ pub unsafe extern "C" fn bt_addon_host_free(h: *mut BtAddonHost) {
     }
 }
 
+#[cfg(unix)]
 pub mod seed;
+#[cfg(unix)]
 pub mod test_home;

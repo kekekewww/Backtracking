@@ -6,10 +6,12 @@ pub mod quarantine;
 use crate::manifest::{validate_id, validate_relative_path, Manifest};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use zip::{ZipArchive, ZipWriter};
 
 pub const MAX_ENTRIES: usize = 4096;
@@ -17,7 +19,7 @@ pub const MAX_UNPACKED_SIZE: u64 = 512 * 1024 * 1024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Information shown before the user decides whether to install a package.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PackageInfo {
     pub manifest: Manifest,
     pub unpacked_size: u64,
@@ -76,7 +78,9 @@ pub fn install(package: impl AsRef<Path>, addons: impl AsRef<Path>) -> Result<Pa
             let copied =
                 std::io::copy(&mut entry.by_ref().take(MAX_UNPACKED_SIZE + 1), &mut output)?;
             if copied != entry.size() || copied > MAX_UNPACKED_SIZE {
-                return Err(Error::new("Package changed while installing; its unpacked size does not match the inspected package."));
+                return Err(Error::shown(
+                    "The file changed after it was checked. Check it again.",
+                ));
             }
             #[cfg(target_os = "macos")]
             quarantine.apply(&output)?;
@@ -106,10 +110,10 @@ pub fn install(package: impl AsRef<Path>, addons: impl AsRef<Path>) -> Result<Pa
 fn replace_install(stage: &Path, target: &Path, addons: &Path, id: &str) -> Result<()> {
     if target.exists() {
         if !target.is_dir() {
-            return Err(Error::new(format!(
-                "Cannot replace {}: it is not a folder.",
-                target.display()
-            )));
+            return Err(Error::shown_with(
+                "Cannot replace {path}, because it is not a folder",
+                &[("path", &target.display())],
+            ));
         }
         #[cfg(target_os = "macos")]
         if swap_directories(stage, target)? {
@@ -118,33 +122,60 @@ fn replace_install(stage: &Path, target: &Path, addons: &Path, id: &str) -> Resu
             return Ok(());
         }
         let backup = unused_path(addons, id, "backup");
-        fs::rename(target, &backup)?;
-        if let Err(error) = fs::rename(stage, target) {
-            if let Err(rollback) = fs::rename(&backup, target) {
-                return Err(Error::new(format!(
-                    "Could not install the add-on ({error}) or restore its previous folder ({rollback}). The previous version is intact at {}.",
-                    backup.display()
-                )));
+        move_folder(target, &backup).map_err(cannot_move)?;
+        if let Err(error) = move_folder(stage, target) {
+            if let Err(rollback) = move_folder(&backup, target) {
+                return Err(Error::shown_with(
+                    "The previous version could not be put back ({reason}). It is in {path}, and the next start of Backtracking tries again.",
+                    &[("reason", &rollback), ("path", &backup.display())],
+                ));
             }
-            return Err(Error::new(format!(
-                "Could not install the add-on; the previous version was restored: {error}"
-            )));
+            return Err(cannot_move(error));
         }
         // A backup marks an update that was interrupted, and this one is complete.
         let _ = discard(&backup, addons, id);
     } else {
-        fs::rename(stage, target)?;
+        move_folder(stage, target).map_err(cannot_move)?;
     }
     Ok(())
 }
 
 /// Takes a folder out of use, then deletes what it can of it. Windows does not delete a program
 /// that still runs, so the rest waits for the next start under a name that start clears.
-fn discard(folder: &Path, addons: &Path, id: &str) -> std::io::Result<()> {
+fn discard(folder: &Path, addons: &Path, id: &str) -> Result<()> {
     let old = unused_path(addons, id, "install");
-    fs::rename(folder, &old)?;
+    move_folder(folder, &old).map_err(cannot_move)?;
     let _ = fs::remove_dir_all(old);
     Ok(())
+}
+
+/// Renames a folder. Windows refuses that while a file in it is open, and a virus scanner opens
+/// each new one for a moment, so this tries for a second.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    let tries = if cfg!(windows) { 20 } else { 1 };
+    for _ in 1..tries {
+        match fs::rename(from, to) {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(ACCESS_DENIED | SHARING_VIOLATION)
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
+}
+
+fn cannot_move(error: std::io::Error) -> Error {
+    Error::shown_with(
+        "Its folder cannot be moved, perhaps because a program uses a file in it: {reason}",
+        &[("reason", &error)],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -173,17 +204,12 @@ fn swap_directories(stage: &Path, target: &Path) -> std::io::Result<bool> {
 /// Validate an installed or privately renamed program folder against its intended id.
 pub fn validate_installed_folder(path: &Path, id: &str) -> Result<Manifest> {
     reject_link(path)?;
-    #[cfg(target_os = "macos")]
-    if !fs::symlink_metadata(path.join("addon.json"))?.is_file() {
-        return Err(Error::new("Expected addon.json to be a regular file."));
-    }
     let manifest = read_folder_manifest(path)?;
     if id != manifest.id {
-        return Err(Error::new(format!(
-            "Folder {} does not match manifest id {}. Reinstall the add-on.",
-            path.display(),
-            manifest.id
-        )));
+        return Err(Error::shown_with(
+            "Its folder {path} and its id {id} differ",
+            &[("path", &path.display()), ("id", &manifest.id)],
+        ));
     }
     validate_folder_programs(path, &manifest)?;
     Ok(manifest)
@@ -261,41 +287,12 @@ pub fn backup_id(name: &std::ffi::OsStr) -> Option<&str> {
     transaction_id(name.to_str()?.strip_prefix('.')?, ".backup-")
 }
 
-#[cfg(target_os = "macos")]
-fn removal_backup(addons: &Path, id: &str) -> Result<Option<PathBuf>> {
-    let mut backup = None;
-    for entry in fs::read_dir(addons)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let owner = name
-            .to_str()
-            .and_then(|name| name.strip_prefix('.'))
-            .and_then(|name| transaction_id(name, ".backup-"));
-        if owner != Some(id) {
-            continue;
-        }
-        // A reserved name alone does not authorize deleting unrelated contents.
-        let path = entry.path();
-        validate_installed_folder(&path, id).map_err(|error| {
-            Error::new(format!(
-                "Cannot remove {id}: unverified backup {}: {error}",
-                path.display()
-            ))
-        })?;
-        if backup.replace(path).is_some() {
-            return Err(Error::new(format!(
-                "Cannot remove {id}: multiple valid backups"
-            )));
-        }
-    }
-    Ok(backup)
-}
-
 /// Remove the program folder only. The caller handles the user's choice to delete add-on data.
+///
+/// An error leaves something to remove, so the caller can try again.
 pub fn remove(addons: impl AsRef<Path>, id: &str) -> Result<()> {
     validate_id(id)?;
     let addons = addons.as_ref();
-    #[cfg(target_os = "macos")]
     reject_link(addons)?;
     if !addons.exists() {
         return Ok(());
@@ -304,33 +301,20 @@ pub fn remove(addons: impl AsRef<Path>, id: &str) -> Result<()> {
     let _lock = OperationLock::acquire(&addons, id)?;
     let target = addons.join(id);
     reject_link(&target)?;
-    #[cfg(target_os = "macos")]
-    let backup = removal_backup(&addons, id)?;
+    // The next start would bring back a version that an interrupted update moved aside. These go
+    // first, so that the add-on stays in the list until nothing is left of it.
+    for entry in fs::read_dir(&addons)?.flatten() {
+        if backup_id(&entry.file_name()) == Some(id) {
+            discard(&entry.path(), &addons, id)?;
+        }
+    }
     if target.exists() {
         if fs::canonicalize(&target)?.parent() != Some(addons.as_path()) {
             return Err(Error::new(
                 "The installed add-on folder escapes the add-ons folder.",
             ));
         }
-        #[cfg(target_os = "macos")]
-        fs::remove_dir_all(&target)?;
-        #[cfg(not(target_os = "macos"))]
         discard(&target, &addons, id)?;
-    }
-    // The next start would bring back the version an interrupted update moved aside.
-    #[cfg(not(target_os = "macos"))]
-    for entry in fs::read_dir(&addons)?.flatten() {
-        if backup_id(&entry.file_name()) == Some(id) {
-            discard(&entry.path(), &addons, id)?;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(backup) = backup {
-        // Never recursively delete a recoverable backup in place. Keep it complete
-        // until the visible slot is empty, then move it there under the same lock.
-        // A failed final deletion leaves a visible package that remove can retry.
-        fs::rename(backup, &target)?;
-        fs::remove_dir_all(target)?;
     }
     Ok(())
 }
@@ -436,8 +420,8 @@ fn require_extension(path: &Path) -> Result<()> {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("btaddon"))
     {
-        return Err(Error::new(
-            "An add-on package must have the .btaddon extension.",
+        return Err(Error::shown(
+            "An add-on package must have the .btaddon extension",
         ));
     }
     Ok(())
@@ -516,9 +500,7 @@ impl Ord for PackagePath {
 
 fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<PackageInfo> {
     if archive.len() > MAX_ENTRIES {
-        return Err(Error::new(
-            "An add-on package may contain at most 4096 ZIP entries.",
-        ));
+        return Err(too_many_entries());
     }
     let mut paths = BTreeMap::new();
     let mut files = BTreeSet::new();
@@ -528,14 +510,16 @@ fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<PackageInfo> {
         let name = archive_name(&entry)?;
         let normalized = PackagePath::new(name.trim_end_matches('/'));
         if paths.insert(normalized, entry.is_dir()).is_some() {
-            return Err(Error::new(format!(
-                "Package has duplicate paths: {name}. Rename one of them."
-            )));
+            return Err(malformed(Error::new(format!(
+                "duplicate paths: {name}. Rename one of them."
+            ))));
         }
         if !entry.is_dir() {
             files.insert(name);
         } else if entry.size() != 0 {
-            return Err(Error::new("A ZIP directory entry must not contain data."));
+            return Err(malformed(Error::new(
+                "a ZIP directory entry must not contain data",
+            )));
         }
         unpacked_size = unpacked_size
             .checked_add(entry.size())
@@ -548,17 +532,16 @@ fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<PackageInfo> {
         let mut ancestor = name.text.as_str();
         while let Some((parent, _)) = ancestor.rsplit_once('/') {
             if paths.get(&PackagePath::new(parent)) == Some(&false) {
-                return Err(Error::new(format!(
-                    "Package path {parent} is both a file and a parent folder."
-                )));
+                return Err(malformed(Error::new(format!(
+                    "path {parent} is both a file and a parent folder"
+                ))));
             }
             ancestor = parent;
         }
     }
+    let no_manifest = || malformed(Error::new("it must contain addon.json at its root"));
     if !files.contains("addon.json") {
-        return Err(Error::new(
-            "The package must contain addon.json at its root.",
-        ));
+        return Err(no_manifest());
     }
     let mut manifest = None;
     let mut actual_total = 0_u64;
@@ -574,35 +557,37 @@ fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<PackageInfo> {
             let copied = entry
                 .by_ref()
                 .take(remaining + 1)
-                .read_to_end(&mut content)? as u64;
-            let text = std::str::from_utf8(&content)
-                .map_err(|error| Error::new(format!("addon.json must be UTF-8: {error}")))?;
-            manifest = Some(Manifest::parse(text)?);
+                .read_to_end(&mut content)
+                .map_err(damaged)? as u64;
+            let text = std::str::from_utf8(&content).map_err(|error| {
+                malformed(Error::new(format!("addon.json must be UTF-8: {error}")))
+            })?;
+            manifest = Some(Manifest::parse(text).map_err(malformed)?);
             copied
         } else {
             std::io::copy(
                 &mut entry.by_ref().take(remaining + 1),
                 &mut std::io::sink(),
-            )?
+            )
+            .map_err(damaged)?
         };
         actual_total += copied;
         if actual_total > MAX_UNPACKED_SIZE {
             return Err(size_error());
         }
         if copied != expected {
-            return Err(Error::new(
-                "A ZIP entry's actual unpacked size does not match its declared size.",
+            return Err(damaged(
+                "an entry's unpacked size does not match its declared size",
             ));
         }
     }
-    let manifest =
-        manifest.ok_or_else(|| Error::new("The package must contain addon.json at its root."))?;
+    let manifest = manifest.ok_or_else(no_manifest)?;
     for (platform, run) in &manifest.run {
         if !files.contains(&run.program) {
-            return Err(Error::new(format!(
-                "Program {} for {platform} is missing from the package.",
+            return Err(malformed(Error::new(format!(
+                "program {} for {platform} is missing",
                 run.program
-            )));
+            ))));
         }
     }
     let program = manifest.current_run()?.program.clone();
@@ -617,27 +602,43 @@ fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<PackageInfo> {
 
 fn archive_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<String> {
     let name = std::str::from_utf8(entry.name_raw())
-        .map_err(|_| Error::new("ZIP entry names must be UTF-8."))?;
-    validate_relative_path(name.trim_end_matches('/'))?;
+        .map_err(|_| malformed(Error::new("ZIP entry names must be UTF-8")))?;
+    validate_relative_path(name.trim_end_matches('/')).map_err(malformed)?;
     if entry.is_symlink() {
-        return Err(Error::new(format!(
-            "Package entry {name} is a symbolic link. Include the actual file instead."
-        )));
+        return Err(malformed(Error::new(format!(
+            "entry {name} is a symbolic link. Include the actual file instead."
+        ))));
     }
     if let Some(mode) = entry.unix_mode() {
         let kind = mode & 0o170000;
         if kind != 0 && kind != 0o100000 && kind != 0o040000 {
-            return Err(Error::new(format!(
-                "Package entry {name} is not a regular file or folder."
-            )));
+            return Err(malformed(Error::new(format!(
+                "entry {name} is not a regular file or folder"
+            ))));
         }
     }
     Ok(name.to_owned())
 }
 
 fn read_folder_manifest(folder: &Path) -> Result<Manifest> {
-    reject_link(&folder.join("addon.json"))?;
-    Manifest::parse(&fs::read_to_string(folder.join("addon.json"))?)
+    let file = folder.join("addon.json");
+    reject_link(&file)?;
+    let text = fs::metadata(&file)
+        .and_then(|metadata| {
+            if metadata.is_file() {
+                fs::read_to_string(&file)
+            } else {
+                // Reading a pipe, for example, would not end.
+                Err(std::io::Error::other("it is not a file"))
+            }
+        })
+        .map_err(|error| {
+            Error::shown_with(
+                "Its addon.json cannot be read: {reason}",
+                &[("reason", &error)],
+            )
+        })?;
+    Manifest::parse(&text).map_err(malformed)
 }
 
 fn validate_folder_programs(folder: &Path, manifest: &Manifest) -> Result<()> {
@@ -649,10 +650,10 @@ fn validate_folder_programs(folder: &Path, manifest: &Manifest) -> Result<()> {
             reject_link(&component)?;
         }
         if !path.is_file() {
-            return Err(Error::new(format!(
-                "Program {} for {platform} is missing or is not a file.",
-                run.program
-            )));
+            return Err(Error::shown_with(
+                "Its program {program} for {platform} is missing",
+                &[("program", &run.program), ("platform", platform)],
+            ));
         }
     }
     Ok(())
@@ -680,9 +681,7 @@ fn collect_folder(root: &Path, folder: &Path, output: &mut Vec<(String, Metadata
         let is_dir = metadata.is_dir();
         output.push((name, metadata));
         if output.len() > MAX_ENTRIES {
-            return Err(Error::new(
-                "An add-on package may contain at most 4096 ZIP entries.",
-            ));
+            return Err(too_many_entries());
         }
         if is_dir {
             collect_folder(root, &path, output)?;
@@ -691,12 +690,37 @@ fn collect_folder(root: &Path, folder: &Path, output: &mut Vec<(String, Metadata
     Ok(())
 }
 
+/// What a package gets wrong is for its author. Its user has to know that it is the package.
+fn malformed(error: Error) -> Error {
+    if error.is_shown() {
+        return error;
+    }
+    Error::shown_with(
+        "This package was not made correctly: {reason}",
+        &[("reason", &error)],
+    )
+}
+
+fn damaged(reason: impl Display) -> Error {
+    Error::shown_with(
+        "The file is damaged or is not an add-on package: {reason}",
+        &[("reason", &reason)],
+    )
+}
+
 fn zip_error(error: zip::result::ZipError) -> Error {
-    Error::new(format!("Cannot read or write the add-on ZIP: {error}"))
+    match error {
+        zip::result::ZipError::Io(error) => error.into(),
+        error => damaged(error),
+    }
+}
+
+fn too_many_entries() -> Error {
+    Error::shown("An add-on package may contain at most 4096 files and folders")
 }
 
 fn size_error() -> Error {
-    Error::new("An add-on package may unpack to at most 512 MiB.")
+    Error::shown("An add-on package may unpack to at most 512 MiB")
 }
 
 fn is_link(metadata: &Metadata) -> bool {
@@ -713,10 +737,10 @@ fn is_link(metadata: &Metadata) -> bool {
 
 fn reject_link(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if is_link(&metadata) => Err(Error::new(format!(
-            "{} is a symbolic link or reparse point; remove it before continuing.",
-            path.display()
-        ))),
+        Ok(metadata) if is_link(&metadata) => Err(Error::shown_with(
+            "{path} is a link to another place. Delete the link first.",
+            &[("path", &path.display())],
+        )),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -776,9 +800,16 @@ struct OperationLock(PathBuf);
 impl OperationLock {
     fn acquire(parent: &Path, id: &str) -> Result<Self> {
         let path = parent.join(format!(".{id}.lock"));
-        OpenOptions::new().write(true).create_new(true).open(&path).map_err(|error| {
-            Error::new(format!("Cannot change add-on {id}: {error}. Another install or removal may be running; an interrupted operation may have left {}.", path.display()))
-        })?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| {
+                Error::shown_with(
+                    "It is being installed or removed already, or that was interrupted and left {path} ({reason})",
+                    &[("path", &path.display()), ("reason", &error)],
+                )
+            })?;
         Ok(Self(path))
     }
 }
@@ -1071,6 +1102,133 @@ mod tests {
         remove(&addons, "com.example.tone").unwrap();
         assert!(!addons.join("com.example.tone").exists());
         assert_eq!(fs::read(data.join("setting")).unwrap(), b"retained");
+    }
+
+    /// Whatever stays under the id of a removed add-on could come back with the next start.
+    #[test]
+    fn remove_takes_every_version_of_an_addon_and_can_be_repeated() {
+        let dir = TestDir::new();
+        let addons = dir.0.join("addons");
+        let id = "com.example.tone";
+        let install = |folder: &str| {
+            let folder = addons.join(folder);
+            fs::create_dir_all(folder.join("bin")).unwrap();
+            fs::write(folder.join("addon.json"), manifest("1")).unwrap();
+            fs::write(folder.join("bin/tone"), "program").unwrap();
+        };
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(&addons)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let backups = [1, 2].map(|number| format!(".{id}.backup-1-{number}"));
+        let others = [
+            ".com.example.tone.backup-1-2.backup-1-1",
+            "com.example.other",
+        ];
+        for folder in [&backups[0], &backups[1], id, others[0], others[1]] {
+            install(folder);
+        }
+        #[cfg(unix)]
+        {
+            let elsewhere = addons.join(others[1]);
+            let link = addons.join(format!(".{id}.backup-1-3"));
+            std::os::unix::fs::symlink(elsewhere, link).unwrap();
+        }
+        let before = names();
+        // Another window works on it just now.
+        let lock = addons.join(format!(".{id}.lock"));
+        fs::write(&lock, "").unwrap();
+        let refusal = remove(&addons, id).unwrap_err();
+        assert!(refusal.text().contains("already"), "{refusal}");
+        fs::remove_file(lock).unwrap();
+        assert_eq!(names(), before);
+        for _ in 0..2 {
+            remove(&addons, id).unwrap();
+            assert_eq!(names(), others);
+        }
+        assert!(addons.join(others[1]).join("bin/tone").is_file());
+    }
+
+    /// A virus scanner opens a new file for a moment, and Windows moves no folder around it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_open_for_a_moment_does_not_stop_an_update() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TestDir::new();
+        let path = dir.0.join("tone.btaddon");
+        let addons = dir.0.join("addons");
+        let target = addons.join("com.example.tone");
+        let hold = |time| {
+            let file = OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(target.join("bin/tone"))
+                .unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(time));
+                drop(file);
+            })
+        };
+        archive(
+            &path,
+            &[("addon.json", &manifest("1")), ("bin/tone", b"old")],
+        );
+        install(&path, &addons).unwrap();
+        archive(
+            &path,
+            &[("addon.json", &manifest("2")), ("bin/tone", b"new")],
+        );
+        let held = hold(200);
+        install(&path, &addons).unwrap();
+        held.join().unwrap();
+        assert_eq!(fs::read(target.join("bin/tone")).unwrap(), b"new");
+
+        // A program that keeps the file is a reason to stop, and nothing changes.
+        let held = hold(3_000);
+        let error = remove(&addons, "com.example.tone").unwrap_err();
+        assert!(error.text().contains("cannot be moved"), "{error}");
+        assert_eq!(fs::read(target.join("bin/tone")).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&addons).unwrap().count(), 1);
+        held.join().unwrap();
+        remove(&addons, "com.example.tone").unwrap();
+        assert_eq!(fs::read_dir(&addons).unwrap().count(), 0);
+    }
+
+    /// What a package's author got wrong is told as such, and what the user can change as it is.
+    #[test]
+    fn a_refusal_says_whether_the_package_the_file_or_the_app_is_the_problem() {
+        let dir = TestDir::new();
+        let path = dir.0.join("tone.btaddon");
+        let refusal = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value: serde_json::Value = serde_json::from_slice(&manifest("1")).unwrap();
+            change(&mut value);
+            let manifest = serde_json::to_vec(&value).unwrap();
+            archive(&path, &[("addon.json", &manifest), ("bin/tone", b"new")]);
+            inspect(&path).unwrap_err()
+        };
+        let own = refusal(&|value| value["id"] = json!("Not An Id"));
+        assert_eq!(own.text(), "This package was not made correctly: {reason}");
+        assert!(own.to_string().contains("addon.json id"), "{own}");
+        for newer in [
+            refusal(&|value| value["contract"] = json!(2)),
+            refusal(&|value| value["capabilities"] = json!(["future-feature"])),
+        ] {
+            assert!(newer.text().contains("a newer version"), "{newer}");
+        }
+        let elsewhere = refusal(&|value| {
+            let run = json!({"program": "bin/tone"});
+            value["run"] = json!({ "linux-x86_64": run });
+        });
+        if crate::manifest::current_platform().unwrap() != "linux-x86_64" {
+            assert!(elsewhere.text().contains("{platform}"), "{elsewhere}");
+        }
+        fs::write(&path, b"not a ZIP file").unwrap();
+        let other = inspect(&path).unwrap_err();
+        assert!(other.text().starts_with("The file is damaged"), "{other}");
     }
 
     /// An MCP client, for example, runs an add-on's program itself, and it can still be open

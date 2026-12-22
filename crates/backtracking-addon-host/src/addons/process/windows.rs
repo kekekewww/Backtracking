@@ -6,6 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
+use backtracking_addon::{Error, Result};
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -31,23 +32,25 @@ use windows_sys::Win32::System::Threading::{
 
 /// Owns the process and its descendants. The non-inherited job handle closes
 /// even when the host crashes, so a child cannot outlive the host.
-pub(super) struct AddonProcess {
+pub(in crate::addons) struct AddonProcess {
     process: OwnedHandle,
     job: OwnedHandle,
     id: u32,
     #[cfg(test)]
-    pub(super) fail_termination: bool,
+    pub(in crate::addons) fail_termination: bool,
 }
 
 impl AddonProcess {
-    pub(super) fn launch(
+    pub(in crate::addons) fn launch(
         program: &Path,
         args: &[String],
         cwd: &Path,
         environment: &[(OsString, OsString)],
-    ) -> Result<Self, String> {
+    ) -> Result<Self> {
         if !program.is_absolute() || !cwd.is_absolute() {
-            return Err("The add-on program and working directory must be absolute paths".into());
+            return Err(Error::new(
+                "The add-on program and working directory must be absolute paths",
+            ));
         }
         let program_wide = terminated(program.as_os_str())?;
         let cwd_wide = terminated(cwd.as_os_str())?;
@@ -58,7 +61,7 @@ impl AddonProcess {
         }
         command_line.push(0);
         if command_line.len() > 32_767 {
-            return Err("The add-on command line is too long".into());
+            return Err(Error::new("The add-on command line is too long"));
         }
         let environment = environment_block(environment)?;
 
@@ -134,7 +137,8 @@ impl AddonProcess {
             )
         };
         if created == 0 {
-            return Err(last_error("Start add-on"));
+            // The caller says what could not be started.
+            return Err(io::Error::last_os_error().into());
         }
         // CreateProcess succeeded, so both handles are owned and valid.
         let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess) };
@@ -152,11 +156,11 @@ impl AddonProcess {
         Ok(child)
     }
 
-    pub(super) fn id(&self) -> u32 {
+    pub(in crate::addons) fn id(&self) -> u32 {
         self.id
     }
 
-    pub(super) fn try_wait(&mut self) -> Result<Option<u32>, String> {
+    pub(in crate::addons) fn try_wait(&mut self) -> Result<Option<u32>> {
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => Ok(None),
             WAIT_OBJECT_0 => {
@@ -170,17 +174,17 @@ impl AddonProcess {
         }
     }
 
-    pub(super) fn terminate(&mut self) -> Result<(), String> {
+    pub(in crate::addons) fn terminate(&mut self) -> Result<()> {
         #[cfg(test)]
         if self.fail_termination {
-            return Err("Injected termination failure".into());
+            return Err(Error::new("Injected termination failure"));
         }
         if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0 {
             return Err(last_error("End add-on process tree"));
         }
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 2_000) } {
             WAIT_OBJECT_0 => Ok(()),
-            WAIT_TIMEOUT => Err("The add-on did not end after termination".into()),
+            WAIT_TIMEOUT => Err(Error::new("The add-on did not end after termination")),
             _ => Err(last_error("Wait for add-on termination")),
         }
     }
@@ -189,7 +193,7 @@ impl AddonProcess {
 // Closing `job` kills any descendants, even when the main process already exited.
 // All handles are non-inherited except the explicitly listed NUL stream handle.
 
-pub(super) fn random_token() -> Result<String, String> {
+pub(in crate::addons) fn random_token() -> Result<String> {
     let mut bytes = [0_u8; 32];
     let status = unsafe {
         BCryptGenRandom(
@@ -200,9 +204,9 @@ pub(super) fn random_token() -> Result<String, String> {
         )
     };
     if status < 0 {
-        return Err(format!(
+        return Err(Error::new(format!(
             "Generate add-on token: Windows status 0x{status:08x}"
-        ));
+        )));
     }
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut token = String::with_capacity(bytes.len() * 2);
@@ -219,7 +223,7 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn new(count: u32) -> Result<Self, String> {
+    fn new(count: u32) -> Result<Self> {
         let mut bytes = 0;
         unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
@@ -244,7 +248,7 @@ impl Attributes {
         self.storage.as_mut_ptr().cast()
     }
 
-    fn set(&mut self, kind: usize, handle: &HANDLE) -> Result<(), String> {
+    fn set(&mut self, kind: usize, handle: &HANDLE) -> Result<()> {
         if unsafe {
             UpdateProcThreadAttribute(
                 self.as_mut_ptr(),
@@ -271,7 +275,7 @@ impl Drop for Attributes {
     }
 }
 
-fn owned(handle: HANDLE, operation: &str) -> Result<OwnedHandle, String> {
+fn owned(handle: HANDLE, operation: &str) -> Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         Err(last_error(operation))
     } else {
@@ -280,26 +284,30 @@ fn owned(handle: HANDLE, operation: &str) -> Result<OwnedHandle, String> {
     }
 }
 
-fn last_error(operation: &str) -> String {
-    format!("{operation}: {}", io::Error::last_os_error())
+fn last_error(operation: &str) -> Error {
+    Error::new(format!("{operation}: {}", io::Error::last_os_error()))
 }
 
-fn terminated(value: &OsStr) -> Result<Vec<u16>, String> {
+fn terminated(value: &OsStr) -> Result<Vec<u16>> {
     let mut result: Vec<_> = value.encode_wide().collect();
     if result.contains(&0) {
-        return Err("An add-on process argument contains a NUL character".into());
+        return Err(contains_nul());
     }
     result.push(0);
     Ok(result)
 }
 
+fn contains_nul() -> Error {
+    Error::new("An add-on process argument contains a NUL character")
+}
+
 /// Quote one argument using the Windows C runtime's backslash/quote rules.
-fn quote_argument(argument: &OsStr) -> Result<Vec<u16>, String> {
+fn quote_argument(argument: &OsStr) -> Result<Vec<u16>> {
     let mut result = vec![b'"' as u16];
     let mut backslashes = 0;
     for value in argument.encode_wide() {
         match value {
-            0 => return Err("An add-on process argument contains a NUL character".into()),
+            0 => return Err(contains_nul()),
             92 => backslashes += 1,
             34 => {
                 result.extend(std::iter::repeat_n(92, backslashes * 2 + 1));
@@ -318,12 +326,14 @@ fn quote_argument(argument: &OsStr) -> Result<Vec<u16>, String> {
     Ok(result)
 }
 
-fn environment_block(overrides: &[(OsString, OsString)]) -> Result<Vec<u16>, String> {
+fn environment_block(overrides: &[(OsString, OsString)]) -> Result<Vec<u16>> {
     let mut entries: Vec<_> = std::env::vars_os().collect();
     for (key, value) in overrides {
         let name = key.to_string_lossy();
         if name.is_empty() || name.contains('=') || name.contains('\0') {
-            return Err("An add-on environment variable has an invalid name".into());
+            return Err(Error::new(
+                "An add-on environment variable has an invalid name",
+            ));
         }
         entries.retain(|(existing, _)| !existing.to_string_lossy().eq_ignore_ascii_case(&name));
         entries.push((key.clone(), value.clone()));
@@ -346,19 +356,12 @@ fn environment_block(overrides: &[(OsString, OsString)]) -> Result<Vec<u16>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addons::testing::{TestDir, child};
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
-    const CHILD_FLAG: &str = "BACKTRACKING_PROCESS_UNIT_TEST_CHILD";
-
-    #[test]
-    fn random_tokens_are_full_length_and_differ() {
-        let first = random_token().unwrap();
-        let second = random_token().unwrap();
-        assert_eq!(first.len(), 64);
-        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_ne!(first, second);
-    }
+    const HOST_FLAG: &str = "BACKTRACKING_PROCESS_UNIT_TEST_HOST";
 
     #[test]
     fn arguments_preserve_spaces_quotes_and_trailing_slashes() {
@@ -373,48 +376,28 @@ mod tests {
 
     #[test]
     fn environment_override_does_not_change_the_host() {
-        let before = std::env::var_os(CHILD_FLAG);
-        let block = environment_block(&[(CHILD_FLAG.into(), "isolated".into())]).unwrap();
+        let before = std::env::var_os(HOST_FLAG);
+        let block = environment_block(&[(HOST_FLAG.into(), "isolated".into())]).unwrap();
         let text = String::from_utf16(&block).unwrap();
-        assert!(text.contains(&format!("{CHILD_FLAG}=isolated\0")));
+        assert!(text.contains(&format!("{HOST_FLAG}=isolated\0")));
         assert!(text.ends_with("\0\0"));
-        assert_eq!(std::env::var_os(CHILD_FLAG), before);
+        assert_eq!(std::env::var_os(HOST_FLAG), before);
     }
 
-    fn child() -> AddonProcess {
-        let executable = std::env::current_exe().unwrap();
-        AddonProcess::launch(
-            &executable,
-            &[
-                "--exact".into(),
-                "addons::process::tests::helper_child".into(),
-                "--nocapture".into(),
-            ],
-            executable.parent().unwrap(),
-            &[(CHILD_FLAG.into(), "1".into())],
-        )
-        .unwrap()
-    }
-
+    /// Not a test by itself: the last test runs this program again as a host that crashes.
     #[test]
-    fn helper_child() {
-        match std::env::var(CHILD_FLAG).as_deref() {
-            Ok("crash-parent") => {
-                let directory = std::path::PathBuf::from(
-                    std::env::var_os("BACKTRACKING_PROCESS_UNIT_TEST_DIRECTORY").unwrap(),
-                );
-                let child = child();
-                std::fs::write(directory.join("child-pid"), child.id().to_string()).unwrap();
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !directory.join("crash-now").exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                // This exits without running AddonProcess's field destructors.
-                std::process::exit(31);
-            }
-            Ok(_) => std::thread::sleep(Duration::from_secs(120)),
-            Err(_) => {}
+    fn helper_host() {
+        let Some(directory) = std::env::var_os(HOST_FLAG).map(PathBuf::from) else {
+            return;
+        };
+        let child = child();
+        std::fs::write(directory.join("child-pid"), child.id().to_string()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !directory.join("crash-now").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
         }
+        // This exits without running AddonProcess's field destructors.
+        std::process::exit(31);
     }
 
     #[test]
@@ -440,35 +423,24 @@ mod tests {
 
     #[test]
     fn abrupt_host_exit_ends_the_addon() {
-        let directory = std::env::temp_dir().join(format!(
-            "backtracking-addon-crash-{}",
-            random_token().unwrap()
-        ));
-        std::fs::create_dir(&directory).unwrap();
+        let directory = TestDir::new();
         let executable = std::env::current_exe().unwrap();
         let parent = AddonProcess::launch(
             &executable,
             &[
                 "--exact".into(),
-                "addons::process::tests::helper_child".into(),
-                "--nocapture".into(),
+                "addons::process::windows::tests::helper_host".into(),
             ],
             executable.parent().unwrap(),
-            &[
-                (CHILD_FLAG.into(), "crash-parent".into()),
-                (
-                    "BACKTRACKING_PROCESS_UNIT_TEST_DIRECTORY".into(),
-                    directory.as_os_str().to_owned(),
-                ),
-            ],
+            &[(HOST_FLAG.into(), directory.0.as_os_str().to_owned())],
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let pid = loop {
-            if let Ok(contents) = std::fs::read_to_string(directory.join("child-pid")) {
-                if let Ok(pid) = contents.parse::<u32>() {
-                    break pid;
-                }
+            if let Ok(contents) = std::fs::read_to_string(directory.0.join("child-pid"))
+                && let Ok(pid) = contents.parse::<u32>()
+            {
+                break pid;
             }
             assert!(Instant::now() < deadline, "The child did not start");
             std::thread::sleep(Duration::from_millis(10));
@@ -482,7 +454,7 @@ mod tests {
             unsafe { WaitForSingleObject(child_process.as_raw_handle(), 0) },
             WAIT_TIMEOUT
         );
-        std::fs::write(directory.join("crash-now"), b"").unwrap();
+        std::fs::write(directory.0.join("crash-now"), b"").unwrap();
         assert_eq!(
             unsafe { WaitForSingleObject(parent.process.as_raw_handle(), 2_000) },
             WAIT_OBJECT_0
@@ -493,6 +465,5 @@ mod tests {
             unsafe { WaitForSingleObject(child_process.as_raw_handle(), 2_000) },
             WAIT_OBJECT_0
         );
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }

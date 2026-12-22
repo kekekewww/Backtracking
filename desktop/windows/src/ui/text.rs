@@ -22,6 +22,7 @@ pub(crate) enum ControlNote {
 pub(crate) trait Words: Copy {
     fn tr(self, english: &'static str) -> &'static str;
     fn tr_with(self, english: &'static str, values: &[(&str, &dyn Display)]) -> String;
+    fn reason(self, error: &backtracking_addon::Error) -> String;
 
     /// The tooltip of one of the two rows on top of a lane wider than stereo.
     fn pair_row(self, left: bool) -> &'static str {
@@ -386,6 +387,10 @@ impl Words for Language {
 
     fn tr_with(self, english: &'static str, values: &[(&str, &dyn Display)]) -> String {
         Language::tr_with(self, english, values)
+    }
+
+    fn reason(self, error: &backtracking_addon::Error) -> String {
+        crate::messages::reason(self, error)
     }
 }
 

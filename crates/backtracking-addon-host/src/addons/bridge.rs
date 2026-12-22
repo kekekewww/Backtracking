@@ -1,19 +1,41 @@
-//! Ported from desktop/windows/src/addons/bridge.rs at e9a4efc0d2918bccadeecf2c7e586b84ddd5a4f4.
-//! Shares the primary process's add-on host with additional capture windows.
+//! Shares the add-ons of the first window with additional capture windows, which are programs
+//! of their own.
 
-use std::io::{self, Read, Write};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Display;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use super::*;
+use backtracking_addon::package::PackageInfo;
+use backtracking_addon::protocol::HostMessage;
+use backtracking_addon::{Error, Result};
+use serde::{Deserialize, Serialize};
+
+use super::process::random_token;
+use super::worker::Command;
+use super::{
+    AddonAppearances, AddonHandle, AddonManager, AddonPositions, AddonReply, AddonSnapshot,
+    AddonState, InspectedPackage, Published, Shared, closing, files, lock, overloaded, stopped,
+};
 
 const ENDPOINT_FILE: &str = "addon-host-endpoint-v1.json";
+/// Changes with the messages, so that two versions of the app do not talk to each other.
+const VERSION: u32 = 2;
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_CLIENTS: usize = 32;
 const MAX_PROXY_COMMANDS: usize = 8;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(100);
+/// How often to look for a request, and how often while no other window sends any.
+const ACCEPT_INTERVAL: Duration = Duration::from_millis(10);
+const IDLE_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Endpoint {
@@ -50,12 +72,12 @@ enum ResponseData {
         cursor: u64,
         messages: Vec<AddonPositions>,
     },
-    Package(WirePackage),
-    Inspected(WirePackage, [u8; 32]),
+    Package(PackageInfo),
+    Inspected(InspectedPackage),
     Done,
 }
 
-type Response = Result<ResponseData, String>;
+type Response = Result<ResponseData>;
 
 #[derive(Serialize, Deserialize)]
 struct WireSnapshot {
@@ -63,39 +85,6 @@ struct WireSnapshot {
     snapshot: AddonSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     appearances: AddonAppearances,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WirePackage {
-    manifest: Manifest,
-    unpacked_size: u64,
-    entry_count: usize,
-    file_count: usize,
-    program: String,
-}
-
-impl From<PackageInfo> for WirePackage {
-    fn from(info: PackageInfo) -> Self {
-        Self {
-            manifest: info.manifest,
-            unpacked_size: info.unpacked_size,
-            entry_count: info.entry_count,
-            file_count: info.file_count,
-            program: info.program,
-        }
-    }
-}
-
-impl From<WirePackage> for PackageInfo {
-    fn from(info: WirePackage) -> Self {
-        Self {
-            manifest: info.manifest,
-            unpacked_size: info.unpacked_size,
-            entry_count: info.entry_count,
-            file_count: info.file_count,
-            program: info.program,
-        }
-    }
 }
 
 pub(super) struct Bridge {
@@ -106,13 +95,13 @@ pub(super) struct Bridge {
 }
 
 impl Bridge {
-    pub(super) fn start(root: &Path, handle: AddonHandle) -> Result<Self, String> {
+    pub(super) fn start(root: &Path, handle: AddonHandle) -> Result<Self> {
         ensure_no_primary(root)?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
         let endpoint = Endpoint {
-            version: 1,
-            port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+            version: VERSION,
+            port: listener.local_addr()?.port(),
             token: random_token()?,
         };
         let stopping = Arc::new(AtomicBool::new(false));
@@ -120,34 +109,32 @@ impl Bridge {
         let worker_token = endpoint.token.clone();
         let worker = thread::Builder::new()
             .name("add-on host bridge".into())
-            .spawn(move || serve(listener, handle, worker_token, worker_stopping))
-            .map_err(|e| e.to_string())?;
+            .spawn(move || serve(listener, handle, worker_token, worker_stopping))?;
         let bridge = Self {
             root: root.to_owned(),
             endpoint,
             stopping,
             worker: Some(worker),
         };
-        write_endpoint(root, &bridge.endpoint)?;
+        files::replace(root, ENDPOINT_FILE, &serde_json::to_vec(&bridge.endpoint)?)?;
         Ok(bridge)
     }
 }
 
-pub(super) fn ensure_no_primary(root: &Path) -> Result<(), String> {
-    if read_endpoint(root)
-        .and_then(|endpoint| exchange(&endpoint, WireCommand::Snapshot, None))
-        .is_ok()
-    {
-        Err("An add-on host is already running for this data folder".into())
-    } else {
-        Ok(())
+pub(super) fn ensure_no_primary(root: &Path) -> Result<()> {
+    if remote_snapshot(root, None).is_ok() {
+        return Err(Error::shown(
+            "Another Backtracking window already runs the add-ons",
+        ));
     }
+    Ok(())
 }
 
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
             let _ = worker.join();
         }
         if read_endpoint(&self.root).as_ref() == Ok(&self.endpoint) {
@@ -157,9 +144,9 @@ impl Drop for Bridge {
 }
 
 /// A proxy owns no add-on process and never sends host shutdown over the bridge.
-pub(super) fn connect(root: PathBuf) -> Result<AddonManager, String> {
+pub(super) fn connect(root: PathBuf) -> Result<AddonManager> {
     if !root.is_absolute() {
-        return Err("The add-on data root must be absolute".into());
+        return Err(Error::new("The add-on data root must be absolute"));
     }
     let WireSnapshot {
         snapshot,
@@ -176,8 +163,7 @@ pub(super) fn connect(root: PathBuf) -> Result<AddonManager, String> {
     let worker_shared = shared.clone();
     let worker = thread::Builder::new()
         .name("add-on host proxy".into())
-        .spawn(move || proxy(root, receiver, worker_shared))
-        .map_err(|e| e.to_string())?;
+        .spawn(move || proxy(root, receiver, worker_shared))?;
     Ok(AddonManager {
         handle: AddonHandle { commands, shared },
         worker: Some(worker),
@@ -188,10 +174,12 @@ pub(super) fn connect(root: PathBuf) -> Result<AddonManager, String> {
 fn serve(listener: TcpListener, handle: AddonHandle, token: String, stopping: Arc<AtomicBool>) {
     let active = Arc::new(AtomicUsize::new(0));
     let mut clients: Vec<JoinHandle<()>> = Vec::new();
+    let mut last_request = Instant::now();
     while !stopping.load(Ordering::Acquire) {
         reap(&mut clients);
         match listener.accept() {
             Ok((stream, address)) => {
+                last_request = Instant::now();
                 if !address.ip().is_loopback() {
                     continue;
                 }
@@ -218,10 +206,16 @@ fn serve(listener: TcpListener, handle: AddonHandle, token: String, stopping: Ar
                     clients.push(worker);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
+            // Dropping the bridge ends the wait.
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let idle = last_request.elapsed() > 10 * SNAPSHOT_INTERVAL;
+                thread::park_timeout(if idle {
+                    IDLE_ACCEPT_INTERVAL
+                } else {
+                    ACCEPT_INTERVAL
+                });
             }
-            Err(_) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => thread::park_timeout(Duration::from_millis(50)),
         }
     }
     for client in clients {
@@ -241,7 +235,7 @@ fn serve_client(mut stream: TcpStream, handle: &AddonHandle, token: &str, stoppi
     let response = (|| {
         let request: Request = read_json(&mut stream, NETWORK_TIMEOUT, Some(stopping))?;
         if !same_token(&request.token, token) {
-            return Err("The add-on host bridge rejected authentication".into());
+            return Err(Error::new("The add-on host bridge rejected authentication"));
         }
         dispatch(handle, request.command, stopping)
     })();
@@ -249,19 +243,13 @@ fn serve_client(mut stream: TcpStream, handle: &AddonHandle, token: &str, stoppi
 }
 
 fn dispatch(handle: &AddonHandle, command: WireCommand, stopping: &AtomicBool) -> Response {
-    match command {
+    let reply = match command {
         WireCommand::Snapshot => {
-            let (snapshot, appearances) = {
-                let current = handle.shared.lock_published();
-                (
-                    Arc::clone(&current.snapshot),
-                    Arc::clone(&current.appearances),
-                )
-            };
-            Ok(ResponseData::Snapshot(WireSnapshot {
+            let (snapshot, appearances) = handle.published();
+            return Ok(ResponseData::Snapshot(WireSnapshot {
                 snapshot: snapshot.as_ref().clone(),
                 appearances: appearances.as_ref().clone(),
-            }))
+            }));
         }
         WireCommand::Positions { after } => {
             let mut cursor = after;
@@ -270,26 +258,19 @@ fn dispatch(handle: &AddonHandle, command: WireCommand, stopping: &AtomicBool) -
                 .into_iter()
                 .map(|message| (*message).clone())
                 .collect();
-            Ok(ResponseData::Positions { cursor, messages })
+            return Ok(ResponseData::Positions { cursor, messages });
         }
-        WireCommand::Inspect(path) => await_reply(handle.inspect(path), stopping)
-            .map(|reviewed| ResponseData::Inspected(reviewed.info.into(), reviewed.identity)),
+        WireCommand::Inspect(path) => {
+            return await_reply(handle.inspect(path), stopping).map(ResponseData::Inspected);
+        }
         WireCommand::Install(path, identity) => {
-            await_reply(handle.install(path, identity), stopping)
-                .map(|info| ResponseData::Package(info.into()))
+            return await_reply(handle.install(path, identity), stopping)
+                .map(ResponseData::Package);
         }
-        WireCommand::Remove { id, delete_data } => {
-            await_reply(handle.remove(&id, delete_data), stopping).map(|()| ResponseData::Done)
-        }
-        WireCommand::Enabled { id, enabled } => {
-            await_reply(handle.set_enabled(&id, enabled), stopping).map(|()| ResponseData::Done)
-        }
-        WireCommand::Start(id) => {
-            await_reply(handle.start(&id), stopping).map(|()| ResponseData::Done)
-        }
-        WireCommand::Stop(id) => {
-            await_reply(handle.stop(&id), stopping).map(|()| ResponseData::Done)
-        }
+        WireCommand::Remove { id, delete_data } => handle.remove(&id, delete_data),
+        WireCommand::Enabled { id, enabled } => handle.set_enabled(&id, enabled),
+        WireCommand::Start(id) => handle.start(&id),
+        WireCommand::Stop(id) => handle.stop(&id),
         WireCommand::Send { id, message } => {
             if !matches!(
                 message,
@@ -299,49 +280,37 @@ fn dispatch(handle: &AddonHandle, command: WireCommand, stopping: &AtomicBool) -
                     | HostMessage::SelectFormat { .. }
                     | HostMessage::Transport { .. }
             ) {
-                return Err("This command is not available through the add-on bridge".into());
+                return Err(Error::new(
+                    "This command is not available through the add-on bridge",
+                ));
             }
-            message.validate().map_err(|e| e.to_string())?;
-            await_reply(
-                handle.request(|reply| Command::Send(id, message, reply)),
-                stopping,
-            )
-            .map(|()| ResponseData::Done)
+            message.validate()?;
+            handle.send(&id, message)
         }
         WireCommand::Clips(message) => {
             if !matches!(message, HostMessage::ClipExported { .. }) {
-                return Err("Expected a clip export notification".into());
+                return Err(Error::new("Expected a clip export notification"));
             }
-            message.validate().map_err(|e| e.to_string())?;
-            await_reply(
-                handle.request(|reply| Command::Clips(message, reply)),
-                stopping,
-            )
-            .map(|()| ResponseData::Done)
+            message.validate()?;
+            handle.request(|reply| Command::Clips(message, reply))
         }
-        WireCommand::ControlAllowed { id, allowed } => {
-            await_reply(handle.set_control_allowed(&id, allowed), stopping)
-                .map(|()| ResponseData::Done)
-        }
-    }
+        WireCommand::ControlAllowed { id, allowed } => handle.set_control_allowed(&id, allowed),
+    };
+    await_reply(reply, stopping).map(|()| ResponseData::Done)
 }
 
-fn await_reply<T>(reply: AddonReply<T>, stopping: &AtomicBool) -> Result<T, String> {
+fn await_reply<T>(reply: AddonReply<T>, stopping: &AtomicBool) -> Result<T> {
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         if stopping.load(Ordering::Acquire) {
-            return Err("The primary add-on host is closing".into());
+            return Err(closing());
         }
         if Instant::now() >= deadline {
-            return Err(
-                "The primary add-on host timed out; the operation may still complete".into(),
-            );
+            return Err(too_late());
         }
         match reply.recv_timeout(Duration::from_millis(50)) {
             Ok(result) => return result,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("The primary add-on host has stopped".into());
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(stopped()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -364,7 +333,7 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
             Ok(Command::Shutdown(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(command) => {
                 if pending.len() + queued.len() >= MAX_PROXY_COMMANDS {
-                    reject(command, "Too many add-on commands are pending".into());
+                    command.refuse(overloaded());
                 } else {
                     queued.push_back(command);
                 }
@@ -373,24 +342,24 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
         }
         // Commands keep the handle's FIFO order. Only their socket work runs
         // separately, so an install never blocks snapshot polling or repaints.
-        if pending.is_empty() {
-            if let Some(command) = queued.pop_front() {
-                let root = root.clone();
-                let stopping = stopping.clone();
-                let command = Arc::new(Mutex::new(Some(command)));
-                let worker_command = command.clone();
-                match thread::Builder::new()
-                    .name("add-on proxy request".into())
-                    .spawn(move || {
-                        if let Some(command) = worker_command.lock().unwrap().take() {
-                            forward(&root, command, &stopping);
-                        }
-                    }) {
-                    Ok(worker) => pending.push(worker),
-                    Err(error) => {
-                        if let Some(command) = command.lock().unwrap().take() {
-                            reject(command, error.to_string());
-                        }
+        if pending.is_empty()
+            && let Some(command) = queued.pop_front()
+        {
+            let root = root.clone();
+            let stopping = stopping.clone();
+            let command = Arc::new(Mutex::new(Some(command)));
+            let worker_command = command.clone();
+            match thread::Builder::new()
+                .name("add-on proxy request".into())
+                .spawn(move || {
+                    if let Some(command) = lock(&worker_command).take() {
+                        forward(&root, command, &stopping);
+                    }
+                }) {
+                Ok(worker) => pending.push(worker),
+                Err(error) => {
+                    if let Some(command) = lock(&command).take() {
+                        command.refuse(error.into());
                     }
                 }
             }
@@ -402,11 +371,7 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
                     appearances,
                 }) => {
                     // The remote revision can reset when the primary restarts.
-                    shared.publish(
-                        snapshot.addons,
-                        snapshot.error.as_deref(),
-                        appearances.iter(),
-                    );
+                    shared.publish(snapshot.addons, snapshot.error.as_ref(), appearances.iter());
                     if let Ok((cursor, messages)) = remote_positions(
                         &root,
                         position_cursor,
@@ -414,16 +379,14 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
                         Some(&stopping),
                     ) {
                         position_cursor = cursor;
-                        let mut journal =
-                            shared.positions.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut journal = lock(&shared.positions);
                         for message in messages {
                             journal.push(message);
                         }
                     }
                 }
-                Err(error) => {
-                    let mut addons = shared.lock_published().snapshot.addons.clone();
-                    let reason = format!("Cannot reach the primary add-on host: {error}");
+                Err(reason) => {
+                    let mut addons = lock(&shared.published).snapshot.addons.clone();
                     for addon in &mut addons {
                         addon.state = AddonState::Stopped;
                         addon.pid = None;
@@ -439,7 +402,7 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
     }
     stopping.store(true, Ordering::Release);
     for command in queued {
-        reject(command, "The add-on host proxy is closing".into());
+        command.refuse(closing());
     }
     for worker in pending {
         let _ = worker.join();
@@ -447,115 +410,51 @@ fn proxy(root: PathBuf, receiver: mpsc::Receiver<Command>, shared: Arc<Shared>) 
 }
 
 fn forward(root: &Path, command: Command, stopping: &AtomicBool) {
-    match command {
+    let ask = |command| exchange(&read_endpoint(root)?, command, Some(stopping));
+    let (command, reply) = match command {
         Command::Inspect(path, reply) => {
-            let result = read_endpoint(root).and_then(|endpoint| {
-                exchange(&endpoint, WireCommand::Inspect(path), Some(stopping))
+            let _ = reply.send(match ask(WireCommand::Inspect(path)) {
+                Ok(ResponseData::Inspected(inspected)) => Ok(inspected),
+                other => Err(unexpected(other)),
             });
-            let _ = reply.send(result.and_then(|response| match response {
-                ResponseData::Inspected(info, identity) => Ok(InspectedPackage {
-                    info: info.into(),
-                    identity,
-                }),
-                _ => Err("The primary add-on host returned an unexpected reply".into()),
-            }));
+            return;
         }
         Command::Install(path, identity, reply) => {
-            let _ = reply.send(request_package(
-                root,
-                WireCommand::Install(path, identity),
-                stopping,
-            ));
+            let _ = reply.send(match ask(WireCommand::Install(path, identity)) {
+                Ok(ResponseData::Package(info)) => Ok(info),
+                other => Err(unexpected(other)),
+            });
+            return;
         }
-        Command::Remove(id, delete_data, reply) => {
-            let _ = reply.send(request_done(
-                root,
-                WireCommand::Remove { id, delete_data },
-                stopping,
-            ));
-        }
-        Command::Enabled(id, enabled, reply) => {
-            let _ = reply.send(request_done(
-                root,
-                WireCommand::Enabled { id, enabled },
-                stopping,
-            ));
-        }
-        Command::Start(id, reply) => {
-            let _ = reply.send(request_done(root, WireCommand::Start(id), stopping));
-        }
-        Command::Stop(id, reply) => {
-            let _ = reply.send(request_done(root, WireCommand::Stop(id), stopping));
-        }
-        Command::Send(id, message, reply) => {
-            let _ = reply.send(request_done(
-                root,
-                WireCommand::Send { id, message },
-                stopping,
-            ));
-        }
-        Command::Clips(message, reply) => {
-            let _ = reply.send(request_done(root, WireCommand::Clips(message), stopping));
-        }
-        Command::Error(error, reply) => {
-            let _ = reply.send(Err(error));
-        }
+        Command::Remove(id, delete_data, reply) => (WireCommand::Remove { id, delete_data }, reply),
+        Command::Enabled(id, enabled, reply) => (WireCommand::Enabled { id, enabled }, reply),
+        Command::Start(id, reply) => (WireCommand::Start(id), reply),
+        Command::Stop(id, reply) => (WireCommand::Stop(id), reply),
+        Command::Send(id, message, reply) => (WireCommand::Send { id, message }, reply),
+        Command::Clips(message, reply) => (WireCommand::Clips(message), reply),
         Command::ControlAllowed(id, allowed, reply) => {
-            let _ = reply.send(request_done(
-                root,
-                WireCommand::ControlAllowed { id, allowed },
-                stopping,
-            ));
+            (WireCommand::ControlAllowed { id, allowed }, reply)
         }
         // Control requests are carried out by the primary window, which answers them itself.
-        Command::ControlReply { .. } | Command::Shutdown(_) => {}
-    }
+        Command::ControlReply { .. } | Command::Shutdown(_) => return,
+    };
+    let _ = reply.send(match ask(command) {
+        Ok(ResponseData::Done) => Ok(()),
+        other => Err(unexpected(other)),
+    });
 }
 
-fn reject(command: Command, error: String) {
-    match command {
-        Command::Inspect(_, reply) => {
-            let _ = reply.send(Err(error));
-        }
-        Command::Install(_, _, reply) => {
-            let _ = reply.send(Err(error));
-        }
-        Command::Remove(_, _, reply)
-        | Command::Enabled(_, _, reply)
-        | Command::Start(_, reply)
-        | Command::Stop(_, reply)
-        | Command::Send(_, _, reply)
-        | Command::Clips(_, reply)
-        | Command::Error(_, reply)
-        | Command::ControlAllowed(_, _, reply) => {
-            let _ = reply.send(Err(error));
-        }
-        Command::ControlReply { .. } | Command::Shutdown(_) => {}
-    }
+/// The refusal in a response, or what is wrong with one of another kind.
+fn unexpected(response: Response) -> Error {
+    response
+        .err()
+        .unwrap_or_else(|| Error::new("The add-on host returned an unexpected reply"))
 }
 
-fn request_package(
-    root: &Path,
-    command: WireCommand,
-    stopping: &AtomicBool,
-) -> Result<PackageInfo, String> {
-    match exchange(&read_endpoint(root)?, command, Some(stopping))? {
-        ResponseData::Package(info) => Ok(info.into()),
-        _ => Err("The primary add-on host returned an unexpected reply".into()),
-    }
-}
-
-fn request_done(root: &Path, command: WireCommand, stopping: &AtomicBool) -> Result<(), String> {
-    match exchange(&read_endpoint(root)?, command, Some(stopping))? {
-        ResponseData::Done => Ok(()),
-        _ => Err("The primary add-on host returned an unexpected reply".into()),
-    }
-}
-
-fn remote_snapshot(root: &Path, stopping: Option<&AtomicBool>) -> Result<WireSnapshot, String> {
-    match exchange(&read_endpoint(root)?, WireCommand::Snapshot, stopping)? {
-        ResponseData::Snapshot(snapshot) => Ok(snapshot),
-        _ => Err("The primary add-on host returned an unexpected snapshot".into()),
+fn remote_snapshot(root: &Path, stopping: Option<&AtomicBool>) -> Result<WireSnapshot> {
+    match exchange(&read_endpoint(root)?, WireCommand::Snapshot, stopping) {
+        Ok(ResponseData::Snapshot(snapshot)) => Ok(snapshot),
+        other => Err(unexpected(other)),
     }
 }
 
@@ -564,24 +463,24 @@ fn remote_positions(
     mut after: u64,
     primary: &mut Option<String>,
     stopping: Option<&AtomicBool>,
-) -> Result<(u64, Vec<AddonPositions>), String> {
+) -> Result<(u64, Vec<AddonPositions>)> {
     let endpoint = read_endpoint(root)?;
     if primary.as_deref() != Some(endpoint.token.as_str()) {
         after = 0;
     }
-    match exchange(&endpoint, WireCommand::Positions { after }, stopping)? {
-        ResponseData::Positions { cursor, messages } => {
+    match exchange(&endpoint, WireCommand::Positions { after }, stopping) {
+        Ok(ResponseData::Positions { cursor, messages }) => {
             *primary = Some(endpoint.token);
             Ok((cursor, messages))
         }
-        _ => Err("The primary add-on host returned unexpected positions".into()),
+        other => Err(unexpected(other)),
     }
 }
 
 fn exchange(endpoint: &Endpoint, command: WireCommand, stopping: Option<&AtomicBool>) -> Response {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))
-        .map_err(|e| e.to_string())?;
+    let mut stream =
+        TcpStream::connect_timeout(&address, Duration::from_millis(500)).map_err(unreachable)?;
     let timeout = if matches!(
         command,
         WireCommand::Snapshot | WireCommand::Positions { .. }
@@ -603,13 +502,8 @@ fn exchange(endpoint: &Endpoint, command: WireCommand, stopping: Option<&AtomicB
 }
 
 fn reap(workers: &mut Vec<JoinHandle<()>>) {
-    let mut index = 0;
-    while index < workers.len() {
-        if workers[index].is_finished() {
-            let _ = workers.swap_remove(index).join();
-        } else {
-            index += 1;
-        }
+    for worker in workers.extract_if(.., |worker| worker.is_finished()) {
+        let _ = worker.join();
     }
 }
 
@@ -624,65 +518,40 @@ fn same_token(given: &str, expected: &str) -> bool {
         == 0
 }
 
-fn read_endpoint(root: &Path) -> Result<Endpoint, String> {
-    let file = File::open(root.join(ENDPOINT_FILE))
-        .map_err(|e| format!("The primary add-on host is not available: {e}"))?;
+fn read_endpoint(root: &Path) -> Result<Endpoint> {
     let mut bytes = Vec::new();
-    file.take(4097)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 4096 {
-        return Err("The add-on host endpoint file is too large".into());
-    }
-    let endpoint: Endpoint = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if endpoint.version != 1
-        || endpoint.port == 0
-        || endpoint.token.len() != 64
-        || !endpoint
-            .token
-            .bytes()
-            .all(|value| value.is_ascii_hexdigit())
-    {
-        return Err("The add-on host endpoint file is invalid".into());
-    }
-    Ok(endpoint)
-}
-
-fn write_endpoint(root: &Path, endpoint: &Endpoint) -> Result<(), String> {
-    let temporary = root.join(format!(".{ENDPOINT_FILE}-{}.tmp", random_token()?));
-    let bytes = serde_json::to_vec(endpoint).map_err(|e| e.to_string())?;
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .mode(0o600)
-            .create_new(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, root.join(ENDPOINT_FILE))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result.map_err(|e| format!("Cannot publish the add-on host endpoint: {e}"))
+    File::open(root.join(ENDPOINT_FILE))
+        .and_then(|file| file.take(4097).read_to_end(&mut bytes))
+        .map_err(unreachable)?;
+    serde_json::from_slice(&bytes)
+        .ok()
+        .filter(|endpoint: &Endpoint| {
+            endpoint.version == VERSION
+                && endpoint.port != 0
+                && endpoint.token.len() == 64
+                && endpoint
+                    .token
+                    .bytes()
+                    .all(|value| value.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| unreachable("it is another version of the app"))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(
     stream: &mut TcpStream,
     timeout: Duration,
     stopping: Option<&AtomicBool>,
-) -> Result<T, String> {
+) -> Result<T> {
     let deadline = Instant::now() + timeout;
     let mut header = [0_u8; 4];
     read_bytes(stream, &mut header, deadline, stopping)?;
     let length = u32::from_le_bytes(header) as usize;
     if length == 0 || length > MAX_FRAME {
-        return Err("The add-on bridge message exceeds its size limit".into());
+        return Err(too_long());
     }
     let mut bytes = vec![0; length];
     read_bytes(stream, &mut bytes, deadline, stopping)?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid add-on bridge message: {e}"))
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn write_json<T: Serialize>(
@@ -690,30 +559,15 @@ fn write_json<T: Serialize>(
     value: &T,
     timeout: Duration,
     stopping: Option<&AtomicBool>,
-) -> Result<(), String> {
-    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
     if bytes.len() > MAX_FRAME {
-        return Err("The add-on bridge message exceeds its size limit".into());
+        return Err(too_long());
     }
     let deadline = Instant::now() + timeout;
-    write_bytes(
-        stream,
-        &(bytes.len() as u32).to_le_bytes(),
-        deadline,
-        stopping,
-    )?;
+    let length = (bytes.len() as u32).to_le_bytes();
+    write_bytes(stream, &length, deadline, stopping)?;
     write_bytes(stream, &bytes, deadline, stopping)
-}
-
-fn remaining(deadline: Instant, stopping: Option<&AtomicBool>) -> Result<Duration, String> {
-    if stopping.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err("The add-on bridge is closing".into());
-    }
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err("The add-on bridge request timed out; the operation may still complete".into());
-    }
-    Ok(remaining.min(Duration::from_millis(100)))
 }
 
 fn read_bytes(
@@ -721,22 +575,14 @@ fn read_bytes(
     mut bytes: &mut [u8],
     deadline: Instant,
     stopping: Option<&AtomicBool>,
-) -> Result<(), String> {
+) -> Result<()> {
     while !bytes.is_empty() {
-        stream
-            .set_read_timeout(Some(remaining(deadline, stopping)?))
-            .map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(remaining(deadline, stopping)?))?;
         match stream.read(bytes) {
-            Ok(0) => return Err("The primary add-on host closed the connection".into()),
+            Ok(0) => return Err(unreachable("it closed the connection")),
             Ok(count) => bytes = &mut bytes[count..],
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                ) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) if waits(&error) => {}
+            Err(error) => return Err(unreachable(error)),
         }
     }
     Ok(())
@@ -747,52 +593,63 @@ fn write_bytes(
     mut bytes: &[u8],
     deadline: Instant,
     stopping: Option<&AtomicBool>,
-) -> Result<(), String> {
+) -> Result<()> {
     while !bytes.is_empty() {
-        stream
-            .set_write_timeout(Some(remaining(deadline, stopping)?))
-            .map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(remaining(deadline, stopping)?))?;
         match stream.write(bytes) {
-            Ok(0) => return Err("The add-on bridge could not send its message".into()),
+            Ok(0) => return Err(unreachable("it closed the connection")),
             Ok(count) => bytes = &bytes[count..],
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                ) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) if waits(&error) => {}
+            Err(error) => return Err(unreachable(error)),
         }
     }
     Ok(())
 }
 
+fn waits(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+    )
+}
+
+/// How long the next read or write may block, which is short enough to end soon.
+fn remaining(deadline: Instant, stopping: Option<&AtomicBool>) -> Result<Duration> {
+    if stopping.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(closing());
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(too_late());
+    }
+    Ok(remaining.min(Duration::from_millis(100)))
+}
+
+fn unreachable(reason: impl Display) -> Error {
+    Error::shown_with(
+        "The Backtracking window that runs the add-ons cannot be reached ({reason})",
+        &[("reason", &reason)],
+    )
+}
+
+fn too_late() -> Error {
+    Error::shown("The add-ons did not answer in time. What you asked for may still happen.")
+}
+
+fn too_long() -> Error {
+    Error::new("The add-on bridge message exceeds its size limit")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{TestDir, info};
     use super::*;
-
-    struct Directory(PathBuf);
-    impl Directory {
-        fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("backtracking-bridge-{}", random_token().unwrap()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use backtracking_addon::manifest::Capability;
+    use backtracking_addon::protocol::ChannelPosition;
 
     fn wait_for(handle: &AddonHandle, predicate: impl Fn(&AddonSnapshot) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if predicate(&handle.snapshot()) {
-                return;
-            }
+        while !predicate(&handle.snapshot()) {
             assert!(
                 Instant::now() < deadline,
                 "Timed out waiting for proxy state"
@@ -803,38 +660,15 @@ mod tests {
 
     fn fake_host() -> (AddonHandle, mpsc::Receiver<Command>) {
         let (commands, receiver) = mpsc::channel();
-        let source = Source {
-            id: "main".into(),
-            name: "Test source".into(),
-            sender: "abc-123".into(),
-            formats: vec![backtracking_addon::protocol::Format {
-                id: "stereo".into(),
-                label: "Stereo".into(),
-            }],
-            format: "stereo".into(),
-            groups: None,
-            transport: None,
-        };
-        let snapshot = AddonSnapshot {
-            revision: 8,
-            error: None,
-            addons: vec![AddonInfo {
-                id: "com.example.test".into(),
-                manifest: None,
-                enabled: true,
-                state: AddonState::Running,
-                pid: Some(123),
-                message: None,
-                sources: vec![source],
-                settings: Vec::new(),
-                actions: Vec::new(),
-                control_allowed: false,
-                control_asked: false,
-            }],
-        };
+        let mut addon = info(vec![Capability::Source]);
+        addon.pid = Some(123);
         let shared = Arc::new(Shared {
             published: Mutex::new(Published {
-                snapshot: Arc::new(snapshot),
+                snapshot: Arc::new(AddonSnapshot {
+                    revision: 8,
+                    error: None,
+                    addons: vec![addon],
+                }),
                 ..Published::default()
             }),
             ..Shared::default()
@@ -842,39 +676,39 @@ mod tests {
         (AddonHandle { commands, shared }, receiver)
     }
 
+    fn move_object(handle: &AddonHandle, time: u64) {
+        lock(&handle.shared.positions).push(AddonPositions {
+            sequence: 0,
+            addon_id: "com.example.test".into(),
+            source_id: "main".into(),
+            time,
+            channels: vec![ChannelPosition::new(2, -0.5, 0.8, 0.0)],
+        });
+    }
+
+    fn next_positions(handle: &AddonHandle, cursor: &mut u64) -> Vec<Arc<AddonPositions>> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let messages = handle.positions_since(cursor);
+            if !messages.is_empty() {
+                return messages;
+            }
+            assert!(Instant::now() < deadline, "Timed out waiting for positions");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn proxy_delivers_positions_to_independent_readers_without_changing_snapshot() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let (primary_handle, _commands) = fake_host();
         let primary = Bridge::start(&root.0, primary_handle.clone()).unwrap();
         let secondary = connect(root.0.clone()).unwrap();
-        let revision = secondary.handle().snapshot().revision;
-        primary_handle
-            .shared
-            .positions
-            .lock()
-            .unwrap()
-            .push(AddonPositions {
-                sequence: 0,
-                addon_id: "com.example.test".into(),
-                source_id: "main".into(),
-                time: 123_000_000,
-                channels: vec![ChannelPosition::new(2, -0.5, 0.8, 0.0)],
-            });
         let handle = secondary.handle();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let revision = handle.snapshot().revision;
+        move_object(&primary_handle, 123_000_000);
         let mut a = 0;
-        let first = loop {
-            let messages = handle.positions_since(&mut a);
-            if !messages.is_empty() {
-                break messages;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Timed out waiting for bridged positions"
-            );
-            thread::sleep(Duration::from_millis(10));
-        };
+        let first = next_positions(&handle, &mut a);
         let mut b = 0;
         let second = handle.positions_since(&mut b);
         assert_eq!(first, second);
@@ -886,46 +720,36 @@ mod tests {
         assert_eq!(primary_handle.positions_since(&mut primary_cursor).len(), 1);
         drop(primary);
         let (restarted_handle, _restarted_commands) = fake_host();
-        restarted_handle
-            .shared
-            .positions
-            .lock()
-            .unwrap()
-            .push(AddonPositions {
-                sequence: 0,
-                addon_id: "com.example.test".into(),
-                source_id: "main".into(),
-                time: 456_000_000,
-                channels: vec![ChannelPosition::new(2, 0.5, 0.8, 0.0)],
-            });
+        move_object(&restarted_handle, 456_000_000);
         let _restarted = Bridge::start(&root.0, restarted_handle).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let messages = handle.positions_since(&mut a);
-            if let Some(message) = messages.last() {
-                assert_eq!(message.time, 456_000_000);
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Timed out waiting for restarted host's positions"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        let messages = next_positions(&handle, &mut a);
+        assert_eq!(messages.last().unwrap().time, 456_000_000);
     }
 
     #[test]
     fn proxy_reads_snapshots_forwards_commands_and_does_not_stop_primary() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let broken = root.0.join("addons/com.example.broken");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("addon.json"), b"not json").unwrap();
         let primary = AddonManager::new(root.0.clone(), "test").unwrap();
         let secondary = connect(root.0.clone()).unwrap();
         let handle = secondary.handle();
+        // A reason comes through in its parts, so that this window can translate it.
         wait_for(&handle, |snapshot| {
-            snapshot.addon("com.example.broken").is_some()
+            snapshot
+                .addon("com.example.broken")
+                .is_some_and(|addon| match &addon.state {
+                    AddonState::BrokenPackage(reason) => reason.text().contains("{reason}"),
+                    _ => false,
+                })
         });
+        let refusal = handle
+            .set_enabled("com.example.broken", true)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err();
+        assert!(refusal.text().contains("package is broken"), "{refusal}");
         assert!(
             handle
                 .install(root.0.join("missing.btaddon"), [0; 32])
@@ -944,11 +768,15 @@ mod tests {
         assert!(remote_snapshot(&root.0, None).is_ok());
         drop(primary);
         assert!(!root.0.join(ENDPOINT_FILE).exists());
+        let reason = AddonManager::connect_existing(root.0.clone())
+            .err()
+            .unwrap();
+        assert!(reason.text().contains("cannot be reached"), "{reason}");
     }
 
     #[test]
     fn proxy_reports_primary_disappearance_and_clears_running_state() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let (primary_handle, _commands) = fake_host();
         let primary = Bridge::start(&root.0, primary_handle.clone()).unwrap();
         let secondary = connect(root.0.clone()).unwrap();
@@ -981,7 +809,7 @@ mod tests {
 
     #[test]
     fn proxy_keeps_command_order_while_snapshots_and_callbacks_continue() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let (primary_handle, commands) = fake_host();
         let _primary = Bridge::start(&root.0, primary_handle.clone()).unwrap();
         let secondary = connect(root.0.clone()).unwrap();
@@ -1001,7 +829,7 @@ mod tests {
         assert!(commands.recv_timeout(Duration::from_millis(150)).is_err());
         let mut changed = primary_handle.snapshot().as_ref().clone();
         changed.addons[0].sources[0].name = "Updated source".into();
-        primary_handle.shared.lock_published().snapshot = Arc::new(changed);
+        lock(&primary_handle.shared.published).snapshot = Arc::new(changed);
         wait_for(&handle, |snapshot| {
             snapshot.addons[0].sources[0].name == "Updated source"
         });
@@ -1024,7 +852,7 @@ mod tests {
 
     #[test]
     fn bridge_rejects_wrong_token_and_internal_protocol_messages() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let _primary = AddonManager::new(root.0.clone(), "test").unwrap();
         let endpoint = read_endpoint(&root.0).unwrap();
         let mut wrong = endpoint.clone();
@@ -1042,11 +870,18 @@ mod tests {
             .is_err()
         );
         assert!(exchange(&endpoint, WireCommand::Clips(HostMessage::Quit), None).is_err());
+        // The windows of two versions of the app keep apart.
+        let mut older = endpoint;
+        older.version = 1;
+        let older = serde_json::to_vec(&older).unwrap();
+        fs::write(root.0.join(ENDPOINT_FILE), older).unwrap();
+        let refusal = read_endpoint(&root.0).unwrap_err();
+        assert!(refusal.to_string().contains("another version"), "{refusal}");
     }
 
     #[test]
     fn bridge_rejects_oversized_frames_before_reading_payloads() {
-        let root = Directory::new();
+        let root = TestDir::new();
         let _primary = AddonManager::new(root.0.clone(), "test").unwrap();
         let endpoint = read_endpoint(&root.0).unwrap();
         let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).unwrap();

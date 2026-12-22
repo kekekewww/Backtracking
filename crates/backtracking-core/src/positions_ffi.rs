@@ -13,7 +13,7 @@ pub struct BtPositionKey {
     size: f64,
     gain: f64,
 }
-// Mirrors PositionTimeline in desktop/windows/src/addons/position_timeline.rs
+// Mirrors PositionTimeline in desktop/windows/src/position_timeline.rs
 // at e9a4efc0d2918bccadeecf2c7e586b84ddd5a4f4.
 const TRACK_BYTES: usize = 6 * 1024 * 1024;
 

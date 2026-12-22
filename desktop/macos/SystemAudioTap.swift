@@ -1754,7 +1754,7 @@ final class SystemAudioTap {
         case "stopping": return tr("The add-on is stopping")
         case "stopped": return tr("The add-on is stopped")
         case "not_responding": return tr("The add-on is not responding")
-        default: return tr("The add-on is not available: {reason}", ["reason": addon.reason ?? addon.state])
+        default: return tr("The add-on is not available: {reason}", ["reason": addon.reason?.shown ?? addon.state])
         }
     }
 

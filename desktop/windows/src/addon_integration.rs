@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +11,7 @@ use backtracking_core::{ChannelRoute, Fades, PositionKey, TakeLabel, WavExportPr
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-use crate::addons::{AddonHandle, AddonManager, AddonState};
+use crate::addons::{AddonHandle, AddonManager, AddonReply, AddonState};
 use crate::clip_export::{ExportOptions, RowExport, export_rows};
 use crate::controller::{CaptureSource, Controller, EditSnapshot, SourceSettings};
 use crate::preferences::WideExportMode;
@@ -184,7 +183,7 @@ fn real_addon_installs_captures_surround_exports_and_stops() {
     eprintln!("{log}");
 }
 
-fn command<T>(reply: mpsc::Receiver<Result<T, String>>) -> T {
+fn command<T>(reply: AddonReply<T>) -> T {
     reply
         .recv_timeout(Duration::from_secs(8))
         .expect("manager command timed out")
@@ -228,7 +227,7 @@ fn test_tone_child() {
     );
     let package = PathBuf::from(std::env::var_os(CHILD_PACKAGE).expect("isolated test package"));
     let root = local.join("Backtracking");
-    let manager = AddonManager::new(root.clone()).unwrap();
+    let manager = AddonManager::new(root.clone(), env!("CARGO_PKG_VERSION")).unwrap();
     let handle = manager.handle();
     let reviewed = command(handle.inspect(package.clone()));
     let installed = command(handle.install(package.clone(), reviewed.identity));
@@ -515,7 +514,7 @@ fn test_tone_child() {
     wait_running(&handle, "5.1");
     drop(manager);
 
-    let restored = AddonManager::new(root.clone()).unwrap();
+    let restored = AddonManager::new(root.clone(), env!("CARGO_PKG_VERSION")).unwrap();
     let restored_handle = restored.handle();
     wait_for(
         || {
@@ -543,7 +542,7 @@ fn test_tone_child() {
     );
     // Dropping an enabled manager stops its process but leaves the preference enabled.
     drop(restored);
-    let restarted = AddonManager::new(root).unwrap();
+    let restarted = AddonManager::new(root, env!("CARGO_PKG_VERSION")).unwrap();
     let restarted_handle = restarted.handle();
     wait_running(&restarted_handle, "5.1");
     let before_toggle = restarted_handle

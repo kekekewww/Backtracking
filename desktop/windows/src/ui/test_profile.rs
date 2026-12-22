@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 use backtracking_addon::package;
 use backtracking_core::{ChannelRoute, SenderEndpoint, capture_clock_ns};
 
-use crate::addons::{AddonManager, AddonState};
+use crate::addons::{AddonManager, AddonReply, AddonState};
 use crate::controller::{CaptureSource, SourceSettings};
 use crate::preferences::{Key, Preferences, serialize_lanes, serialize_sources};
 
@@ -326,9 +326,9 @@ fn seed_test_profile() {
         fs::write(broken.join("addon.json"), "{ \"contract\": 1, \"id\": ").unwrap();
     }
 
-    let manager = AddonManager::new(root.clone()).unwrap();
+    let manager = AddonManager::new(root.clone(), env!("CARGO_PKG_VERSION")).unwrap();
     let handle = manager.handle();
-    fn reply<T>(reply: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+    fn reply<T>(reply: AddonReply<T>) -> T {
         reply
             .recv_timeout(Duration::from_secs(15))
             .expect("add-on manager answers")

@@ -1,5 +1,6 @@
-use crate::addons::{AddonHandle, AddonReply};
+use crate::addons::{self, AddonHandle, AddonReply};
 use backtracking_addon::{
+    Error, Result,
     package::PackageInfo,
     protocol::{ControlError, ControlResult, TransportCommand},
 };
@@ -78,18 +79,18 @@ pub(crate) enum Request {
         ticket: u64,
     },
 }
-pub(crate) type Pending = Box<dyn FnMut() -> Option<Result<Value, String>>>;
+pub(crate) type Pending = Box<dyn FnMut() -> Option<Result<Value>>>;
 fn reply<T: 'static>(rx: AddonReply<T>, convert: impl Fn(T) -> Value + 'static) -> Pending {
     Box::new(move || match rx.try_recv() {
         Ok(v) => Some(v.map(&convert)),
         Err(std::sync::mpsc::TryRecvError::Empty) => None,
-        Err(_) => Some(Err("The add-on manager has stopped".into())),
+        Err(_) => Some(Err(addons::stopped())),
     })
 }
 fn summary(info: PackageInfo) -> Value {
     json!({"manifest":info.manifest,"program":info.program,"entry_count":info.entry_count,"file_count":info.file_count,"unpacked_size":info.unpacked_size})
 }
-pub(crate) fn dispatch(h: &AddonHandle, request: Request) -> Result<Pending, String> {
+pub(crate) fn dispatch(h: &AddonHandle, request: Request) -> Result<Pending> {
     use Request::*;
     let result = match request {
         Inspect { path } => {
@@ -111,7 +112,7 @@ pub(crate) fn dispatch(h: &AddonHandle, request: Request) -> Result<Pending, Str
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             {
-                return Err("Invalid package review id".into());
+                return Err(Error::new("Invalid package review id"));
             }
             let mut hash = [0u8; 32];
             for (i, byte) in hash.iter_mut().enumerate() {
@@ -140,7 +141,7 @@ pub(crate) fn dispatch(h: &AddonHandle, request: Request) -> Result<Pending, Str
             frames,
         } => h.clip_exported(files, sample_rate, frames),
         TakeControl | PositionsSince { .. } | ControlReply { .. } | TakeResult { .. } => {
-            return Err("Invalid queued command".into());
+            return Err(Error::new("Invalid queued command"));
         }
     };
     Ok(reply(result, |()| Value::Null))
