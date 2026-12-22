@@ -248,8 +248,8 @@ pub struct HeardRows {
     pub group: Option<PairGroup>,
     /// The channels, or `None` for the whole group, or the whole mono or stereo lane.
     pub channels: Option<Vec<usize>>,
-    /// Whether they are objects, which go where their positions put them.
-    pub positioned: bool,
+    /// Whether the positions held with them move them: in all but an L/R pair in stereo.
+    pub moves: bool,
 }
 
 /// What one lane of a clip writes. There is one for each lane while the clip is written.
@@ -273,7 +273,7 @@ enum LaneFiles<'a> {
 
 impl ClipLane<'_> {
     /// What a preview plays of this lane, which is at `place` in the clip.
-    fn heard(&self, place: usize) -> Option<Vec<HeardRows>> {
+    fn heard(&self, place: usize, pair_binaural: bool) -> Option<Vec<HeardRows>> {
         let Some(rows) = &self.rows else {
             return Some(Vec::new());
         };
@@ -283,28 +283,34 @@ impl ClipLane<'_> {
                 lane: place,
                 group: None,
                 channels: rows.side(width)?.map(|side| vec![side]),
-                positioned: false,
+                moves: false,
             }]);
         }
-        let part = |group: &LaneGroup, channels: Option<Vec<usize>>| {
+        let part = |group: &LaneGroup, channels: Option<Vec<usize>>, moves: bool| {
             Some(HeardRows {
                 lane: place,
                 group: Some(group.pair()?),
                 channels,
-                positioned: group.positioned,
+                moves,
             })
         };
-        let Some(chosen) = rows.channels(width)? else {
-            let shown = group_on_show(self.groups, self.shown, width);
-            return Some(vec![part(&shown, None)?]);
-        };
+        let speakers = group_of_pair(self.groups, width);
         let mut parts = Vec::new();
+        let Some(chosen) = rows.channels(width)? else {
+            // The pair too, unless it is made from the channels on show.
+            let shown = group_on_show(self.groups, self.shown, width);
+            let mut on_show = shown.channels.clone();
+            if !on_show.any(|channel| speakers.channels.contains(&channel)) {
+                parts.push(part(&speakers, None, pair_binaural)?);
+            }
+            parts.push(part(&shown, None, true)?);
+            return Some(parts);
+        };
         let mut left = chosen.to_vec();
         if rows.pair {
             // The pair sounds all the channels it is made from, those chosen with it too.
-            let speakers = group_of_pair(self.groups, width);
             left.retain(|channel| !speakers.channels.contains(channel));
-            parts.push(part(&speakers, None)?);
+            parts.push(part(&speakers, None, pair_binaural)?);
         }
         let every_channel = LaneGroup::numbered("", "", width);
         let fitting = self.groups.iter().filter(|group| group.fits(width));
@@ -314,7 +320,7 @@ impl ClipLane<'_> {
                 .partition(|channel| group.channels.contains(channel));
             left = rest;
             if !held.is_empty() {
-                parts.push(part(group, Some(held))?);
+                parts.push(part(group, Some(held), true)?);
             }
         }
         Some(parts)
@@ -354,8 +360,7 @@ impl ClipLane<'_> {
         let speakers = match pair_index(self.groups, width) {
             Some(index) => Some(Cow::Borrowed(&self.groups[index])),
             // A lane of objects only makes its pair from every channel.
-            None => (pair && named_by.positioned)
-                .then(|| Cow::Owned(LaneGroup::numbered("", "", width))),
+            None => pair.then(|| Cow::Owned(LaneGroup::numbered("", "", width))),
         };
         Some(LaneFiles::Wide {
             channels,
@@ -407,15 +412,16 @@ impl Clip<'_> {
     pub fn heard(&self) -> Option<Vec<HeardRows>> {
         let mut heard = Vec::new();
         for (place, lane) in self.lanes.iter().enumerate() {
-            heard.extend(lane.heard(place)?);
+            heard.extend(lane.heard(place, self.pair_binaural)?);
         }
         (!heard.is_empty()).then_some(heard)
     }
 
     /// Plays the rows as they sound when they are written. A mono or stereo lane goes where
-    /// its route puts it. A lane chosen whole plays the group on show, the L/R pair all the
-    /// speakers, and any other row its own channel. Channels sound from their speakers, and
-    /// objects from their positions, in binaural.
+    /// its route puts it. The L/R pair of a wider lane plays all the speakers, and any other row
+    /// its own channel. A lane chosen whole plays the pair and the group on show, which are one
+    /// when the pair is made from that group. Channels sound from their speakers, and objects
+    /// from their positions, in binaural.
     ///
     /// `None` when there is nothing to play or the lanes do not hold it.
     pub fn preview(&self) -> Option<Preview> {
@@ -431,7 +437,7 @@ impl Clip<'_> {
             .collect();
         let positions: Vec<Option<&FrozenPositionTrack>> = heard
             .iter()
-            .map(|part| self.lanes[part.lane].positions.filter(|_| part.positioned))
+            .map(|part| self.lanes[part.lane].positions.filter(|_| part.moves))
             .collect();
         let wide = lanes.iter().find(|lane| lane.group.is_some());
         let model = match wide.filter(|_| self.pair_binaural) {
@@ -542,6 +548,7 @@ impl Clip<'_> {
                     self.fades,
                     profile,
                     label,
+                    None,
                     Some(&named_by.for_export()),
                     wide_mode,
                     &WideRowExport {
@@ -846,22 +853,26 @@ mod tests {
             lane: 0,
             group: group.pair(),
             channels,
-            positioned: group.positioned,
+            moves: true,
+        };
+        let pair = || HeardRows {
+            moves: false,
+            ..part(speakers(), None)
         };
         let side = |channels| HeardRows {
             lane: 1,
             group: None,
             channels,
-            positioned: false,
+            moves: false,
         };
-        // A whole lane plays the group on show.
+        // A whole lane plays the group on show, and its pair when that is made from another.
         assert_eq!(
             heard(rows(&[Whole]), None, rows(&[Whole])).unwrap(),
             [part(speakers(), None), side(None)]
         );
         assert_eq!(
             heard(rows(&[Whole]), Some("objects"), None).unwrap(),
-            [part(objects(), None)]
+            [pair(), part(objects(), None)]
         );
         // Channels play from their own group, whatever is on show.
         for shown in [None, Some("objects")] {
@@ -885,11 +896,11 @@ mod tests {
         // object is not in it.
         assert_eq!(
             heard(rows(&[Pair]), Some("objects"), None).unwrap(),
-            [part(speakers(), None)]
+            [pair()]
         );
         assert_eq!(
             heard(rows(&[Pair, Channel(1), Channel(3)]), Some("objects"), None).unwrap(),
-            [part(speakers(), None), part(objects(), Some(vec![3]))]
+            [pair(), part(objects(), Some(vec![3]))]
         );
         // One side of a stereo lane, or both.
         assert_eq!(
@@ -936,6 +947,68 @@ mod tests {
         );
         // The pair of a lane of objects only is made from all of them.
         assert_eq!(play(&[objects()], &[Pair, Channel(3)]).len(), 1);
+        let heard = play(&[objects()], &[Whole]);
+        assert_eq!(heard.len(), 1);
+        assert_eq!((&heard[0].group, heard[0].moves), (&objects().pair(), true));
+    }
+
+    #[test]
+    fn a_whole_lane_sounds_as_all_its_files_together() {
+        let wide = track(4);
+        let groups = [speakers(), group("objects", true, 3..4, &["Object 1"])];
+        let positions = moving();
+        for (shown, pair_binaural, count) in [
+            ("objects", false, 2),
+            ("objects", true, 2),
+            // The files of the speakers and their pair hold the same sound twice.
+            ("speakers", false, 1),
+            ("speakers", true, 1),
+        ] {
+            let clip = Clip {
+                pair_binaural,
+                ..clip(vec![ClipLane {
+                    shown: Some(shown),
+                    positions: Some(&positions),
+                    ..lane(&wide, &groups)
+                }])
+            };
+            let folder = Folder::new();
+            let profile = WavExportProfile::default();
+            let files = clip
+                .write(&folder.0, profile, WideExportMode::BinauralFiles)
+                .unwrap();
+            let wavs: Vec<_> = files
+                .paths
+                .iter()
+                .filter(|path| path.extension().is_some_and(|kind| kind == "wav"))
+                .collect();
+            let mut sum = vec![0.0; 360];
+            for path in &wavs[wavs.len() - count..] {
+                let (channels, samples) = read(path);
+                assert_eq!((channels, samples.len()), (2, 360));
+                for (sum, sample) in sum.iter_mut().zip(samples) {
+                    *sum += sample;
+                }
+            }
+            assert!(close(&sum, &played(&clip).unwrap()), "{shown} {wavs:?}");
+        }
+    }
+
+    #[test]
+    fn every_lane_of_a_full_capture_plays_its_pair_and_its_objects() {
+        let wide = track(5);
+        let groups = [speakers(), objects()];
+        let clip = clip(
+            (0..MAX_LANES)
+                .map(|place| ClipLane {
+                    lane: place,
+                    shown: Some("objects"),
+                    ..lane(&wide, &groups)
+                })
+                .collect(),
+        );
+        assert_eq!(clip.heard().unwrap().len(), 2 * MAX_LANES);
+        assert!(clip.preview().is_some());
     }
 
     #[test]
@@ -999,12 +1072,30 @@ mod tests {
     fn a_preview_sounds_as_the_files_do() {
         let (wide, stereo) = (track(5), track(2));
         let groups = [speakers(), objects()];
+        // An add-on can send no speakers, and can stop calling channels objects while the
+        // positions that it sent are still held.
+        let objects_only = [group(
+            "objects",
+            true,
+            0..5,
+            &["A", "B", "C", "Object 1", "E"],
+        )];
+        let mut once_objects = groups.clone();
+        once_objects[1].positioned = false;
         let positions = moving();
-        for (chosen, pair_binaural, end) in [
-            (&[Pair][..], false, "-Stereo.wav"),
-            (&[Pair], true, "-Binaural.wav"),
-            (&[Channel(1)], true, "-Ch02_FC_binaural.wav"),
-            (&[Channel(3)], false, "-Ch04_Object 1_binaural.wav"),
+        for (groups, chosen, pair_binaural, end) in [
+            (&groups[..], &[Pair][..], false, "-Stereo.wav"),
+            (&groups, &[Pair], true, "-Binaural.wav"),
+            (&groups, &[Channel(1)], true, "-Ch02_FC_binaural.wav"),
+            (&groups, &[Channel(3)], false, "-Ch04_Object 1_binaural.wav"),
+            (&objects_only, &[Pair], false, "-Stereo.wav"),
+            (&objects_only, &[Pair], true, "-Binaural.wav"),
+            (
+                &once_objects,
+                &[Channel(3)],
+                false,
+                "-Ch04_Object 1_binaural.wav",
+            ),
         ] {
             let clip = Clip {
                 pair_binaural,
@@ -1012,7 +1103,7 @@ mod tests {
                 ..clip(vec![ClipLane {
                     rows: rows(chosen),
                     positions: Some(&positions),
-                    ..lane(&wide, &groups)
+                    ..lane(&wide, groups)
                 }])
             };
             let folder = Folder::new();

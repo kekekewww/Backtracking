@@ -211,7 +211,7 @@ impl Preview {
         force_mono: bool,
         fades: Fades,
     ) -> Option<Self> {
-        if routes.len() < sources.len() {
+        if routes.len() < sources.len() || sources.len() > crate::MAX_LANES {
             return None;
         }
         let lanes = sources
@@ -234,8 +234,7 @@ impl Preview {
         let first = &lanes.first()?.0;
         let sample_rate = first.sample_rate();
         let held = first.frame_range();
-        if lanes.len() > crate::MAX_LANES
-            || frames.is_empty()
+        if frames.is_empty()
             || sample_rate == 0
             || frames.start < held.start
             || frames.end > held.end

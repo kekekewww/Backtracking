@@ -3,15 +3,10 @@ use backtracking_core::{AutoResumeDelay, DurationChoice, WavSampleFormat};
 
 use crate::text::{Language, tr, tr_with};
 
-/// The WAV sample rates on offer, with the label each is listed under.
-pub const WAV_SAMPLE_RATES: [(u32, &str); 3] =
-    [(44_100, "44.1 kHz"), (48_000, "48 kHz"), (96_000, "96 kHz")];
-/// The WAV encodings on offer.
-pub const WAV_SAMPLE_FORMATS: [WavSampleFormat; 3] = [
-    WavSampleFormat::Pcm16,
-    WavSampleFormat::Pcm24,
-    WavSampleFormat::Float32,
-];
+/// What the list of WAV sample rates calls `rate`.
+pub fn wav_rate_label(rate: u32) -> String {
+    format!("{} kHz", f64::from(rate) / 1_000.0)
+}
 
 /// What the list of WAV encodings calls `format`.
 pub fn wav_format_label(format: WavSampleFormat) -> &'static str {
@@ -93,11 +88,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_supported_wav_rate_and_encoding_is_listed_once() {
-        assert_eq!(WAV_SAMPLE_RATES.map(|(rate, _)| rate), WavExportProfile::SAMPLE_RATES);
+    fn every_wav_rate_and_encoding_has_a_name() {
         assert_eq!(
-            WAV_SAMPLE_FORMATS,
-            [WavSampleFormat::Pcm16, WavSampleFormat::Pcm24, WavSampleFormat::Float32],
+            WavExportProfile::SAMPLE_RATES.map(wav_rate_label),
+            [
+                "44.1 kHz",
+                "48 kHz",
+                "88.2 kHz",
+                "96 kHz",
+                "176.4 kHz",
+                "192 kHz"
+            ]
+        );
+        assert_eq!(
+            WavSampleFormat::ALL.map(wav_format_label),
+            ["16-bit PCM", "24-bit PCM", "32-bit float"]
         );
     }
 

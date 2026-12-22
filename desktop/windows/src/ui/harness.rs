@@ -1114,12 +1114,12 @@ impl Recorder {
             .map(|part| {
                 let lane = &clip.lanes[part.lane];
                 format!(
-                    "lane {} route {:?} group {:?} channels {:?} positioned {}",
+                    "lane {} route {:?} group {:?} channels {:?} moves {}",
                     super::lane_name(lane.lane),
                     lane.route,
                     part.group.as_ref().map(PairGroup::channels),
                     part.channels,
-                    part.positioned
+                    part.moves
                 )
             })
             .collect();

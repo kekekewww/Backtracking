@@ -99,7 +99,7 @@ uint64_t bt_snapshot_waveform_range(const BtSnapshot *snapshot, uint32_t view,
 // A frozen snapshot can be passed to a worker for export. The two endpoints
 // are fractions of its frame count. The returned UTF-8 path belongs to Rust.
 char *bt_snapshot_export(const BtSnapshot *snapshot, double start, double end, const char *directory);
-// Rates are 44100, 48000 or 96000. Sample sizes 16 and 24 are PCM, 32 is IEEE float.
+// The rate and the sample size are ones of bt_export_sample_rates and bt_export_bit_depths.
 char *bt_snapshot_export_with_profile(const BtSnapshot *snapshot, double start, double end,
                                       const char *directory, uint32_t sample_rate,
                                       uint32_t bits_per_sample);
@@ -244,77 +244,101 @@ int32_t bt_tracks_has_outlived_channels(const BtTracks *core);
 void bt_tracks_rename_source(const BtTracks *core, uint32_t lane, const char *now);
 
 // Share immutable pages with a renderer or exporter. Release with bt_frozen_free.
-// View 0/1/2 is merged/left/right, 3 + channel index is native, and 67/68 is the wide L/R pair.
-// labels is a tab-separated list of native channel names, or NULL for numbered names.
 BtFrozenCapture *bt_tracks_freeze(const BtTracks *core, uint64_t first, uint64_t end);
 void bt_frozen_free(BtFrozenCapture *frozen);
-void bt_frozen_waveform(const BtFrozenCapture *frozen, uint32_t lane, uint32_t view,
-                        uint64_t first, uint64_t end, float *minimum, float *maximum, uint32_t bins,
-                        const char *labels);
-// The output holds six consecutive energies per bin, low to high. Silence is all zeros.
-void bt_frozen_spectrum(const BtFrozenCapture *frozen, uint32_t lane, uint32_t view,
-                        uint64_t first, uint64_t end, float *energies, uint32_t bins, const char *labels);
-
-typedef struct BtFrozenLane {
-    uint32_t index;
-    uint32_t route;
-    const char *source_name;
-    const char *channel_labels; // Tab-separated, in channel order. NULL means numbered labels.
-    uint32_t view; // 0 for the whole lane, otherwise the chosen row.
-} BtFrozenLane;
-
-int32_t bt_frozen_play(const BtFrozenCapture *frozen, const BtPreviewSlot *slot,
-                       const BtFrozenLane *lanes, size_t count, uint64_t first, uint64_t end,
-                       uint32_t force_mono, uint32_t pair_binaural, BtFades fades);
-// Export formats for wide lanes: 0 binaural per channel, 1 mono per channel,
-// 2 one multichannel WAV, 3 one binaural mix. A whole lane also writes its L/R mix.
-typedef struct BtExportPaths BtExportPaths;
-BtExportPaths *bt_frozen_export(const BtFrozenCapture *frozen, const BtFrozenLane *lanes, size_t count,
-                                uint64_t first, uint64_t end, const char *directory, uint32_t sample_rate,
-                                uint32_t bits_per_sample, uint32_t force_mono, uint32_t wide_mode,
-                                uint32_t pair_binaural, BtFades fades);
-size_t bt_export_paths_count(const BtExportPaths *paths);
-// Each path is borrowed until bt_export_paths_free.
-const char *bt_export_path(const BtExportPaths *paths, size_t index);
-void bt_export_paths_free(BtExportPaths *paths);
 
 // Bitmask of channels (bit i = native channel i) that have non-silent audio (> -90 dBFS)
 // in the retained history or frozen capture. Returns 0 for narrow (<= 2ch) or unknown lanes.
 uint64_t bt_tracks_active_channels(const BtTracks *core, uint32_t lane);
 uint64_t bt_frozen_active_channels(const BtFrozenCapture *frozen, uint32_t lane);
 
-// Multi-row / channel-subset selection for preview and export.
-// When channel_mask_valid == 0, every channel of the lane is selected.
-// When channel_mask_valid != 0, bit i of channel_mask selects native channel i;
-// channel_mask == 0 with include_pair != 0 selects only the wide L/R pair.
-typedef struct BtFrozenSelectionLane {
-    uint32_t index;
-    uint32_t route;
-    const char *source_name;
-    const char *channel_labels; // Tab-separated, in channel order. NULL means numbered labels.
-    uint64_t channel_mask;
-    uint32_t channel_mask_valid;
-    uint32_t include_pair; // For wide lanes: nonzero includes the L/R pair WAV.
-} BtFrozenSelectionLane;
+// The rows of a frozen capture. crates/backtracking-core/src/rows.rs decides which rows a lane
+// shows, what a preview plays and which files a clip writes, for every desktop app.
 
-// Like bt_frozen_play, supporting arbitrary channel subsets per lane and returning a UTF-8
-// error message via error_out on failure (free with bt_string_free).
-int32_t bt_frozen_play_selection(const BtFrozenCapture *frozen, const BtPreviewSlot *slot,
-                                 const BtFrozenSelectionLane *lanes, size_t count,
-                                 uint64_t first, uint64_t end,
-                                 uint32_t force_mono, uint32_t pair_binaural, BtFades fades,
-                                 char **error_out);
+// Channels of a lane wider than stereo that belong together, such as the speakers of a film mix
+// or its objects. The groups of a lane follow one another from its first channel.
+typedef struct BtChannelGroup {
+    const char *id;
+    uint32_t channels;   // How many it has.
+    uint32_t positioned; // Nonzero for objects, which positions move, and not speakers.
+} BtChannelGroup;
 
-// Like bt_frozen_export, supporting arbitrary channel subsets per lane (cross-row selection
-// and hide-silent-channels export) and returning a UTF-8 error message via error_out on failure
-// (free with bt_string_free).
-BtExportPaths *bt_frozen_export_selection(const BtFrozenCapture *frozen,
-                                          const BtFrozenSelectionLane *lanes, size_t count,
-                                          uint64_t first, uint64_t end, const char *directory,
-                                          uint32_t sample_rate, uint32_t bits_per_sample,
-                                          uint32_t force_mono, uint32_t wide_mode,
-                                          uint32_t pair_binaural, BtFades fades,
-                                          char **error_out);
+// Which of count groups a lane width channels wide shows: the one asked for, or else the first, of
+// those that fit it. -1 when none does. Such a lane shows every channel.
+int32_t bt_group_on_show(const BtChannelGroup *groups, size_t count, uint32_t width, const char *asked);
+// Which channels of a lane without groups get a row when it hides those without sound. active and
+// the result have a bit for each channel, the lowest for the first. labels as in BtLane.
+uint64_t bt_channels_on_show(const char *labels, uint32_t width, uint64_t active);
+
+struct BtFrozenPositions;
+
+// What there is to know of a lane of a frozen capture beside its audio. NULL and 0 are for a lane
+// that does not have it, and for what a call does not need.
+typedef struct BtLane {
+    uint32_t route;                            // As for the exports above, or 7 for all channels.
+    const char *source_name;                   // For file names.
+    const char *channel_labels;                // Tab-separated, in order. NULL for numbers.
+    const BtChannelGroup *groups;
+    size_t group_count;
+    const char *shown_group;                   // The id of the group on show. NULL for the first.
+    uint32_t hides_silent;                     // Nonzero when it hides rows without sound.
+    const struct BtFrozenPositions *positions; // Frozen with its audio.
+} BtLane;
+
+// A row of a lane, counted from 0 for A. View 0 is the lane in one row, or all of it whatever rows
+// it shows. 1 and 2 are the sides of a stereo lane. In a wider one 3 + n is channel n, and 67 and
+// 68 are the sides of the L/R pair above the channels, either of which stands for both.
+typedef struct BtRow {
+    uint32_t lane;
+    uint32_t view;
+} BtRow;
+
+// Draw a row. lane tells what the L/R pair is made from, and may be NULL for other rows.
+void bt_frozen_waveform(const BtFrozenCapture *frozen, BtRow row, const BtLane *lane,
+                        uint64_t first, uint64_t end, float *minimum, float *maximum, uint32_t bins);
+// The output holds six consecutive energies per bin, low to high. Silence is all zeros.
+void bt_frozen_spectrum(const BtFrozenCapture *frozen, BtRow row, const BtLane *lane,
+                        uint64_t first, uint64_t end, float *energies, uint32_t bins);
+
+// Rows to play or to write.
+typedef struct BtClip {
+    const BtFrozenCapture *frozen;
+    const BtLane *lanes;    // One for each lane of the capture, in order.
+    size_t lane_count;
+    const BtRow *rows;      // A lane without a row here is left out.
+    size_t row_count;       // 0 for every lane whole.
+    uint64_t first;
+    uint64_t end;
+    BtFades fades;
+    uint32_t force_mono;    // Nonzero mixes stereo lanes to mono.
+    uint32_t pair_binaural; // Nonzero makes the L/R pair of a wider lane binaural.
+} BtClip;
+
+// Plays the rows as they sound when they are written. Returns 0 when there is nothing to play.
+int32_t bt_clip_play(const BtClip *clip, const BtPreviewSlot *slot);
+
+// What a WAV file can have, in the order to list it: its sample rate, and the bits of a sample,
+// where 16 and 24 are PCM and 32 is IEEE float. Both return how many there are and copy at most
+// capacity of them. The list may be NULL.
+size_t bt_export_sample_rates(uint32_t *rates, size_t capacity);
+size_t bt_export_bit_depths(uint32_t *bits, size_t capacity);
+
+typedef struct BtClipFiles BtClipFiles;
+// Writes the rows into directory, lane by lane, with the positions of its objects after the WAVs
+// of a lane. Lanes wider than stereo: 0 binaural per channel, 1 mono per channel, 2 one
+// multichannel WAV, 3 one binaural mix. A whole lane also writes its L/R pair.
+// Returns NULL when they cannot be written, with the reason in error_out, which bt_string_free
+// frees. No file stays then. Release the result with bt_clip_files_free.
+BtClipFiles *bt_clip_write(const BtClip *clip, const char *directory, uint32_t sample_rate,
+                           uint32_t bits_per_sample, uint32_t wide_mode, char **error_out);
+size_t bt_clip_files_count(const BtClipFiles *files);
+// A path lasts until bt_clip_files_free.
+const char *bt_clip_file(const BtClipFiles *files, size_t index);
+// The lane that a file is of. UINT32_MAX past the last file.
+uint32_t bt_clip_file_lane(const BtClipFiles *files, size_t index);
+// Nonzero when objects without a position were written in mono.
+uint32_t bt_clip_files_objects_in_mono(const BtClipFiles *files);
+void bt_clip_files_free(BtClipFiles *files);
 
 // Frame clock mapping for lanes carrying positioned objects (monotonic ns -> retained frame).
 // bt_tracks_enable_frame_clock returns 1 on success, 0 on invalid lane.
@@ -324,71 +348,6 @@ int32_t bt_tracks_take_frame_clock_eviction(const BtTracks *core, uint32_t lane,
 // Returns 1 for Poll::Ready(Some(frame)) (writes *frame_out), 0 for Poll::Ready(None), -1 for Poll::Pending.
 int32_t bt_tracks_retained_frame_at(const BtTracks *core, uint32_t lane, uint64_t time_ns,
                                     uint64_t *frame_out);
-
-// Bed-aware waveform and spectrum queries for wide lanes with channel groups.
-// For views 67/68 (L/R pair), folds down bed_start..bed_start+bed_count using bed_labels
-// (tab-separated, bed_count entries, or NULL). When bed_count == 0, uses the full track.
-void bt_frozen_waveform_bed(const BtFrozenCapture *frozen, uint32_t lane, uint32_t view,
-                            uint32_t bed_start, uint32_t bed_count,
-                            uint64_t first, uint64_t end, float *minimum, float *maximum,
-                            uint32_t bins, const char *bed_labels);
-void bt_frozen_spectrum_bed(const BtFrozenCapture *frozen, uint32_t lane, uint32_t view,
-                            uint32_t bed_start, uint32_t bed_count,
-                            uint64_t first, uint64_t end, float *energies, uint32_t bins,
-                            const char *bed_labels);
-
-struct BtFrozenPositions;
-
-// Group- and position-aware lane selection for preview and export.
-// shown_count == 0 selects the full track as a single unpositioned group.
-// bed_count == 0 falls back to shown (when not positioned) or full track.
-typedef struct BtFrozenGroupSelectionLane {
-    uint32_t index;
-    uint32_t route;
-    const char *source_name;
-    const char *channel_labels; // Tab-separated labels for all track channels, or NULL.
-    uint64_t channel_mask;
-    uint32_t channel_mask_valid;
-    uint32_t include_pair;
-    uint32_t shown_start;
-    uint32_t shown_count;
-    uint32_t shown_positioned;
-    uint32_t bed_start;
-    uint32_t bed_count;
-    const struct BtFrozenPositions *positions; // Optional frozen positions for this lane, or NULL.
-} BtFrozenGroupSelectionLane;
-
-int32_t bt_frozen_play_group_selection(const BtFrozenCapture *frozen, const BtPreviewSlot *slot,
-                                       const BtFrozenGroupSelectionLane *lanes, size_t count,
-                                       uint64_t first, uint64_t end,
-                                       uint32_t force_mono, uint32_t pair_binaural, BtFades fades,
-                                       char **error_out);
-
-// Writes WAVs and any *-Positions.json sidecar into directory. Sets *objects_in_mono_out to 1
-// if any positioned object lacked position keys and fell back to mono.
-BtExportPaths *bt_frozen_export_group_selection(const BtFrozenCapture *frozen,
-                                                const BtFrozenGroupSelectionLane *lanes, size_t count,
-                                                uint64_t first, uint64_t end, const char *directory,
-                                                uint32_t sample_rate, uint32_t bits_per_sample,
-                                                uint32_t force_mono, uint32_t wide_mode,
-                                                uint32_t pair_binaural, BtFades fades,
-                                                uint32_t *objects_in_mono_out,
-                                                char **error_out);
-// As bt_frozen_export_group_selection; on success *lanes_out holds the capture lane of each
-// path, in path order. Free it with bt_export_lanes_free.
-typedef struct BtExportLanes BtExportLanes;
-BtExportPaths *bt_frozen_export_group_selection_lanes(const BtFrozenCapture *frozen,
-                                                      const BtFrozenGroupSelectionLane *lanes, size_t count,
-                                                      uint64_t first, uint64_t end, const char *directory,
-                                                      uint32_t sample_rate, uint32_t bits_per_sample,
-                                                      uint32_t force_mono, uint32_t wide_mode,
-                                                      uint32_t pair_binaural, BtFades fades,
-                                                      uint32_t *objects_in_mono_out,
-                                                      char **error_out, BtExportLanes **lanes_out);
-size_t bt_export_lanes_count(const BtExportLanes *lanes);
-// UINT32_MAX past the end.
-uint32_t bt_export_lane(const BtExportLanes *lanes, size_t index);
-void bt_export_lanes_free(BtExportLanes *lanes);
 
 BtSnapshot *bt_tracks_snapshot(const BtTracks *core, uint32_t lane);
 BtSnapshot *bt_tracks_snapshot_range(const BtTracks *core, uint32_t lane, uint64_t first, uint64_t end);

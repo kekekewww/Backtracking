@@ -855,7 +855,7 @@ mod tests {
             }
         );
 
-        input.insert("wav_sample_rate", "192000".to_owned());
+        input.insert("wav_sample_rate", "50000".to_owned());
         input.insert("wav_bits_per_sample", "16".to_owned());
         plugin.params().deserialize_fields(&BTreeMap::from([(
             "capture_settings_v1".to_owned(),

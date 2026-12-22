@@ -261,7 +261,7 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 | WAV 設定 | 選項 | 預設 |
 | --- | --- | --- |
-| 取樣率 | 44.1 kHz、48 kHz、96 kHz | 48 kHz |
+| 取樣率 | 44.1、48、88.2、96、176.4、192 kHz | 48 kHz |
 | 編碼 | 16-bit PCM、24-bit PCM、32-bit IEEE float | 32-bit float |
 
 快照保存及拖放匯出都使用目前選定的 WAV 規格，取樣率轉換在匯出時進行。桌面版的 **左／Left** 和 **右／Right** 匯出為單側有聲的立體聲，**側（Side）** 以左側原相、右側反相匯出為立體聲，**中（Mid）** 和 **中央／Center** 匯出為單聲道。**合併／Merged** 和插件沿用擷取結果的聲道數；插件擷取超過兩個聲道時，依「多聲道來源」的匯出設定寫出檔案。
@@ -324,7 +324,6 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 - 出現多聲道軌道時，插件會向 DAW 要求較高的視窗；DAW 讓視窗維持較小時，用滾輪捲動各列。
 - **擷取／Capture** 頁的 **多聲道來源的試聽方式／Preview of multichannel sources** 預設為 **各自的聲道／In their own channels**。當主輸入與主輸出的聲道數和喇叭配置都與錄製時相同，每個聲道會從匯流排的對應聲道播放，由 DAW 監聽。配置不同或選擇 **以 L/R 試聽／As L/R** 時，會從前兩個輸出聲道播放立體聲或雙耳混音；單聲道輸出則合併左右兩聲道。
 - 同時擷取側鏈時（**主輸入 + 側鏈／Main + Sidechain**），側鏈仍在下方，以標為 **B** 的一列顯示，並照舊匯出為 `-B` 結尾的檔案；多聲道軌道的檔案則在長度後加上 `-A`。
-- 多聲道軌道的檔名不含 BPM。
 
 **多聲道波形。** 超過兩個聲道的來源，最上方是 **L** 與 **R** 兩列：所有聲道混成立體聲的結果，下方以細線分隔。再往下每個聲道各佔一列並標上聲道名稱；7.1.4 就是 L、R 加 12 列。列數放不下時可用滾輪捲動。來源若有多個聲道群組（例如聲道與物件），波形左下角可切換目前顯示的群組；L 與 R 一律由聲道群組混成。多聲道來源的音量表只有峰值（dBFS）與 VU，沒有 LUFS。聲道越多，記憶體能保留的歷史越短；實際保留的長度會顯示在「選項」的 **擷取／Capture** 頁。
 
@@ -332,7 +331,7 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 **L 與 R 的聲音。** 「選項」→ **擷取／Capture** 的 **多聲道來源的 L/R／L/R of multichannel sources** 可選 **立體聲／Stereo**（預設）或 **雙耳／Binaural**。立體聲依每個聲道的位置把它混到左右；雙耳把每個聲道放在頭部周圍它的喇叭方向，用耳機就聽得出哪個聲道在哪裡。這個設定只改變試聽與匯出的聲音，波形相同。
 
-**試聽。** 按 `Space` 也能試聽多聲道來源：播放選區涵蓋的聲道依上述設定混成的聲音，分開編輯時只播放選取的列。帶有位置資料的物件（例如附加元件送出的物件）會依位置移動，以雙耳方式播放，與匯出相同。
+**試聽。** 按 `Space` 也能試聽多聲道來源：播放選區涵蓋的聲道依上述設定混成的聲音，分開編輯時只播放選取的列。顯示物件群組時，L/R 與物件一起播放。帶有位置資料的物件（例如附加元件送出的物件）會依位置移動，以雙耳方式播放，與匯出相同。
 
 **匯出多聲道片段。** 在「選項」的 **匯出／Export** 頁，**多聲道來源／Multichannel sources** 決定多聲道來源寫成哪些檔案：
 
@@ -627,7 +626,7 @@ Choose the sample rate and encoding independently on the Export page of Options.
 
 | WAV setting | Options | Default |
 | --- | --- | --- |
-| Sample rate | 44.1 kHz, 48 kHz, 96 kHz | 48 kHz |
+| Sample rate | 44.1, 48, 88.2, 96, 176.4, 192 kHz | 48 kHz |
 | Encoding | 16-bit PCM, 24-bit PCM, 32-bit IEEE float | 32-bit float |
 
 Snapshot saves and drag-and-drop exports use the current WAV settings. Any sample rate conversion happens during export. On desktop, **Left** and **Right** export as stereo with audio on the corresponding side, **Side** exports as stereo with an inverted right channel, and **Mid** and **Center** export as mono. **Merged** and the plug-ins use the captured channel count; a plug-in capture of more than two channels writes the files chosen under Multichannel sources.
@@ -690,7 +689,6 @@ The **Backtracking Agent** add-on lets Claude Code, Claude Desktop or another MC
 - When a multichannel lane appears, the plug-in asks the DAW for a taller window. If the DAW keeps the window smaller, scroll the rows with the mouse wheel.
 - On the Capture page, **Preview of multichannel sources** defaults to **In their own channels**. When the main input and output both match the capture's width and speaker layout, each channel plays on the same bus channel through your DAW's monitoring. With a different bus or **As L/R** selected, the Stereo or Binaural mix plays on the first two outputs. A mono output combines both sides.
 - With the sidechain captured too (**Main + Sidechain**), the sidechain stays below as one row labelled **B** and exports as before, in a file ending in `-B`; the multichannel lane's files have `-A` after the length.
-- Multichannel lane files carry no tempo in their names.
 
 **Multichannel waveforms.** A source with more than two channels shows two rows on top, **L** and **R**: all its channels mixed to stereo, with a thin line below them. Under them each channel has its own row, labelled with the channel's name; 7.1.4 is L, R and twelve rows. Scroll with the mouse wheel when the rows do not fit. When a source has more than one channel group, for example channels and objects, a switch at the bottom left of the waveform chooses the group on show; L and R are always mixed from the channels group. Meters for multichannel sources offer the peak (dBFS) and VU, not LUFS. The more channels a source has, the less history fits in memory; the **Capture** page of Options shows how much is kept.
 
@@ -698,7 +696,7 @@ The **Backtracking Agent** add-on lets Claude Code, Claude Desktop or another MC
 
 **How L and R sound.** **L/R of multichannel sources** on the **Capture** page of Options is **Stereo** (the default) or **Binaural**. Stereo mixes each channel to the left and right by where its speaker stands. Binaural places each channel around your head at its speaker's direction, so on headphones you can hear which channel is where. The choice changes what preview and export sound like; the waveform stays the same.
 
-**Preview.** `Space` previews multichannel sources too: it plays the channels the selection covers, mixed as set above, and only the selected rows while editing separately. Objects that carry positions, such as the objects an add-on sends, move as their positions say and play binaurally, as they export.
+**Preview.** `Space` previews multichannel sources too: it plays the channels the selection covers, mixed as set above, and only the selected rows while editing separately. With a group of objects on show, L/R plays together with them. Objects that carry positions, such as the objects an add-on sends, move as their positions say and play binaurally, as they export.
 
 **Export multichannel clips.** On the **Export** page of Options, **Multichannel sources** decides which files a multichannel source writes:
 

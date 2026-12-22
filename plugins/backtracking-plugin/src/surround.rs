@@ -197,7 +197,6 @@ pub(super) fn export_clip(
         pair_binaural: wide.pair_binaural,
         ..WideRowExport::default()
     };
-    // The core names wide files without the host tempo.
     let mut paths = export_wide_track(
         output,
         main,
@@ -205,6 +204,7 @@ pub(super) fn export_clip(
         fades,
         profile,
         &label,
+        tempo,
         Some(&group),
         wide.mode,
         &rows,
@@ -540,12 +540,13 @@ mod tests {
                     Some(&save),
                 )
                 .unwrap();
-                // Everything after the length of the take: the lane, then the file's part.
+                // Everything after the length of the take: the tempo, the lane, then the part.
                 let suffixes: Vec<_> = paths
                     .iter()
                     .map(|path| {
                         let name = path.file_name().unwrap().to_str().unwrap();
                         assert!(name.starts_with("Backtracking_"), "{name}");
+                        assert!(backtracking_core::is_export_file_name(name), "{name}");
                         let (_, rest) = name.split_once("_0.2s").unwrap();
                         rest.strip_suffix(".wav").unwrap().to_owned()
                     })
@@ -553,15 +554,12 @@ mod tests {
                 let mut wanted: Vec<_> = expected
                     .iter()
                     .map(|suffix| {
-                        if with_side {
-                            format!("-A{suffix}")
-                        } else {
-                            suffix.clone()
-                        }
+                        let lane = if with_side { "-A" } else { "" };
+                        format!("_120bpm{lane}{suffix}")
                     })
                     .collect();
                 if with_side {
-                    // The sidechain is written as before, with the tempo the host reported.
+                    // The sidechain is written as it is beside a stereo input.
                     wanted.push("_120bpm-B".into());
                 }
                 assert_eq!(suffixes, wanted, "{mode:?} {pair_binaural} {with_side}");

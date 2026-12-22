@@ -217,6 +217,7 @@ mod tests {
             Fades::NONE,
             WavExportProfile::default(),
             &TakeLabel::default(),
+            None,
             Some(&group),
             mode.into(),
             &WideRowExport {
@@ -307,6 +308,7 @@ mod tests {
                 fades,
                 WavExportProfile::default(),
                 &TakeLabel::default(),
+                None,
                 Some(&group),
                 mode.into(),
                 &row,

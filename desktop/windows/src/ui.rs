@@ -30,24 +30,23 @@ use backtracking_core::rows::{self, Clip};
 use backtracking_core::waveform::{PairGroup, PairSide};
 use backtracking_core::{
     AutoResumeDelay, ChannelRoute, DurationChoice, Fades, FrozenTrack, Lane, MAX_LANES, Preview,
-    SOURCE_NAME_LIMIT, TakeLabel, WavExportProfile, WaveformView, cleanup, file_name_source,
-    waveform,
+    SOURCE_NAME_LIMIT, TakeLabel, WavExportProfile, WavSampleFormat, WaveformView, cleanup,
+    file_name_source, waveform,
 };
 use backtracking_ui::stack::{self, LaneBox};
 use backtracking_ui::text::LanguageChoice;
 use backtracking_ui::{
     FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, RECORDING_DIM, RECORDING_LIT, Theme,
-    TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, accent_color,
-    add_system_font_fallbacks, auto_resume_label, cleanup_age_label, configure_options_menu,
-    configure_options_style, dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range,
-    flag_handle_at, history_label, icon_button, meter_number, muted_accent, next_step,
-    options_choice, options_control_right, options_control_width, options_field,
-    options_group_heading, options_heading_text, options_list, options_menu_height,
-    options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
-    paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
-    paint_waveform_trace, remeasure_options_menu, short_history_note, status_led, status_line,
-    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_pan, wheel_turns,
-    wide_export_label,
+    TraceStyle, TransportGlyph, accent_color, add_system_font_fallbacks, apply_accent,
+    auto_resume_label, cleanup_age_label, configure_options_menu, configure_options_style,
+    dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
+    icon_button, meter_number, next_step, options_choice, options_control_right,
+    options_control_width, options_field, options_group_heading, options_heading_text,
+    options_list, options_menu_height, options_navigation_item, options_note, options_value,
+    paint_colored_waveform_trace, paint_empty_text, paint_fades, paint_guide_lines, paint_playhead,
+    paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
+    status_led, status_line, trace_bin, waiting_text, wav_format_label, wav_rate_label,
+    waveform_press, wheel_pan, wheel_turns, wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -472,15 +471,6 @@ fn configure_style(ctx: &egui::Context, accent: Color32) {
     // Names, paths and Windows messages can be in any language.
     add_system_font_fallbacks(&mut fonts);
     ctx.set_fonts(fonts);
-}
-
-fn apply_accent(ctx: &egui::Context, accent: Color32) {
-    ctx.global_style_mut(|style| {
-        style.visuals.selection.bg_fill = muted_accent(accent);
-        style.visuals.selection.stroke.color = Color32::WHITE;
-        style.visuals.widgets.active.bg_stroke.color = accent;
-        style.visuals.hyperlink_color = accent;
-    });
 }
 
 struct Recorder {
@@ -5561,9 +5551,9 @@ impl Recorder {
                 ui,
                 "wav-rate",
                 &mut self.wav_profile.sample_rate,
-                WAV_SAMPLE_RATES
+                WavExportProfile::SAMPLE_RATES
                     .into_iter()
-                    .map(|(rate, label)| (rate, label.to_owned())),
+                    .map(|rate| (rate, wav_rate_label(rate))),
             );
         });
         options_field(ui, tr("WAV encoding"), |ui| {
@@ -5571,7 +5561,7 @@ impl Recorder {
                 ui,
                 "wav-encoding",
                 &mut self.wav_profile.sample_format,
-                WAV_SAMPLE_FORMATS
+                WavSampleFormat::ALL
                     .into_iter()
                     .map(|format| (format, wav_format_label(format).to_owned())),
             );

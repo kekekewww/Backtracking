@@ -2364,22 +2364,18 @@ private func verifyMacMultiSourceCapture() throws {
     let selectionStart = first + 200
     let selectionEnd = first + 500
     let fades = BtFades(fade_in: 0, fade_out: 0)
-    let lanes = [
-        BtFrozenLane(index: 0, route: 5, source_name: nil, channel_labels: nil, view: 0),
-        BtFrozenLane(index: 1, route: 5, source_name: nil, channel_labels: nil, view: 0),
-        BtFrozenLane(index: 2, route: 7, source_name: nil, channel_labels: nil, view: 0)
-    ]
-    func export(_ selected: [BtFrozenLane], mode: UInt32 = 2) throws -> [URL] {
-        let paths = folder.path.withCString { path in
-            selected.withUnsafeBufferPointer {
-                bt_frozen_export(frozen, $0.baseAddress, $0.count, selectionStart, selectionEnd,
-                    path, 48_000, 32, 0, mode, 0, fades)
-            }
+    let lanes = CoreLanes(routes: [CaptureRoute.merged, .merged, .allChannels].map(\.wavRouteCode))
+    /// The rows, or every lane whole without any.
+    func export(_ rows: [RowIdentity], mode: UInt32 = 2) throws -> [URL] {
+        let written: OpaquePointer? = lanes.withClip(
+            of: frozen, selectionStart..<selectionEnd, rows: rows, fades: fades, forceMono: false, pairBinaural: false
+        ) { clip in
+            folder.path.withCString { bt_clip_write(clip, $0, 48_000, 32, mode, nil) }
         }
-        guard let paths else { throw CaptureError("Aligned export failed") }
-        defer { bt_export_paths_free(paths) }
-        return (0..<bt_export_paths_count(paths)).compactMap { index in
-            bt_export_path(paths, index).map { URL(fileURLWithPath: String(cString: $0)) }
+        guard let files = written else { throw CaptureError("Aligned export failed") }
+        defer { bt_clip_files_free(files) }
+        return (0..<bt_clip_files_count(files)).compactMap { index in
+            bt_clip_file(files, index).map { URL(fileURLWithPath: String(cString: $0)) }
         }
     }
     func checkFile(_ url: URL, lane: Int, width: UInt32) throws {
@@ -2401,47 +2397,43 @@ private func verifyMacMultiSourceCapture() throws {
             }
         }
     }
-    let aligned = try export(lanes)
+    let aligned = try export([])
     guard aligned.count == 4 else { throw CaptureError("Expected three aligned WAVs plus the stereo fold-down") }
-    for lane in lanes.indices {
+    for lane in 0..<3 {
         try checkFile(aligned[lane], lane: lane, width: [1, 2, 6][lane])
     }
-    let isolated = try export([lanes[2]])
+    let isolated = try export([.whole(lane: 2)])
     guard isolated.count == 2 else { throw CaptureError("Expected a multichannel and a stereo WAV for lane C") }
     try checkFile(isolated[0], lane: 2, width: 6)
     for (mode, count, width): (UInt32, Int, UInt32) in [(0, 7, 2), (1, 7, 1), (3, 2, 2)] {
-        let urls = try export([lanes[2]], mode: mode)
+        let urls = try export([.whole(lane: 2)], mode: mode)
         guard urls.count == count,
               try AVAudioFile(forReading: urls[0]).fileFormat.channelCount == width,
               urls.last?.lastPathComponent.hasSuffix("-Stereo.wav") == true else {
             throw CaptureError("The multichannel export mode wrote the wrong files")
         }
     }
-    var isolatedRow = lanes[2]
-    isolatedRow.view = 5
-    let rowFiles = try export([isolatedRow], mode: 1)
+    let rowFiles = try export([.channel(lane: 2, index: 2)], mode: 1)
     guard rowFiles.count == 1, rowFiles[0].lastPathComponent.contains("-Ch03_"),
           try AVAudioFile(forReading: rowFiles[0]).fileFormat.channelCount == 1 else {
         throw CaptureError("Isolated channel export failed")
     }
-    isolatedRow.view = 67
-    let pairFiles = try export([isolatedRow], mode: 1)
+    let pairFiles = try export([.pair(lane: 2, side: 0)], mode: 1)
     guard pairFiles.count == 1, pairFiles[0].lastPathComponent.hasSuffix("-Stereo.wav") else {
         throw CaptureError("L/R row selection did not export the pair")
     }
     var low: Float = 0
     var high: Float = 0
-    bt_frozen_waveform(frozen, 2, 5, selectionStart, selectionEnd, &low, &high, 1, nil)
+    bt_frozen_waveform(frozen, BtRow(lane: 2, view: 5), nil, selectionStart, selectionEnd, &low, &high, 1)
     guard abs(low - levels[2]) < 0.00001, abs(high - levels[2]) < 0.00001 else {
         throw CaptureError("The isolated row waveform did not use its channel")
     }
-    bt_frozen_waveform(frozen, 2, 67, selectionStart, selectionEnd, &low, &high, 1, nil)
+    bt_frozen_waveform(frozen, BtRow(lane: 2, view: 67), nil, selectionStart, selectionEnd, &low, &high, 1)
     guard high > 0, low == high else { throw CaptureError("The L/R row is missing its fold-down") }
     guard let slot = bt_preview_slot_new_local() else { throw CaptureError("Could not create a preview slot") }
     defer { bt_preview_slot_free(slot) }
-    let playing = lanes.withUnsafeBufferPointer {
-        bt_frozen_play(frozen, slot, $0.baseAddress, $0.count, selectionStart, selectionEnd, 0, 0, fades)
-    }
+    let playing = lanes.withClip(of: frozen, selectionStart..<selectionEnd, rows: [], fades: fades,
+                                 forceMono: false, pairBinaural: false) { bt_clip_play($0, slot) }
     var position: UInt64 = 0
     guard playing == 1, bt_preview_slot_position(slot, &position) == 1, position == selectionStart else {
         throw CaptureError("Preview did not start at the aligned selection")
@@ -2478,7 +2470,7 @@ private func verifyMacFrequencyCapture() throws {
     for (view, expected): (UInt32, Int) in [(1, 0), (2, 5)] {
         var bands = [Float](repeating: 0, count: 6)
         bands.withUnsafeMutableBufferPointer {
-            bt_frozen_spectrum(frozen, 0, view, first, end, $0.baseAddress, 1, nil)
+            bt_frozen_spectrum(frozen, BtRow(lane: 0, view: view), nil, first, end, $0.baseAddress, 1)
         }
         guard bands.indices.max(by: { bands[$0] < bands[$1] }) == expected, bands[expected] > 0 else {
             throw CaptureError("Rust frequency bands did not identify the correct tone")

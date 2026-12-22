@@ -9,8 +9,8 @@ private let timeChoices: [UInt32] = [10, 20, 30, 60, 180, 300, 600]
 private let autoResumeChoices: [UInt32] = [0, 5, 10]
 private let autoResumePreferenceKey = "autoResumeSeconds"
 private let transparencyChoices: [UInt32] = [0, 25, 50, 75, 100]
-private let exportSampleRates: [UInt32] = [44_100, 48_000, 96_000]
-private let exportBitDepths: [UInt32] = [16, 24, 32]
+private let exportSampleRates = exportChoices { bt_export_sample_rates($0, $1) }
+private let exportBitDepths = exportChoices { bt_export_bit_depths($0, $1) }
 private let frameAutosaveName: NSWindow.FrameAutosaveName = "Backtracking.Panel"
 private let receiverWindowArgument = "--new-capture-window"
 private let fullPanelMinimum = NSSize(width: 510, height: 132)
@@ -1058,7 +1058,7 @@ private struct WaveformRow: Equatable, Sendable {
     static func layout(
         widths: [UInt32], labels: [[String]], stereo: Bool,
         activeMasks: [UInt64?] = [],
-        shownGroups: [(group: AddonChannelGroup, range: Range<Int>, hasBed: Bool)?] = []
+        shownGroups: [(group: AddonChannelGroup, range: Range<Int>)?] = []
     ) -> [WaveformRow] {
         widths.enumerated().flatMap { lane, width -> [WaveformRow] in
             let name = widths.count > 1 ? captureLaneLetter(lane) : nil
@@ -1066,14 +1066,13 @@ private struct WaveformRow: Equatable, Sendable {
             if width > 2 {
                 let laneLabels = labels.indices.contains(lane) ? labels[lane] : []
                 let groupSpec = shownGroups.indices.contains(lane) ? shownGroups[lane] : nil
-                let includePair = groupSpec?.hasBed ?? true
-                let pair: [WaveformRow] = includePair ? [(0, UInt32(67), "L"), (1, UInt32(68), "R")].map { side, view, label in
+                let pair: [WaveformRow] = [(0, UInt32(67), "L"), (1, UInt32(68), "R")].map { side, view, label in
                     WaveformRow(
                         identity: .pair(lane: lane, side: side), lane: lane, view: view,
                         title: name.map { "\($0) · \(label)" } ?? label,
                         shortLabel: label, fullLabel: label, laneChannelCount: count, channelNumber: nil
                     )
-                } : []
+                }
                 let shown: [Int]
                 if let groupSpec {
                     shown = Array(groupSpec.range.lowerBound..<min(count, groupSpec.range.upperBound))
@@ -1199,7 +1198,7 @@ private final class ClipExportLedger: @unchecked Sendable {
         let frames: UInt64
 
         /// A clip of `sourceFrames` at `sourceRate` written at `sampleRate`: `frames` counts the
-        /// files' own frames, rounded as Windows `clip_export::export_rows` does.
+        /// files' own frames, rounded as Windows `clip_export::write` does.
         init(urls: [URL], sampleRate: UInt32, sourceFrames: UInt64, sourceRate: UInt32) {
             self.urls = urls
             self.sampleRate = sampleRate
@@ -1244,6 +1243,17 @@ private final class ClipExportLedger: @unchecked Sendable {
     }
 }
 
+/// What the core offers of an export setting, in the order to list it.
+private func exportChoices(_ copy: (UnsafeMutablePointer<UInt32>?, Int) -> Int) -> [UInt32] {
+    var choices = [UInt32](repeating: 0, count: copy(nil, 0))
+    _ = choices.withUnsafeMutableBufferPointer { copy($0.baseAddress, $0.count) }
+    return choices
+}
+
+private func exportRateLabel(_ rate: UInt32) -> String {
+    rate % 1_000 == 0 ? "\(rate / 1_000) kHz" : "\(Double(rate) / 1_000) kHz"
+}
+
 private final class WAVExport: @unchecked Sendable {
     private static let releaseQueue = DispatchQueue(label: "Backtracking.material-release", qos: .utility)
     private let frozen: OpaquePointer
@@ -1251,10 +1261,11 @@ private final class WAVExport: @unchecked Sendable {
     let span: Range<UInt64>
     let sampleRate: UInt32
     let revision: UInt64
-    let widths: [UInt32]
     private let channelNames: [[String]]
-    let channelGroups: [[AddonChannelGroup]]
+    private let channelGroups: [[AddonChannelGroup]]
     private let positions: [Int: FrozenPositionsHandle]
+    /// For drawing the rows.
+    private let drawnLanes: CoreLanes
     private let bars: [UInt64]
     private let cacheLock = NSLock()
     private var cachedActivity: [Int: UInt64] = [:]
@@ -1281,11 +1292,12 @@ private final class WAVExport: @unchecked Sendable {
         span = capturedSpan
         sampleRate = bt_tracks_sample_rate(core)
         revision = bt_tracks_revision(core)
-        self.routes = routes.map(\.wavRouteCode)
-        self.widths = routes.indices.map { bt_tracks_channels(core, UInt32($0)) }
+        let codes = routes.map(\.wavRouteCode)
+        self.routes = codes
         self.channelNames = channelNames
         self.channelGroups = channelGroups
         self.positions = positions
+        drawnLanes = CoreLanes(routes: codes, labels: channelNames, groups: channelGroups)
         let markerCount = bt_tracks_copy_bar_markers(core, capturedSpan.lowerBound, capturedSpan.upperBound, nil, 0)
         var markers = Array<UInt64>(repeating: 0, count: markerCount)
         let actual = markers.withUnsafeMutableBufferPointer {
@@ -1300,22 +1312,6 @@ private final class WAVExport: @unchecked Sendable {
         Self.releaseQueue.async { bt_frozen_free(OpaquePointer(bitPattern: address)) }
     }
 
-    private func bedInfo(for lane: Int) -> (start: UInt32, count: UInt32, labels: [String]) {
-        let width = widths.indices.contains(lane) ? Int(widths[lane]) : 0
-        if channelGroups.indices.contains(lane), !channelGroups[lane].isEmpty {
-            var offset = 0
-            for group in channelGroups[lane] {
-                let end = offset + group.channels.count
-                if !group.positioned && end <= width {
-                    return (UInt32(offset), UInt32(group.channels.count), group.channels)
-                }
-                offset = end
-            }
-        }
-        let all = channelNames.indices.contains(lane) ? channelNames[lane] : []
-        return (0, UInt32(width), all)
-    }
-
     func render(_ request: WaveformReadRequest) -> WaveformFrame {
         let visible = fittedWaveformRange(request.view, in: span)
         let bins = Int(request.policy(frames: visible, rate: sampleRate).bins)
@@ -1327,11 +1323,9 @@ private final class WAVExport: @unchecked Sendable {
         let traces = request.rows.map { row -> WaveformTrace in
             var trace = WaveformTrace(bins: bins)
             trace.read { minimum, maximum, count in
-                withBedNames(row) { bedStart, bedCount, names in
-                    bt_frozen_waveform_bed(
-                        frozen, UInt32(row.lane), row.view, bedStart, bedCount,
-                        visible.lowerBound, visible.upperBound, minimum, maximum, count, names
-                    )
+                drawnLanes.withLane(row.lane) { lane in
+                    bt_frozen_waveform(frozen, row.identity.core, lane, visible.lowerBound, visible.upperBound,
+                                       minimum, maximum, count)
                 }
             }
             return trace
@@ -1349,26 +1343,14 @@ private final class WAVExport: @unchecked Sendable {
             var energy = [Float](repeating: 0, count: bins * FrequencyGradient.bandCount)
             energy.withUnsafeMutableBufferPointer {
                 let pointer = $0.baseAddress
-                withBedNames(row) { bedStart, bedCount, names in
-                    bt_frozen_spectrum_bed(
-                        frozen, UInt32(row.lane), row.view, bedStart, bedCount,
-                        range.lowerBound, range.upperBound, pointer, UInt32(bins), names
-                    )
+                drawnLanes.withLane(row.lane) { lane in
+                    bt_frozen_spectrum(frozen, row.identity.core, lane, range.lowerBound, range.upperBound,
+                                       pointer, UInt32(bins))
                 }
             }
             return energy
         }
         return FrequencyWaveform(range: range, rows: energies)
-    }
-
-    private func withBedNames(_ row: WaveformRow, _ read: (UInt32, UInt32, UnsafePointer<CChar>?) -> Void) {
-        guard row.isPair else { read(0, 0, nil); return }
-        let bed = bedInfo(for: row.lane)
-        if bed.labels.isEmpty {
-            read(bed.start, bed.count, nil)
-        } else {
-            bed.labels.joined(separator: "\t").withCString { read(bed.start, bed.count, $0) }
-        }
     }
 
     func activeChannels(for lane: Int) -> UInt64 {
@@ -1385,259 +1367,53 @@ private final class WAVExport: @unchecked Sendable {
         return mask
     }
 
-    private func resolvedGroupBounds(
-        for lane: Int, width: Int, preferredID: String?
-    ) -> (shownStart: UInt32, shownCount: UInt32, shownPositioned: UInt32, bedStart: UInt32, bedCount: UInt32) {
-        guard width > 2, channelGroups.indices.contains(lane), !channelGroups[lane].isEmpty else {
-            return (0, 0, 0, 0, 0)
-        }
-        let groups = channelGroups[lane]
-        var offset = 0
-        var spans: [(id: String, start: Int, count: Int, positioned: Bool)] = []
-        for g in groups {
-            spans.append((g.id, offset, g.channels.count, g.positioned))
-            offset += g.channels.count
-        }
-        let fits = { (span: (id: String, start: Int, count: Int, positioned: Bool)) in span.count > 0 && span.start + span.count <= width }
-        // The group on show: the one asked for, else the first, when it has channels and fits;
-        // else every channel, numbered (Windows `group_on_show`).
-        let wanted = spans.first { $0.id == preferredID } ?? spans.first
-        let shown: (Int, Int, Bool)? = wanted.flatMap { fits($0) ? ($0.start, $0.count, $0.positioned) : nil }
-        // The pair's Channels group: the first group that is not objects, has channels and fits
-        // (Windows `channels_group`).
-        let bed: (Int, Int)? = spans.first { !$0.positioned && fits($0) }.map { ($0.start, $0.count) }
-        let s = shown ?? (0, width, false)
-        let b = bed ?? (0, 0)
-        return (UInt32(s.0), UInt32(s.1), s.2 ? 1 : 0, UInt32(b.0), UInt32(b.1))
-    }
-
-    /// Where each of lane `lane`'s groups lies, in order.
-    private func groupSpans(for lane: Int, width: Int) -> [(range: Range<Int>, positioned: Bool)] {
-        guard channelGroups.indices.contains(lane) else { return [] }
-        var offset = 0
-        return channelGroups[lane].compactMap { group in
-            let range = offset..<(offset + group.channels.count)
-            offset = range.upperBound
-            return range.upperBound <= width && !range.isEmpty ? (range, group.positioned) : nil
-        }
-    }
-
-    /// The group chosen channel rows are written with, whatever group is on show now (Windows
-    /// `lane_write`): the objects when any row is an object, else the group that holds them.
-    private func groupHolding(_ channels: [Int], lane: Int, width: Int) -> (range: Range<Int>, positioned: Bool)? {
-        let spans = groupSpans(for: lane, width: width)
-        guard !spans.isEmpty, !channels.isEmpty else { return nil }
-        let holding = { (objects: Bool) in
-            spans.first { $0.positioned == objects && channels.contains(where: $0.range.contains) }
-        }
-        return holding(true) ?? holding(false)
-    }
-
-    private func buildGroupSelectionLanes(
-        names: [String],
-        selectedRows: [RowIdentity]?,
-        hideSilentLanes: Set<Int>,
-        shownGroupIDs: [String?],
-        forPreview: Bool = false
-    ) -> (lanes: [BtFrozenGroupSelectionLane], sources: [UnsafeMutablePointer<CChar>?], labels: [UnsafeMutablePointer<CChar>?]) {
-        var lanes: [BtFrozenGroupSelectionLane] = []
-        var sources: [UnsafeMutablePointer<CChar>?] = []
-        var labels: [UnsafeMutablePointer<CChar>?] = []
-
-        for index in routes.indices {
-            let width = widths.indices.contains(index) ? Int(widths[index]) : 0
-            let laneLabels = channelNames.indices.contains(index) ? channelNames[index] : []
-            let preferredID = shownGroupIDs.indices.contains(index) ? shownGroupIDs[index] : nil
-            var gb = resolvedGroupBounds(for: index, width: width, preferredID: preferredID)
-            let hasBed = (gb.shownCount == 0 && width > 2) || gb.bedCount > 0
-            var maskValid: UInt32 = 0
-            var mask: UInt64 = 0
-            var includePair: UInt32 = (width > 2 && hasBed) ? 1 : 0
-            let forLane = selectedRows?.filter { $0.lane == index } ?? []
-            // A wide lane chosen whole is written as it is shown, with rows that came or went since.
-            let laneWhole = selectedRows?.isEmpty != false || (width > 2 && forLane.contains(.whole(lane: index)))
-
-            if forPreview && width > 2 {
-                // One part per lane, as Windows `preview_plan` plays: the lane chosen whole plays
-                // the group on show; channels of one group play from it; the pair, or channels of
-                // two groups at once, play the pair render of the lane's Channels group.
-                if !laneWhole && forLane.isEmpty { continue }
-                let numbered: (range: Range<Int>, positioned: Bool) = (0..<width, false)
-                let onShow: (range: Range<Int>, positioned: Bool) = gb.shownCount == 0 ? numbered
-                    : (Int(gb.shownStart)..<Int(gb.shownStart + gb.shownCount), gb.shownPositioned != 0)
-                let channelsGroup: (range: Range<Int>, positioned: Bool) = gb.bedCount == 0 ? numbered
-                    : (Int(gb.bedStart)..<Int(gb.bedStart + gb.bedCount), false)
-                var play = onShow
-                var selected: [Int]?
-                if !laneWhole {
-                    let native = forLane.compactMap { row -> Int? in
-                        if case .channel(_, let ch) = row, ch < width, ch < 64 { return ch }
-                        return nil
-                    }
-                    if !forLane.contains(where: \.isPair), !native.isEmpty {
-                        let spans = groupSpans(for: index, width: width)
-                        if let group = spans.first(where: { span in native.allSatisfy { span.range.contains($0) } })
-                            ?? (spans.isEmpty ? numbered : nil) {
-                            play = group
-                            selected = native
-                        } else {
-                            play = channelsGroup
-                        }
-                    } else {
-                        play = channelsGroup
-                    }
-                }
-                gb.shownStart = UInt32(play.range.lowerBound)
-                gb.shownCount = UInt32(play.range.count)
-                gb.shownPositioned = play.positioned ? 1 : 0
-                gb.bedStart = 0
-                gb.bedCount = 0
-                includePair = 0
-                if let selected {
-                    maskValid = 1
-                    mask = selected.reduce(UInt64(0)) { $0 | (1 << UInt64($1)) }
-                }
-            } else if !laneWhole {
-                if forLane.isEmpty { continue }
-                if width > 2 {
-                    let hasPair = forLane.contains(where: \.isPair)
-                    var channels: [Int] = []
-                    for row in forLane {
-                        if case .channel(_, let ch) = row, ch < 64, ch < width { channels.append(ch) }
-                    }
-                    var channelMask: UInt64 = 0
-                    for ch in channels { channelMask |= (1 << UInt64(ch)) }
-                    includePair = (hasPair && hasBed) ? 1 : 0
-                    maskValid = 1
-                    mask = channelMask
-                    if !channels.isEmpty {
-                        if let holding = groupHolding(channels, lane: index, width: width) {
-                            gb.shownStart = UInt32(holding.range.lowerBound)
-                            gb.shownCount = UInt32(holding.range.count)
-                            gb.shownPositioned = holding.positioned ? 1 : 0
-                        }
-                    }
-                } else if width == 2 {
-                    var sideMask: UInt64 = 0
-                    var whole = false
-                    for row in forLane {
-                        switch row {
-                        case .whole: whole = true
-                        case .stereoSide(_, let side): sideMask |= (1 << UInt64(side))
-                        default: break
-                        }
-                    }
-                    if !whole && sideMask != 0 && sideMask != 0b11 {
-                        maskValid = 1
-                        mask = sideMask
-                    }
-                }
-            } else if width > 2, hideSilentLanes.contains(index), gb.shownCount == 0 {
-                // Whole lane (no rows chosen, or the lane chosen whole).
-                // Whole-lane export with hide-silent: export only active channels in this frozen copy + L/R pair.
-                let activeMask = activeChannels(for: index)
-                let shown = ChannelActivityTracker.shownChannels(width: width, labels: laneLabels, activeMask: activeMask)
-                var channelMask: UInt64 = 0
-                for ch in shown where ch < 64 { channelMask |= (1 << UInt64(ch)) }
-                maskValid = 1
-                mask = channelMask
-                includePair = 1
-            }
-
-            let src = names.indices.contains(index) ? strdup(names[index]) : nil
-            let lbl = !laneLabels.isEmpty ? strdup(laneLabels.joined(separator: "\t")) : nil
-            sources.append(src)
-            labels.append(lbl)
-            lanes.append(BtFrozenGroupSelectionLane(
-                index: UInt32(index),
-                route: routes[index],
-                source_name: UnsafePointer(src),
-                channel_labels: UnsafePointer(lbl),
-                channel_mask: mask,
-                channel_mask_valid: maskValid,
-                include_pair: includePair,
-                shown_start: gb.shownStart,
-                shown_count: gb.shownCount,
-                shown_positioned: gb.shownPositioned,
-                bed_start: gb.bedStart,
-                bed_count: gb.bedCount,
-                positions: positions[index]?.pointer
-            ))
-        }
-        return (lanes, sources, labels)
-    }
-
+    /// Plays the rows that are chosen, or every lane whole without any. Which channels that is, and
+    /// which files `write` makes of them, is decided in the core (`rows.rs`) for both desktop apps.
+    /// Returns a problem to show, or nil.
     func play(in slot: OpaquePointer, range: Range<UInt64>, forceMono: Bool, fades: BtFades,
               selectedRows: [RowIdentity]?, hideSilentLanes: Set<Int>, pairBinaural: Bool,
               shownGroupIDs: [String?] = []) -> String? {
-        let built = buildGroupSelectionLanes(
-            names: [], selectedRows: selectedRows, hideSilentLanes: hideSilentLanes, shownGroupIDs: shownGroupIDs,
-            forPreview: true
-        )
-        defer {
-            for s in built.sources { free(s) }
-            for l in built.labels { free(l) }
-        }
-        guard !built.lanes.isEmpty else { return tr("The selected audio is unavailable.") }
-        var errorPtr: UnsafeMutablePointer<CChar>?
-        let ok = built.lanes.withUnsafeBufferPointer {
-            bt_frozen_play_group_selection(
-                frozen, slot, $0.baseAddress, $0.count, range.lowerBound,
-                range.upperBound, forceMono ? 1 : 0, pairBinaural ? 1 : 0, fades, &errorPtr
-            ) == 1
-        }
-        if let errorPtr {
-            let msg = String(cString: errorPtr)
-            bt_string_free(errorPtr)
-            return ok ? nil : msg
-        }
-        return ok ? nil : tr("The selected audio is unavailable.")
+        let described = coreLanes(hideSilentLanes: hideSilentLanes, shownGroupIDs: shownGroupIDs)
+        let playing = described.withClip(of: frozen, range, rows: selectedRows ?? [], fades: fades,
+                                         forceMono: forceMono, pairBinaural: pairBinaural) { bt_clip_play($0, slot) }
+        return playing == 1 ? nil : tr("The selected audio is unavailable.")
     }
 
+    /// Writes the rows as `play` plays them. `lanes` has the lane of each file.
     func write(
         range: Range<UInt64>, directory: String, sampleRate: UInt32, bitsPerSample: UInt32, forceMono: Bool,
         fades: BtFades, names: [String], selectedRows: [RowIdentity]?, hideSilentLanes: Set<Int>,
         wideMode: WideExportMode, pairBinaural: Bool, shownGroupIDs: [String?] = []
     ) -> (urls: [URL], objectsInMono: Bool, error: String?, lanes: [Int?]) {
-        let built = buildGroupSelectionLanes(
-            names: names, selectedRows: selectedRows, hideSilentLanes: hideSilentLanes, shownGroupIDs: shownGroupIDs
-        )
-        defer {
-            for s in built.sources { free(s) }
-            for l in built.labels { free(l) }
-        }
-        guard !built.lanes.isEmpty else { return ([], false, "Invalid capture lanes", []) }
-        var objectsInMonoRaw: UInt32 = 0
-        var errorPtr: UnsafeMutablePointer<CChar>?
-        var lanesPtr: OpaquePointer?
-        let paths = directory.withCString { destination in
-            built.lanes.withUnsafeBufferPointer {
-                bt_frozen_export_group_selection_lanes(
-                    frozen, $0.baseAddress, $0.count, range.lowerBound, range.upperBound,
-                    destination, sampleRate, bitsPerSample, forceMono ? 1 : 0, wideMode.rawValue,
-                    pairBinaural ? 1 : 0, fades, &objectsInMonoRaw, &errorPtr, &lanesPtr
-                )
+        let described = coreLanes(names: names, hideSilentLanes: hideSilentLanes, shownGroupIDs: shownGroupIDs)
+        var problem: UnsafeMutablePointer<CChar>?
+        let written: OpaquePointer? = described.withClip(
+            of: frozen, range, rows: selectedRows ?? [], fades: fades, forceMono: forceMono, pairBinaural: pairBinaural
+        ) { clip in
+            directory.withCString {
+                bt_clip_write(clip, $0, sampleRate, bitsPerSample, wideMode.rawValue, &problem)
             }
         }
-        defer { if let lanesPtr { bt_export_lanes_free(lanesPtr) } }
-        let errorMessage: String?
-        if let errorPtr {
-            errorMessage = String(cString: errorPtr)
-            bt_string_free(errorPtr)
-        } else {
-            errorMessage = nil
+        guard let files = written else {
+            let reason = problem.map { String(cString: $0) }
+            bt_string_free(problem)
+            return ([], false, reason, [])
         }
-        guard let paths else { return ([], false, errorMessage, []) }
-        defer { bt_export_paths_free(paths) }
+        defer { bt_clip_files_free(files) }
         var urls: [URL] = []
-        var lanes: [Int?] = []
-        for index in 0..<bt_export_paths_count(paths) {
-            guard let path = bt_export_path(paths, index) else { continue }
+        var fileLanes: [Int?] = []
+        for index in 0..<bt_clip_files_count(files) {
+            guard let path = bt_clip_file(files, index) else { continue }
             urls.append(URL(fileURLWithPath: String(cString: path)))
-            let lane = lanesPtr.map { bt_export_lane($0, index) } ?? UInt32.max
-            lanes.append(lane == UInt32.max ? nil : Int(lane))
+            fileLanes.append(Int(bt_clip_file_lane(files, index)))
         }
-        return (urls, objectsInMonoRaw != 0, nil, lanes)
+        return (urls, bt_clip_files_objects_in_mono(files) != 0, nil, fileLanes)
+    }
+
+    /// The lanes as they are named and shown for one clip.
+    private func coreLanes(names: [String] = [], hideSilentLanes: Set<Int>, shownGroupIDs: [String?]) -> CoreLanes {
+        CoreLanes(routes: routes, labels: channelNames, groups: channelGroups, positions: positions,
+                  names: names, shown: shownGroupIDs, hidesSilent: hideSilentLanes)
     }
 }
 
@@ -3059,8 +2835,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
-    /// An add-on group with no channels never takes the Channels group's place: the pair is still
-    /// made from the bed (Windows `channels_group` takes the first non-empty group).
+    /// An add-on group with no channels never takes the place of the speakers: the pair is still
+    /// made from the bed.
     static func verifyEmptyGroupKeepsBed() throws {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-empty-group-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -3099,9 +2875,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
-    /// Previews play one part per lane, as Windows `preview_plan` does: the pair with an object
-    /// plays only the pair; a lane chosen whole with Objects on show plays only the objects;
-    /// objects of two groups of a lane without a Channels group play every channel's pair render.
+    /// A preview plays the rows that are chosen, as it does on Windows: the pair and an object
+    /// together, channels of two groups each by itself, and of a lane chosen whole the pair with
+    /// the group on show. A lane of objects alone has an L/R pair too, which is written like any
+    /// other.
     /// Renders offline into a slot with a gate of this process alone.
     static func verifyPreviewPlan() throws {
         func capture(_ widths: [UInt32], _ fill: (Int, Int) -> Float) throws -> OpaquePointer {
@@ -3131,6 +2908,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             return zip(left, right).flatMap { [$0, $1] }
         }
         func same(_ a: [Float], _ b: [Float]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) < 1e-5 } }
+        func sum(_ a: [Float], _ b: [Float]) -> [Float] { zip(a, b).map { $0 + $1 } }
         func loudness(_ a: [Float]) -> Float { a.map(abs).max() ?? 0 }
         var problems: [String] = []
 
@@ -3143,15 +2921,20 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                                      channelGroups: [[bed, objects]]) else { throw CaptureError("Could not freeze") }
         let pair: [RowIdentity] = [.pair(lane: 0, side: 0), .pair(lane: 0, side: 1)]
         let pairOnly = try render(frozen, pair, shown: "objects")
+        let objectOne = try render(frozen, [.channel(lane: 0, index: 3)], shown: "objects")
         let pairAndObject = try render(frozen, pair + [.channel(lane: 0, index: 3)], shown: "objects")
-        if !same(pairOnly, pairAndObject) { problems.append("the pair with Object 1 does not play as the pair alone") }
-        let wholeObjects = try render(frozen, nil, shown: "objects")
-        let objectOne = try render(frozen, [.channel(lane: 0, index: 3), .channel(lane: 0, index: 4)], shown: "objects")
-        if !same(wholeObjects, objectOne) || same(wholeObjects, pairOnly) {
-            problems.append("the lane whole with Objects on show plays the bed too (loudest \(loudness(wholeObjects)))")
+        if !same(pairAndObject, sum(pairOnly, objectOne)) || loudness(objectOne) < 0.05 {
+            problems.append("the pair with Object 1 does not play both")
         }
+        let wholeObjects = try render(frozen, nil, shown: "objects")
+        let bothObjects = try render(frozen, [.channel(lane: 0, index: 3), .channel(lane: 0, index: 4)], shown: "objects")
+        if !same(wholeObjects, sum(pairOnly, bothObjects)) || same(wholeObjects, pairOnly) {
+            problems.append("the lane whole with Objects on show does not play its pair and its objects (loudest \(loudness(wholeObjects)))")
+        }
+        let wholeBed = try render(frozen, nil, shown: "bed")
+        if !same(wholeBed, pairOnly) { problems.append("the lane whole with the bed on show does not play the bed once") }
 
-        // No Channels group, two groups of objects: channels of both play the pair of every channel.
+        // Two groups of objects and no speakers: channels of both play, each by itself.
         let first = AddonChannelGroup(id: "a", label: "A", channels: ["A1", "A2"], positioned: true)
         let second = AddonChannelGroup(id: "b", label: "B", channels: ["B1", "B2"], positioned: true)
         let objectsOnly = try capture([4], { f, c in 0.2 * sinf(Float(f) * Float(c + 2) * 0.03) })
@@ -3159,17 +2942,35 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard let groupsOnly = WAVExport(core: objectsOnly, routes: [.allChannels], channelNames: [["A1", "A2", "B1", "B2"]],
                                          channelGroups: [[first, second]]) else { throw CaptureError("Could not freeze") }
         do {
+            let ofFirst = try render(groupsOnly, [.channel(lane: 0, index: 1)], shown: "a")
+            let ofSecond = try render(groupsOnly, [.channel(lane: 0, index: 2)], shown: "a")
             let across = try render(groupsOnly, [.channel(lane: 0, index: 1), .channel(lane: 0, index: 2)], shown: "a")
-            let otherPair = try render(groupsOnly, [.channel(lane: 0, index: 0), .channel(lane: 0, index: 3)], shown: "b")
-            if !same(across, otherPair) || loudness(across) < 0.01 {
-                problems.append("objects of two groups do not play every channel's pair render")
+            if !same(across, sum(ofFirst, ofSecond)) || same(ofFirst, ofSecond) || loudness(across) < 0.01 {
+                problems.append("objects of two groups do not play each by itself")
             }
         } catch let error as CaptureError {
             problems.append(error.operation)
         }
-        // Channels of the bed and an object at once play the bed's pair, as the pair alone does.
+        // Such a lane shows its pair, and writes it.
+        let rows = WaveformRow.layout(widths: [4], labels: [["A1", "A2", "B1", "B2"]], stereo: false,
+                                      shownGroups: [(group: second, range: 2..<4)]).map(\.identity)
+        if rows != pair + [.channel(lane: 0, index: 2), .channel(lane: 0, index: 3)] {
+            problems.append("a lane of objects shows \(rows)")
+        }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-objects-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let written = groupsOnly.write(range: groupsOnly.span, directory: scratch.path, sampleRate: 48_000, bitsPerSample: 32,
+            forceMono: false, fades: noFades, names: ["Objects"], selectedRows: pair, hideSilentLanes: [],
+            wideMode: .monoFiles, pairBinaural: false, shownGroupIDs: ["b"])
+        let names = written.urls.map(\.lastPathComponent)
+        if names.count != 1 || !names.allSatisfy({ $0.hasSuffix("-Stereo.wav") }) {
+            problems.append("the pair of a lane of objects wrote \(names) \(written.error ?? "")")
+        }
+        // A channel of the bed and an object at once play both.
+        let center = try render(frozen, [.channel(lane: 0, index: 2)], shown: "bed")
         let bedAndObject = try render(frozen, [.channel(lane: 0, index: 2), .channel(lane: 0, index: 3)], shown: "bed")
-        if !same(bedAndObject, try render(frozen, pair, shown: "bed")) { problems.append("bed and object rows do not play the pair") }
+        if !same(bedAndObject, sum(center, objectOne)) { problems.append("a bed row and an object row do not play both") }
         // Hiding silent rows does not change what a whole lane plays.
         let hiding = try { () -> [Float] in
             guard let slot = bt_preview_slot_new_local() else { throw CaptureError("No preview slot") }
@@ -3289,7 +3090,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     /// Rows chosen in one channel group keep their identity when another group is shown, and are
     /// still what is written, named by their own group; a lane held whole takes a row that starts
-    /// sounding later, and is written whole (Windows `carry_rows`, `lanes_chosen_whole`, `lane_write`).
+    /// sounding later, and is written whole.
     static func verifyRowsAcrossGroupsAndActivity() throws {
         let controller = BacktrackingController()
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-groups-\(UUID().uuidString)", isDirectory: true)
@@ -3301,7 +3102,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let labels = ["FL", "FR", "FC", "Object 1", "Object 2"]
         func rows(_ shown: AddonChannelGroup, _ range: Range<Int>) -> [WaveformRow] {
             WaveformRow.layout(widths: [5, 2], labels: [labels, []], stereo: false,
-                               shownGroups: [(group: shown, range: range, hasBed: true), nil])
+                               shownGroups: [(group: shown, range: range), nil])
         }
         let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         view.controller = controller
@@ -3481,6 +3282,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         controller.captureLanes = lanes
         controller.tap = tap
         defer { controller.tap = nil }
+        let labels = exportSampleRates.map { exportRateLabel($0) }
+        guard labels == ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], exportBitDepths == [16, 24, 32] else {
+            throw CaptureError("The export lists show \(labels) and \(exportBitDepths)")
+        }
         let frames = 4_800
         let samples = [Float](repeating: 0.25, count: frames * 2)
         let accepted = tap.withCaptureRead { core in
@@ -6426,7 +6231,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 optionChoice(
                     tr("WAV sample rate"), choices: exportSampleRates, selected: exportSampleRate,
                     action: #selector(exportSampleRateChanged(_:))
-                ) { $0 == 44_100 ? "44.1 kHz" : "\($0 / 1_000) kHz" },
+                ) { exportRateLabel($0) },
                 optionChoice(
                     tr("WAV encoding"), choices: exportBitDepths, selected: exportBitsPerSample,
                     action: #selector(exportEncodingChanged(_:))
@@ -9725,23 +9530,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         tap?.channelGroups(for: lane) ?? []
     }
 
-    func resolvedShownGroup(for lane: Int) -> (group: AddonChannelGroup, range: Range<Int>, hasBed: Bool)? {
+    func resolvedShownGroup(for lane: Int) -> (group: AddonChannelGroup, range: Range<Int>)? {
         let groups = channelGroups(for: lane)
         guard !groups.isEmpty, captureLanes.indices.contains(lane) else { return nil }
-        let preferred = shownChannelGroups[captureLanes[lane].source.key]
-        var offset = 0
-        var chosen: (AddonChannelGroup, Range<Int>)?
-        var hasBed = false
-        for g in groups {
-            let end = offset + g.channels.count
-            if !g.positioned { hasBed = true }
-            if let preferred, g.id == preferred {
-                chosen = (g, offset..<end)
-            }
-            offset = end
-        }
-        let pair = chosen ?? (groups[0], 0..<groups[0].channels.count)
-        return (pair.0, pair.1, hasBed)
+        let asked = shownChannelGroups[captureLanes[lane].source.key]
+        let width = Int(tap?.channelCount(for: lane) ?? 0)
+        guard let index = CoreGroups.onShow(groups, asked: asked, width: width) else { return nil }
+        let start = groups[..<index].reduce(0) { $0 + $1.channels.count }
+        return (groups[index], start..<(start + groups[index].channels.count))
     }
 
     @discardableResult
@@ -12046,7 +11842,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 if let material { return material.activeChannels(for: lane) }
                 return tap.liveActiveMask(for: lane, hideSilent: true)
             }
-            let shownGroups: [(group: AddonChannelGroup, range: Range<Int>, hasBed: Bool)?] = (0..<tap.laneCount).map { lane in
+            let shownGroups: [(group: AddonChannelGroup, range: Range<Int>)?] = (0..<tap.laneCount).map { lane in
                 controller?.resolvedShownGroup(for: lane)
             }
             requestedRows = WaveformRow.layout(widths: widths, labels: tap.captureChannelNames,

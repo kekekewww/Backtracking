@@ -419,7 +419,7 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D BACKTRACKING_CAP
   "$source_dir/BacktrackingApp.swift" "$source_dir/SystemAudioTap.swift" "$source_dir/StartupUpdater.swift" \
   "$source_dir/FrequencyWaveform.swift" "$source_dir/RecorderHotkeys.swift" "$source_dir/TestCopy.swift" \
   "$source_dir/WaveformLayout.swift" "$source_dir/WaveformInput.swift" "$source_dir/AddonHost.swift" \
-  "$source_dir/Localization.swift" \
+  "$source_dir/CoreLanes.swift" "$source_dir/Localization.swift" \
   "$scratch/Verify.swift" "$target_dir/$rust_target/release/libbacktracking_addon_host.a" \
   -framework AppKit -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
   -framework ServiceManagement -framework Carbon -framework CoreGraphics -o "$scratch/verify"
