@@ -845,49 +845,44 @@ impl SynchronizedCapture {
             return Err(CaptureError::InvalidChannelCount);
         }
         let first_frame = earlier.capture.frame_range().start;
-        // What a lane has, and what of it goes on. The channels it kept are given up once it only
-        // holds audio of the source that was placed in them.
-        let held: Vec<_> = lanes
-            .iter()
-            .map(|lane| {
-                let (index, channels) = lane.earlier.as_ref()?;
-                let outlived = earlier
-                    .places
-                    .get(*index)?
-                    .as_ref()
-                    .filter(|places| places.since <= first_frame && !places.source.is_empty());
-                Some(match outlived {
-                    Some(places) => (
-                        places.source.clone(),
-                        filled_from(&places.sources, places.source.len()),
-                    ),
-                    None => (channels.clone(), (0..channels.len()).map(Some).collect()),
-                })
-            })
-            .collect();
+        let go_on = |lane: &NextLane, rule: fn(&[LaneChannel], &[LaneChannel]) -> ContinuedLane| {
+            let Some((index, held)) = &lane.earlier else {
+                return ContinuedLane::new(lane.source.len());
+            };
+            // A lane that only holds audio of the source which was placed in the channels it kept
+            // needs no more than those of that source, and gives up its own for others.
+            let outlived = earlier.places[*index]
+                .as_ref()
+                .filter(|places| places.since <= first_frame && !places.source.is_empty());
+            let Some(places) = outlived else {
+                return rule(held, &lane.source);
+            };
+            let continued = rule(&places.source, &lane.source);
+            if continued.keeps_channels {
+                return ContinuedLane {
+                    input: chain(&continued.input, &places.sources),
+                    earlier: (0..held.len()).map(Some).collect(),
+                    ..continued
+                };
+            }
+            let filled = filled_from(&places.sources, places.source.len());
+            ContinuedLane {
+                earlier: chain(&filled, &continued.earlier),
+                ..continued
+            }
+        };
         let mut continued: Vec<_> = lanes
             .iter()
-            .zip(&held)
-            .map(|(lane, held)| match held {
-                Some((channels, _)) => continue_lane(channels, &lane.source),
-                None => ContinuedLane::new(lane.source.len()),
-            })
+            .map(|lane| go_on(lane, continue_lane))
             .collect();
         // Lanes give up the channels they kept, the last one first, when all of them are too many.
-        for index in (0..lanes.len()).rev() {
+        for (index, lane) in lanes.iter().enumerate().rev() {
             let total: usize = continued.iter().map(|lane| lane.earlier.len()).sum();
             if total <= 64 {
                 break;
             }
-            if let (Some((channels, _)), true) = (&held[index], continued[index].keeps_channels) {
-                if !lanes[index].source.is_empty() {
-                    continued[index] = take_source(channels, &lanes[index].source);
-                }
-            }
-        }
-        for (lane, held) in continued.iter_mut().zip(&held) {
-            if let Some((_, earlier)) = held {
-                lane.earlier = chain(earlier, &lane.earlier);
+            if continued[index].keeps_channels && !lane.source.is_empty() {
+                continued[index] = go_on(lane, take_source);
             }
         }
         if !continued
@@ -962,6 +957,14 @@ impl SynchronizedCapture {
     pub fn lane_places(&self, lane: usize) -> Option<&[Option<usize>]> {
         let places = self.places.get(lane)?.as_ref()?;
         Some(&places.sources)
+    }
+
+    /// Gives the channels of `lane`'s source other names, while the source itself goes on.
+    pub fn rename_source(&mut self, lane: usize, source: Vec<LaneChannel>) {
+        let places = self.places.get_mut(lane).and_then(Option::as_mut);
+        if let Some(places) = places.filter(|places| places.source.len() == source.len()) {
+            places.source = source;
+        }
     }
 
     pub fn retain_silence(&self) -> bool {

@@ -142,13 +142,46 @@ fn channels_that_nothing_needs_any_more_are_given_up() {
     assert_eq!(capture.capture().frame_range(), 1_000..11_000);
     assert!(capture.has_outlived_channels());
 
-    let lanes = next(&[(&FIVE, &["L", "R"]), (&["Merged"], &["Merged"])]);
+    // They stay while the next source has a place among those of the one that is held.
+    let lanes = next(&[(&FIVE, &["Merged"]), (&["Merged"], &["Merged"])]);
+    let (mut capture, continued) = go_on(&mut capture, &lanes);
+    assert!(continued[0].keeps_channels && !capture.has_outlived_channels());
+    let both = [Some(0), Some(0), None, None, None, None];
+    assert_eq!(capture.lane_places(0), Some(&both[..]));
+    assert_eq!(capture.capture().track_channels(0), Some(6));
+    for second in 12..22 {
+        push(&mut capture, second, &[&[0.75], &[0.25]]);
+    }
+    let silent = [0.0; 4];
+    assert_eq!(
+        frame(&capture, 11_000),
+        [&[0.75, 0.75][..], &silent, &[0.25]].concat()
+    );
+    assert!(capture.has_outlived_channels());
+
+    let lanes = next(&[(&FIVE, &["Merged"]), (&["Merged"], &["Merged"])]);
     let (capture, continued) = go_on(&mut capture, &lanes);
     assert!(!continued[0].keeps_channels && !capture.has_outlived_channels());
-    assert_eq!(continued[0].earlier, [Some(0), Some(1)]);
-    assert_eq!(capture.capture().track_channels(0), Some(2));
-    assert_eq!(frame(&capture, 1_000), [0.5, -0.5, 0.0]);
-    assert_eq!(frame(&capture, 10_000), [0.5, -0.5, 0.25]);
+    assert_eq!(continued[0].earlier, [Some(0)]);
+    assert_eq!(capture.capture().track_channels(0), Some(1));
+    assert_eq!(frame(&capture, 11_000), [0.75, 0.25]);
+}
+
+#[test]
+fn a_lane_gives_up_the_channels_it_kept_for_those_of_another_source() {
+    let mut old = capture(&[3]);
+    push(&mut old, 1, &[&[0.1, 0.2, 0.3]]);
+    let held = ["FL", "FR", "BC"];
+    let (mut capture, _) = go_on(&mut old, &next(&[(&held, &["L", "R"])]));
+    for second in 2..12 {
+        push(&mut capture, second, &[&[0.5, -0.5]]);
+    }
+    assert!(capture.has_outlived_channels());
+    // Its own channels have no place in these, but those of the stereo audio it holds do.
+    let (capture, continued) = go_on(&mut capture, &next(&[(&held, &FIVE)]));
+    assert!(!continued[0].keeps_channels);
+    assert_eq!(continued[0].earlier[..3], [Some(0), Some(1), None]);
+    assert_eq!(frame(&capture, 5_000), [0.5, -0.5, 0.0, 0.0, 0.0, 0.0]);
 }
 
 #[test]

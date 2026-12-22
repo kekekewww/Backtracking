@@ -261,16 +261,7 @@ impl PositionTimeline {
 
     /// Moves what is known of channel `sources[c]` to channel `c`, as the audio of the lane was.
     pub(crate) fn place_channels(&mut self, sources: &[Option<usize>]) {
-        let mut track = PositionTrack::with_memory_limit(TRACK_BYTES);
-        for (channel, source) in sources.iter().enumerate() {
-            for key in source
-                .iter()
-                .flat_map(|&source| self.track.channel_positions(source, 0..u64::MAX))
-            {
-                track.insert(channel, key);
-            }
-        }
-        self.track = track;
+        self.track.place_channels(sources);
     }
 
     pub(crate) fn clear(&mut self) {

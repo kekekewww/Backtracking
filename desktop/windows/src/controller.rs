@@ -1779,16 +1779,22 @@ impl CaptureSession {
             // The channels of another stream are those of the audio only once it is open, which
             // `configure_capture` then sees to.
             if groups_changed && !input_changed {
-                if self.keeps_channels() {
+                let lanes: Vec<_> = (0..self.lane_count())
+                    .filter(|&lane| {
+                        self.formats[lane].is_some()
+                            && self.sources[lane]
+                                .as_ref()
+                                .is_some_and(|settings| settings.source.same_source(&source))
+                    })
+                    .collect();
+                if lanes
+                    .iter()
+                    .any(|&lane| self.waiting[lane] || self.layout_blocked[lane])
+                {
+                    // The groups may describe the audio now, which the lane then records.
                     self.configure_capture();
-                    continue;
-                }
-                for lane in 0..self.lane_count() {
-                    if self.sources[lane]
-                        .as_ref()
-                        .is_some_and(|settings| settings.source.same_source(&source))
-                        && self.formats[lane].is_some()
-                    {
+                } else {
+                    for lane in lanes {
                         let allowed = self.sources[lane]
                             .as_ref()
                             .and_then(|settings| {
@@ -1813,14 +1819,19 @@ impl CaptureSession {
                         }
                         match self.groups_for_lane(lane) {
                             Ok(groups) => {
-                                self.source_channels[lane] =
-                                    self.capture_lanes[lane].map(|_| lane_channels(&groups));
+                                let channels = lane_channels(&groups);
+                                let physical = self.capture_lanes[lane];
+                                self.source_channels[lane] = physical.map(|_| channels.clone());
                                 self.source_groups[lane] = groups.clone();
-                                self.groups[lane] = groups;
-                                if self.layout_blocked[lane] {
-                                    self.statuses[lane] = None;
+                                // A lane that has kept other channels goes on to show those.
+                                match self.capture.as_mut().zip(physical) {
+                                    Some((capture, lane))
+                                        if capture.lane_places(lane).is_some() =>
+                                    {
+                                        capture.rename_source(lane, channels);
+                                    }
+                                    _ => self.groups[lane] = groups,
                                 }
-                                self.layout_blocked[lane] = false;
                             }
                             Err(reason) => {
                                 self.statuses[lane] = Some(reason);
@@ -3448,6 +3459,17 @@ mod tests {
             assert!((0..8).all(|channel| channel == 6 || frame[channel] == 0.0));
             assert_eq!(stereo[middle * 2..][..2], [0.5, -0.5]);
         }
+
+        // Another name for a channel changes nothing about where the channels go.
+        let generation = session.generation;
+        description.revision += 1;
+        description.addons[0].sources[0].groups.as_mut().unwrap()[0].channels[2] = "Vocals".into();
+        session.apply_addon_snapshot(Arc::new(description));
+        session.configure_capture();
+        assert_eq!(session.source_groups[0][0].labels[2], "Vocals");
+        assert_eq!(session.groups[0][0].labels, WIDE);
+        assert_eq!(session.generation, generation);
+        assert_eq!(retained_samples(&session), [lane, stereo]);
     }
 
     #[test]

@@ -19,6 +19,9 @@ bool bt_positions_insert(BtPositionTrack *, uint32_t channel, BtPositionKey key)
 void bt_positions_clock_evicted_before(BtPositionTrack *, uint64_t first);
 void bt_positions_retain(BtPositionTrack *, uint64_t first, uint64_t end);
 void bt_positions_clear(BtPositionTrack *);
+/* Moves what is known of channel sources[c] to channel c, for count channels (at most 64), after
+   bt_tracks_continue moved the audio. UINT32_MAX leaves a channel empty. */
+void bt_positions_place(BtPositionTrack *, const uint32_t *sources, uintptr_t count);
 /* Reports a key-budget or clock eviction once per history (reset by clear). */
 bool bt_positions_take_overflowed(BtPositionTrack *);
 BtFrozenPositions *bt_positions_freeze(const BtPositionTrack *);

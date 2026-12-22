@@ -70,6 +70,23 @@ pub unsafe extern "C" fn bt_positions_insert(
     );
     true
 }
+/// Moves what is known of channel `sources[c]` to channel `c`; `u32::MAX` leaves `c` empty.
+#[no_mangle]
+pub unsafe extern "C" fn bt_positions_place(
+    p: *mut BtPositionTrack,
+    sources: *const u32,
+    count: usize,
+) {
+    let Some(t) = p.as_mut() else { return };
+    if sources.is_null() || count > 64 {
+        return;
+    }
+    let sources: Vec<_> = std::slice::from_raw_parts(sources, count)
+        .iter()
+        .map(|&source| (source != u32::MAX).then_some(source as usize))
+        .collect();
+    t.track.place_channels(&sources);
+}
 #[no_mangle]
 pub unsafe extern "C" fn bt_positions_retain(p: *mut BtPositionTrack, first: u64, end: u64) {
     if let Some(t) = p.as_mut() {
@@ -209,6 +226,25 @@ mod tests {
             for frozen in [before, after, reset] {
                 bt_frozen_positions_free(frozen);
             }
+        }
+    }
+
+    #[test]
+    fn positions_move_with_the_channels_they_belong_to() {
+        unsafe {
+            let live = bt_positions_new();
+            assert!(bt_positions_insert(live, 0, key(1)));
+            assert!(bt_positions_insert(live, 2, key(2)));
+            assert!(bt_positions_insert(live, 2, key(3)));
+            let sources = [2, u32::MAX, 0, 2, 9];
+            bt_positions_place(live, sources.as_ptr(), sources.len());
+            let frames = |channel| -> Vec<_> {
+                let keys = (*live).track.channel_positions(channel, 0..u64::MAX);
+                keys.iter().map(|key| key.frame).collect()
+            };
+            let placed: Vec<_> = (0..5).map(frames).collect();
+            assert_eq!(placed, [vec![2, 3], vec![], vec![1], vec![2, 3], vec![]]);
+            bt_positions_free(live);
         }
     }
 

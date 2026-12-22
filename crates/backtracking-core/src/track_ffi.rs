@@ -1,10 +1,12 @@
+mod continuing;
+
 use std::ffi::{c_char, CStr, CString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use crate::export::{export_routed_track_refs, TrackAudio};
@@ -59,6 +61,7 @@ impl TrackSender {
 
 struct TrackReader {
     rate: u32,
+    history: DurationChoice,
     senders: Vec<Option<TrackSender>>,
     sender_audio: Vec<f32>,
     sender_bars: Vec<usize>,
@@ -67,7 +70,8 @@ struct TrackReader {
 }
 
 struct BtTracks {
-    queues: Vec<Arc<TimedAudioQueue>>,
+    /// Only written to exchange the queue of a lane whose source has other channels from now on.
+    queues: Vec<RwLock<Arc<TimedAudioQueue>>>,
     reader: Mutex<TrackReader>,
     enabled: AtomicBool,
     /// Lanes that record System playback, where audio captured while a Backtracking preview may
@@ -77,8 +81,8 @@ struct BtTracks {
 }
 
 impl BtTracks {
-    fn queue(&self, lane: u32) -> Option<&TimedAudioQueue> {
-        self.queues.get(lane as usize).map(Arc::as_ref)
+    fn queue(&self, lane: u32) -> Option<RwLockReadGuard<'_, Arc<TimedAudioQueue>>> {
+        self.queues.get(lane as usize)?.read().ok()
     }
 
     fn drain(&self, reader: &mut TrackReader, ingest: bool, flush: bool) {
@@ -87,6 +91,7 @@ impl BtTracks {
         for _ in 0..512 {
             let mut progressed = false;
             for (lane, queue) in self.queues.iter().enumerate() {
+                let Ok(queue) = queue.read() else { continue };
                 if let Some(sender) = &mut senders[lane] {
                     sender.connect(queue.channels());
                     let Some(receiver) = &mut sender.receiver else { continue };
@@ -135,6 +140,11 @@ impl BtTracks {
     }
 }
 
+/// A queue with room for a delayed UI poll at high source rates.
+fn lane_queue(rate: u32, channels: usize) -> Arc<TimedAudioQueue> {
+    TimedAudioQueue::new(96_000.max(rate as usize / 4), 512, channels)
+}
+
 fn sample_rate(rate: f64) -> Option<u32> {
     (1.0..=384_000.0)
         .contains(&rate)
@@ -177,12 +187,14 @@ fn new_tracks(rate: f64, widths: &[u32], history_secs: u32, budget: usize) -> *m
     else {
         return ptr::null_mut();
     };
-    // Keep enough capacity to tolerate a delayed UI poll at high source rates.
-    let capacity = 96_000.max(rate as usize / 4);
     Box::into_raw(Box::new(BtTracks {
-        queues: widths.iter().map(|&width| TimedAudioQueue::new(capacity, 512, width)).collect(),
+        queues: widths
+            .iter()
+            .map(|&width| RwLock::new(lane_queue(rate, width)))
+            .collect(),
         reader: Mutex::new(TrackReader {
             rate,
+            history,
             synchronized,
             senders: widths.iter().map(|_| None).collect(),
             sender_audio: Vec::new(),
@@ -220,11 +232,45 @@ unsafe extern "C" fn bt_tracks_push_interleaved(
     timestamp_ns: u64,
     source_rate: f64,
 ) -> u32 {
+    let channels = bt_tracks_source_channels(core, lane);
+    bt_tracks_push_packet(
+        core,
+        lane,
+        channels,
+        data,
+        frames,
+        timestamp_ns,
+        source_rate,
+    )
+}
+
+/// The channels that the packets of a lane have.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_source_channels(core: *const BtTracks, lane: u32) -> u32 {
+    let queue = core.as_ref().and_then(|core| core.queue(lane));
+    queue.map_or(0, |queue| queue.channels() as u32)
+}
+
+/// Takes no packet from a producer that was made for another number of channels, which can still
+/// have one on its way when `bt_tracks_continue` changes the channels of its lane.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_push_packet(
+    core: *const BtTracks,
+    lane: u32,
+    channels: u32,
+    data: *const f32,
+    frames: u32,
+    timestamp_ns: u64,
+    source_rate: f64,
+) -> u32 {
     let Some(core) = core.as_ref() else { return 0 };
     let (Some(queue), Some(rate)) = (core.queue(lane), sample_rate(source_rate)) else {
         return 0;
     };
-    if data.is_null() || !core.enabled.load(Ordering::Acquire) {
+    if data.is_null()
+        || queue.channels() != channels as usize
+        || !core.enabled.load(Ordering::Acquire)
+    {
         return 0;
     }
     let Some(samples) = (frames as usize).checked_mul(queue.channels()) else {
@@ -330,6 +376,7 @@ unsafe extern "C" fn bt_tracks_set_history(core: *const BtTracks, seconds: u32) 
     let Ok(mut reader) = core.reader.lock() else {
         return 0;
     };
+    reader.history = history;
     reader.synchronized.capture_mut().set_retention(history);
     1
 }
@@ -434,7 +481,7 @@ unsafe extern "C" fn bt_tracks_attach_sender(
     let (Some(core), Some(route)) = (core.as_ref(), ChannelRoute::from_code(route)) else { return 0 };
     if id.is_null() { return 0; }
     let Ok(id) = CStr::from_ptr(id).to_str() else { return 0 };
-    let Some(queue) = core.queue(lane) else { return 0 };
+    let Some(channels) = core.queue(lane).map(|queue| queue.channels()) else { return 0 };
     let Ok(receiver) = SenderReceiver::connect(id) else { return 0 };
     let mut sender = TrackSender {
         id: id.to_owned(),
@@ -443,7 +490,7 @@ unsafe extern "C" fn bt_tracks_attach_sender(
         weights: Vec::new(),
         retry_at: Instant::now(),
     };
-    if !sender.bind(receiver, queue.channels()) { return 0; }
+    if !sender.bind(receiver, channels) { return 0; }
     let Ok(mut reader) = core.reader.lock() else { return 0 };
     reader.senders[lane as usize] = Some(sender);
     1
@@ -588,8 +635,9 @@ unsafe extern "C" fn bt_tracks_end_frame(core: *const BtTracks) -> u64 {
 #[no_mangle]
 unsafe extern "C" fn bt_tracks_channels(core: *const BtTracks, lane: u32) -> u32 {
     core.as_ref()
-        .and_then(|core| core.queue(lane))
-        .map_or(0, |queue| queue.channels() as u32)
+        .and_then(|core| core.reader.lock().ok())
+        .and_then(|reader| reader.synchronized.capture().track_channels(lane as usize))
+        .map_or(0, |channels| channels as u32)
 }
 
 #[no_mangle]
