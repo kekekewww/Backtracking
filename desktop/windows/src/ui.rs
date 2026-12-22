@@ -47,7 +47,8 @@ use backtracking_ui::{
     options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
     paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
     paint_waveform_trace, remeasure_options_menu, short_history_note, status_led, status_line,
-    trace_bin, waiting_text, wav_format_label, waveform_press, wide_export_label,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_pan, wheel_turns,
+    wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -71,6 +72,7 @@ use winit::{
 mod addon_sources;
 mod addons_page;
 mod commands;
+mod flag_keys;
 mod harness;
 mod hotkeys_page;
 mod look;
@@ -629,6 +631,8 @@ struct Recorder {
     /// By logical lane: whether `selection_rows` held every row of that lane when the
     /// selection was made. Such a lane is saved and dragged out whole.
     selection_whole: Vec<bool>,
+    /// The waveform as the keyboard focus knows it, once it was drawn.
+    waveform_id: Option<egui::Id>,
     /// The row a drag-out without a selection takes while rows are separate.
     drag_row: Option<RowSource>,
     /// While a drag selecting rows is past the edge of a lane that scrolls, when that lane
@@ -1023,11 +1027,11 @@ enum ScrollTarget {
 
 /// With more than two lanes, the plot's left margin holds each lane's letter in a column of
 /// this width, wide enough for "BL", and a stacked lane's channel names after it.
-const LETTER_COLUMN: f32 = 12.0;
+const LETTER_COLUMN: f32 = 15.0;
 /// The margin for letters alone, with more than two lanes and none stacked.
-const LETTER_GUTTER: f32 = 16.0;
+const LETTER_GUTTER: f32 = 18.0;
 /// The margin for letters and channel names, with more than two lanes and one stacked.
-const LETTERED_GUTTER: f32 = LETTER_COLUMN + stack::LABEL_GUTTER - 4.0;
+const LETTERED_GUTTER: f32 = LETTER_COLUMN + stack::LABEL_GUTTER;
 
 /// The plot's left margin for `lanes` lanes, any of them `stacked`, when it needs more than
 /// the usual inset (see `Recorder::label_gutter`).
@@ -2843,6 +2847,7 @@ impl Recorder {
             separate_rows: false,
             selection_rows: Vec::new(),
             selection_whole: vec![false; MAX_LANES],
+            waveform_id: None,
             drag_row: None,
             edge_scroll: None,
             lane_key: None,
@@ -4691,9 +4696,11 @@ impl Recorder {
             WindowCommand::Clear if capture_controls => self.clear_capture(),
             WindowCommand::UndoClear if capture_controls => self.undo_clear(),
             WindowCommand::SaveSnapshot if capture_controls => self.save_snapshot(),
+            WindowCommand::SelectAll if capture_controls => self.select_all(),
             WindowCommand::ToggleCapture
             | WindowCommand::Clear
             | WindowCommand::UndoClear
+            | WindowCommand::SelectAll
             | WindowCommand::SaveSnapshot => {}
             WindowCommand::SeparateLanes => self.toggle_separate_rows(),
             WindowCommand::WaveformOnly => {
@@ -7515,32 +7522,21 @@ impl Recorder {
             ));
         }
         let (hover, position, press, down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Primary),
-                steps,
+                wheel_turns(&input.events, false).y,
             )
         });
         // A lane's box, or the plot's column while it scrolls.
@@ -7716,35 +7712,31 @@ impl Recorder {
         tip
     }
 
+    /// The frames the view was last asked to show. Their picture may still be under way.
+    fn requested_frames(&self) -> &Range<u64> {
+        self.zoom_frames.as_ref().unwrap_or(&self.history_frames)
+    }
+
+    /// Zooms with the wheel, and pans with it sideways or with a middle drag. True while a
+    /// middle drag has the pointer.
     fn interact_timeline(&mut self, ui: &egui::Ui, rect: Rect) -> bool {
         let audio = self.audio_rect(rect);
-        let (hover, position, pan_press, pan_down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Middle,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+        let (hover, position, pan_press, pan_down, turns) = ui.input(|input| {
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Middle),
-                steps,
+                wheel_turns(&input.events, false),
             )
         });
         if self.gesture.is_some() || audio.width() <= 1.0 {
@@ -7766,7 +7758,7 @@ impl Recorder {
             }
             return true;
         }
-        if steps != 0.0
+        if turns != Vec2::ZERO
             && let Some(point) = hover.filter(|point| {
                 rect.contains(*point)
                     && !self
@@ -7778,11 +7770,17 @@ impl Recorder {
                         .is_some_and(|list| list.contains(*point))
             })
         {
-            let requested = self.zoom_frames.as_ref().unwrap_or(&self.history_frames);
+            let requested = self.requested_frames();
             let count = requested.end - requested.start;
+            // A swipe is seldom straight, so only the longer of its two directions counts.
+            if turns.x.abs() > turns.y.abs() {
+                let offset = wheel_pan(turns.x, count, audio.width());
+                self.set_visible_frames(requested.start.saturating_add_signed(offset), count);
+                return false;
+            }
             let total = self.history_frames.end - self.history_frames.start;
             let minimum = waveform::minimum_zoom_frames(audio.width(), total).min(count);
-            let new_count = ((count as f64 * 1.22f64.powf(f64::from(-steps.clamp(-12.0, 12.0))))
+            let new_count = ((count as f64 * 1.22f64.powf(f64::from(-turns.y.clamp(-12.0, 12.0))))
                 .round() as u64)
                 .clamp(minimum, total);
             let fraction_at = |bounds: Rect| {
@@ -7799,8 +7797,8 @@ impl Recorder {
                 anchor.saturating_sub((new_count as f64 * fraction).round() as u64),
                 new_count,
             );
-            return true;
         }
+        // A press while the wheel still turns, as after a swipe, is not lost.
         false
     }
 
@@ -8054,6 +8052,7 @@ impl Recorder {
                         _ => None,
                     };
                     let labelled = lane_box.row_height >= stack::LABELLED_ROW_HEIGHT;
+                    let font = egui::FontId::monospace(stack::label_size(lane_box.row_height));
                     // A lane's letter is amber while its source has a problem.
                     let letter_color = if self.controller.source_status(plan.lane).is_some() {
                         ERROR_LED
@@ -8073,7 +8072,7 @@ impl Recorder {
                             Pos2::new(x, row.center().y),
                             egui::Align2::LEFT_CENTER,
                             label,
-                            egui::FontId::monospace(8.0),
+                            font.clone(),
                             color,
                         );
                     }
@@ -8082,7 +8081,7 @@ impl Recorder {
                             Pos2::new(rect.left() + 1.0, row.center().y),
                             egui::Align2::LEFT_CENTER,
                             lane_name(plan.lane),
-                            egui::FontId::monospace(8.0),
+                            font,
                             letter_color,
                         );
                     }
@@ -8875,12 +8874,23 @@ impl eframe::App for Recorder {
         let open_menu = commands_allowed
             && ui.input(|input| input.pointer.button_clicked(PointerButton::Secondary));
         // A focused widget (a text field, or a button reached with Tab) owns the keyboard, and
-        // keys pressed in the Options window never reach this viewport's input at all.
-        let shortcut = (commands_allowed
+        // keys pressed in the Options window never reach this viewport's input at all. The
+        // waveform has no keys but these.
+        let keys_allowed = commands_allowed
             && !egui::Popup::is_any_open(ui.ctx())
-            && ui.memory(|memory| memory.focused().is_none()))
-        .then(|| ui.input(|input| window_shortcut(&input.events, &self.hotkeys)))
-        .flatten();
+            && ui.memory(|memory| {
+                memory
+                    .focused()
+                    .is_none_or(|id| Some(id) == self.waveform_id)
+            });
+        let shortcut = keys_allowed
+            .then(|| ui.input(|input| window_shortcut(&input.events, &self.hotkeys)))
+            .flatten();
+        let flag_steps = if keys_allowed && self.selection.is_some() {
+            ui.input(|input| flag_keys::flag_steps(&input.events, &self.hotkeys))
+        } else {
+            Vec::new()
+        };
         if self.lane_key.is_none() {
             self.lane_key = frame
                 .winit_window()
@@ -8946,6 +8956,15 @@ impl eframe::App for Recorder {
                 };
                 let size = Vec2::new(ui.available_width(), height);
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                self.waveform_id = Some(response.id);
+                if response.has_focus() {
+                    // Here the arrow keys move the flags of a selection, and not the focus.
+                    let own_keys = egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    };
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, own_keys));
+                }
                 let plot = rect.shrink(self.border_inset());
                 if self.plot_rect.size() != plot.size() {
                     self.next_refresh = Instant::now();
@@ -8969,6 +8988,11 @@ impl eframe::App for Recorder {
                     self.interact_waveform(ui, frame, rect.shrink(self.border_inset()));
                 }
                 self.draw_waveform(ui, rect, !interaction_blocked && window_cursor.is_none());
+                if response.has_focus() {
+                    let ring = Stroke::new(1.0, self.accent);
+                    ui.painter()
+                        .rect_stroke(rect, 0.0, ring, egui::StrokeKind::Inside);
+                }
                 if self.waveform_only {
                     self.draw_compact_status(ui, rect);
                 } else {
@@ -9005,6 +9029,8 @@ impl eframe::App for Recorder {
                 KeyEffect::TogglePreview => self.toggle_preview(ui.ctx()),
                 KeyEffect::CancelSelection => self.cancel_selection(),
             }
+        } else if !flag_steps.is_empty() {
+            self.step_flags(&flag_steps);
         }
         // A package dropped on this window opens its confirmation in Options. Other files are
         // left alone, and a clip dragged out never drops here (`file_drag` cancels a drop on

@@ -13,8 +13,9 @@ use std::ops::Range;
 pub const MIN_ROW_HEIGHT: f32 = 14.0;
 /// The row height a window grows for when a wide lane appears.
 pub const COMFORTABLE_ROW_HEIGHT: f32 = 20.0;
-/// The plot's left margin while any lane is stacked: room for labels like "LFE" or "Ltf".
-pub const LABEL_GUTTER: f32 = 28.0;
+/// The plot's left margin while any lane is stacked: room for labels like "LFE" or "Ltf", up to
+/// four characters.
+pub const LABEL_GUTTER: f32 = 30.0;
 /// Rows lower than this are drawn without their labels, which would overlap.
 pub const LABELLED_ROW_HEIGHT: f32 = 9.0;
 /// The shortest scroll thumb, so it stays easy to grab.
@@ -256,6 +257,11 @@ pub fn comfortable_height(lanes: &[LaneRows]) -> Option<f32> {
         .then(|| lanes.iter().map(|lane| lane.rows).sum::<usize>() as f32 * COMFORTABLE_ROW_HEIGHT)
 }
 
+/// The size of the label of a row this high, in points. Low rows take a smaller one.
+pub fn label_size(row_height: f32) -> f32 {
+    (row_height - 3.0).clamp(8.0, 11.0)
+}
+
 /// A channel name short enough for the label column. Long names keep a trailing number
 /// ("Object 12" shows "12") or their first four characters; the tooltip has the full name.
 pub fn short_label(label: &str) -> String {
@@ -293,6 +299,18 @@ mod tests {
         LaneRows {
             rows,
             stacked: true,
+        }
+    }
+
+    #[test]
+    fn labels_are_as_large_as_their_rows_take() {
+        for (height, size) in [
+            (LABELLED_ROW_HEIGHT, 8.0),
+            (12.5, 9.5),
+            (MIN_ROW_HEIGHT, 11.0),
+            (80.0, 11.0),
+        ] {
+            assert!(close(label_size(height), size), "{height}");
         }
     }
 

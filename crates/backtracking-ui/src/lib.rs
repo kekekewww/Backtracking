@@ -27,7 +27,7 @@ pub use form::{
     OPTIONS_TITLE_TEXT, OPTIONS_TWO_COLUMN_WIDTH, OPTIONS_VALUE_TEXT, configure_options_menu,
     configure_options_style, options_bold_family, options_choice, options_control_right,
     options_control_width, options_field, options_group_heading, options_heading_text, options_list,
-    options_menu_height, options_navigation_item, options_note, options_value,
+    options_menu_height, options_navigation_item, options_note, options_text, options_value,
     remeasure_options_menu,
 };
 pub use options::{
@@ -46,8 +46,8 @@ pub use theme::{
     distinguishable, muted_accent, selected_waveform_color,
 };
 pub use timeline::{
-    FlagReach, fit_frame_range, flag_handle_at, frame_x, paint_guide_lines, selection_modifiers,
-    waveform_press,
+    FlagReach, WHEEL_TURN, fit_frame_range, flag_handle_at, frame_x, paint_guide_lines,
+    selection_modifiers, waveform_press, wheel_pan, wheel_turns,
 };
 pub use toolbar::{
     TransportGlyph, icon_button, meter_number, paint_transport_glyph, status_led, status_line,

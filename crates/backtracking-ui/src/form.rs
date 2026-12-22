@@ -4,7 +4,7 @@
 //! lays out its own frame around these pieces, so the pages read the same in both.
 
 use backtracking_core::waveform;
-use egui::{Color32, Pos2, Rect, Vec2};
+use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::options::combo_popup_height;
 
@@ -93,6 +93,10 @@ pub fn options_navigation_item(
             Color32::TRANSPARENT
         };
         painter.rect_filled(rect, 6.0, fill);
+        if response.has_focus() {
+            let ring = Stroke::new(1.0, accent);
+            painter.rect_stroke(rect, 6.0, ring, egui::StrokeKind::Inside);
+        }
         if selected {
             let bar = Rect::from_min_max(
                 Pos2::new(rect.left(), rect.top() + 9.0),
@@ -135,6 +139,14 @@ pub fn options_value(ui: &mut egui::Ui, text: &str) {
         ui.add(egui::Label::new(egui::RichText::new(text).color(OPTIONS_VALUE_TEXT)).truncate())
             .on_hover_text(text);
     });
+}
+
+/// A value like `options_value` that takes as many lines as it needs.
+pub fn options_text(ui: &mut egui::Ui, text: &str) {
+    // The first line stands level with the name beside it, which is centred on a control.
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    ui.add_space(((ui.spacing().interact_size.y - line) / 2.0).max(0.0));
+    ui.add(egui::Label::new(egui::RichText::new(text).color(OPTIONS_VALUE_TEXT)).wrap());
 }
 
 /// A quiet line of explanation under a control.
@@ -270,6 +282,88 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn a_text_beside_its_name_wraps_and_starts_level_with_it() {
+        let long = "Zoom; over the side margins of a track whose rows do not fit, scroll its rows";
+        let context = egui::Context::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                options_list(ui, |ui| {
+                    options_field(ui, "Mouse wheel", |ui| options_text(ui, long));
+                    options_field(ui, "Next", |ui| options_text(ui, "Short"));
+                });
+            },
+        );
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    text.galley.rows.len(),
+                    text.galley.elided,
+                    text.visual_bounding_rect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        let find = |wanted: &str| {
+            texts
+                .iter()
+                .find(|(text, ..)| text == wanted)
+                .expect(wanted)
+        };
+        let (name, value, next) = (find("Mouse wheel"), find(long), find("Next"));
+        assert!(value.1 > 1 && !value.2, "{value:?}");
+        assert!(
+            (name.3.top() - value.3.top()).abs() < 3.0,
+            "{name:?} {value:?}"
+        );
+        assert!(next.3.top() > value.3.bottom(), "{next:?} {value:?}");
+    }
+
+    #[test]
+    fn the_page_under_the_keyboard_has_a_ring() {
+        let accent = Color32::from_rgb(1, 2, 3);
+        let context = egui::Context::default();
+        let mut rings = Vec::new();
+        for tab in [false, true] {
+            let event = egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let output = context.run_ui(
+                egui::RawInput {
+                    events: tab.then_some(event).into_iter().collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    options_navigation_item(ui, "Actions", true, accent);
+                },
+            );
+            rings.push(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.stroke.color == accent && rect.stroke.width > 0.0)
+                    })
+                    .count(),
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(rings, [0, 1]);
     }
 
     /// Draws one frame of a drop-down list of `rows` rows and returns where its button is and,

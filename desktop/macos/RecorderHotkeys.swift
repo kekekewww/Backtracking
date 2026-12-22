@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 
 enum RecorderAction: String, Codable, CaseIterable {
-    case globalSnapshot, toggleCapture, clear, undoClear, cancelSelection, separateLanes
+    case globalSnapshot, toggleCapture, clear, undoClear, selectAll, cancelSelection, separateLanes
     case saveSnapshot, waveformOnly, keepOnTop, openOptions, quit
 
     var title: String {
@@ -11,6 +11,7 @@ enum RecorderAction: String, Codable, CaseIterable {
         case .toggleCapture: tr("Pause or resume capture")
         case .clear: tr("Clear capture")
         case .undoClear: tr("Undo clear")
+        case .selectAll: tr("Select all")
         case .cancelSelection: tr("Cancel selection")
         case .separateLanes: tr("Edit separately")
         case .saveSnapshot: tr("Save snapshot")
@@ -27,6 +28,7 @@ enum RecorderAction: String, Codable, CaseIterable {
         case .toggleCapture: [.init(code: UInt16(kVK_Space), key: "Space")]
         case .clear: [.init(code: UInt16(kVK_ForwardDelete), key: "Forward Delete")]
         case .undoClear: [.commandZ]
+        case .selectAll: [.commandA]
         case .cancelSelection: [.init(code: UInt16(kVK_Escape), key: "Esc"), .init(code: UInt16(kVK_Delete), key: "Backspace")]
         case .separateLanes: [.rightCommand]
         default: []
@@ -38,6 +40,7 @@ struct RecorderShortcut: Equatable, Codable {
     static let leftOfOne = UInt16.max
     static let rightCommand = Self(code: UInt16(kVK_RightCommand), key: "Right ⌘")
     static let commandZ = Self(code: UInt16(kVK_ANSI_Z), modifiers: [.command], key: "Z")
+    static let commandA = Self(code: UInt16(kVK_ANSI_A), modifiers: [.command], key: "A")
 
     let code: UInt16
     private let flags: UInt
@@ -122,8 +125,10 @@ struct RecorderShortcut: Equatable, Codable {
             return action == .cancelSelection && modifiers.isEmpty ? nil : tr("Escape is reserved for cancelling.")
         }
         if code == UInt16(kVK_Tab) { return tr("Tab moves keyboard focus.") }
-        // The key for undo undoes something here as well. In a text field it stays the field's.
+        // The keys for undo and for selecting everything do the same here. In a text field they
+        // stay the field's.
         if action == .undoClear, self == Self.commandZ { return nil }
+        if action == .selectAll, self == Self.commandA { return nil }
         if modifiers.contains(.command), [
             kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_A, kVK_ANSI_Z
         ].contains(Int(code)) {

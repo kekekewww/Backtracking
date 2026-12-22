@@ -24,14 +24,15 @@ use backtracking_ui::text::{Language, LanguageChoice, tr, tr_with};
 use backtracking_ui::{
     CENTER_LINE, FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, PLOT_BACKGROUND,
     RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS,
-    WAV_SAMPLE_RATES, accent_color, auto_resume_label, cleanup_age_label, configure_options_style,
+    WAV_SAMPLE_RATES, WHEEL_TURN, accent_color, auto_resume_label, cleanup_age_label,
+    configure_options_style,
     dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
     icon_button, meter_number, muted_accent, next_step, options_choice, options_control_width,
     options_field, options_group_heading, options_heading_text, options_list,
     options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
     paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
     paint_waveform_trace, selected_waveform_color, short_history_note, status_led, status_line,
-    trace_bin, waiting_text, wav_format_label, waveform_press, wide_export_label,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_turns, wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -84,6 +85,9 @@ const FLAG_REACH: FlagReach = FlagReach { above: 4.0, below: 14.0, radius: FLAG_
 /// Alt starts a free selection, as Ctrl does, except on a flag of the selection, where it drags
 /// that end's fade.
 const ALT_SELECTS: bool = true;
+/// The window library reports a sideways turn of the wheel the other way round: it takes over
+/// what Windows sends, where to the right is positive, and turns round what macOS sends.
+const MIRRORED_WHEEL: bool = true;
 /// The selection's flags and the fades drawn from them.
 const FLAG_COLOR: Color32 = Color32::from_rgb(255, 199, 103);
 /// The line that follows a playing preview across the selection.
@@ -233,6 +237,8 @@ pub struct CaptureUi {
     first_row: usize,
     /// Where the scroll thumb was grabbed, while it is dragged.
     scroll_drag: Option<f32>,
+    /// Whether the wheel last turned sideways. What is left of that turn then does not zoom.
+    wheel_sideways: bool,
     /// This frame's scroll track in the right margin, then the label gutter beside it, while
     /// a wide capture's rows scroll.
     scroll_zones: Vec<Rect>,
@@ -1066,6 +1072,7 @@ impl CaptureUi {
             rows_requested: None,
             first_row: 0,
             scroll_drag: None,
+            wheel_sideways: false,
             scroll_zones: Vec::new(),
             waveform_only: false,
             head_model: None,
@@ -2291,7 +2298,7 @@ impl CaptureUi {
                             Pos2::new(rect.left() + 1.0, middle),
                             egui::Align2::LEFT_CENTER,
                             row_label(wide, source),
-                            egui::FontId::monospace(8.0),
+                            egui::FontId::monospace(stack::label_size(lane_box.row_height)),
                             Color32::from_gray(180),
                         );
                     }
@@ -2362,32 +2369,21 @@ impl CaptureUi {
             ));
         }
         let (hover, position, press, down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Primary),
-                steps,
+                wheel_turns(&input.events, MIRRORED_WHEEL).y,
             )
         });
         if lane.scrolls()
@@ -2530,10 +2526,27 @@ impl CaptureUi {
 
     fn interact_viewport(&mut self, ui: &egui::Ui, response: &egui::Response, settings: &SessionSettings) {
         let rect = response.rect;
-        let (pointer, wheel) =
-            ui.input(|input| (input.pointer.hover_pos(), input.smooth_scroll_delta().y));
+        // Over a wide lane's margins the wheel scrolls its rows instead.
+        let over = |pointer: &Pos2| {
+            rect.contains(*pointer) && !self.scroll_zones.iter().any(|zone| zone.contains(*pointer))
+        };
+        let (pointer, turns, smooth) = ui.input(|input| {
+            (
+                input.pointer.hover_pos().filter(over),
+                wheel_turns(&input.events, MIRRORED_WHEEL),
+                input.smooth_scroll_delta().y,
+            )
+        });
+        // A swipe is seldom straight, so only the longer of its two directions counts. Zooming
+        // goes on for a few frames after a turn.
+        if turns != Vec2::ZERO {
+            self.wheel_sideways = turns.x.abs() > turns.y.abs();
+        }
+        let wheel = if self.wheel_sideways { 0.0 } else { smooth };
         let pan = if response.dragged_by(PointerButton::Middle) {
             response.drag_delta().x
+        } else if self.wheel_sideways && pointer.is_some() {
+            turns.x * WHEEL_TURN
         } else {
             0.0
         };
@@ -2544,11 +2557,7 @@ impl CaptureUi {
         }
         let current = clamped_view(self.view.clone(), &full);
         let current_len = current.end - current.start;
-        // Over a wide lane's margins the wheel scrolls its rows instead.
-        let over_rows =
-            |pointer: &Pos2| self.scroll_zones.iter().any(|zone| zone.contains(*pointer));
-        let next = if let Some(pointer) =
-            pointer.filter(|pointer| rect.contains(*pointer) && !over_rows(pointer))
+        let next = if let Some(pointer) = pointer
             && wheel != 0.0
         {
             let audio_rect = self.audio_rect(rect, settings.retention.seconds() as f32);
@@ -2561,7 +2570,8 @@ impl CaptureUi {
                 self.timeline_rect(rect),
             ))
         } else if self.view.is_some() && pan != 0.0 {
-            let delta = (-f64::from(pan) / f64::from(rect.width().max(1.0)) * current_len as f64).round() as i64;
+            let width = self.timeline_rect(rect).width().max(1.0);
+            let delta = (-f64::from(pan) / f64::from(width) * current_len as f64).round() as i64;
             Some(fit_frame_range(&full, current.start.saturating_add_signed(delta), current_len))
         } else {
             None
@@ -4153,6 +4163,64 @@ mod tests {
         assert!(keeps_selection(true, false));
         assert!(!keeps_selection(true, true));
         assert!(!keeps_selection(false, false));
+    }
+
+    #[test]
+    fn a_sideways_swipe_pans_the_zoomed_waveform_and_does_not_zoom_it() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        // Until the audio of a gesture is there, the view is not drawn again from the session.
+        session.begin_waveform_gesture();
+        let editor = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
+        let mut ui = CaptureUi::new(session, editor);
+        ui.timeline = WaveformTimeline { frames: 0..10_000, sample_rate: 1_000, channels: 1,
+            ..WaveformTimeline::default() };
+        let settings = SessionSettings::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(496.0, 120.0));
+        assert_eq!(ui.timeline_rect(rect).width(), 480.0);
+        let context = egui::Context::default();
+        let mut time = 0.0;
+        let mut view_after = |ui: &mut CaptureUi, turn: Option<(f32, f32, egui::Modifiers)>| {
+            let wheel = turn.map(|(x, y, modifiers)| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(x, y),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers,
+            });
+            time += 1.0 / 60.0;
+            context.run_ui(egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                events: [egui::Event::PointerMoved(rect.center())].into_iter().chain(wheel).collect(),
+                ..Default::default()
+            }, |area| {
+                let response = area.allocate_rect(rect, Sense::click_and_drag());
+                ui.interact_viewport(area, &response, &settings);
+            }).drop_without_applying_deltas();
+            ui.view.clone()
+        };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        ui.view = Some(4_000..5_000);
+        // The window library calls a turn to the left, towards earlier audio, negative.
+        assert_eq!(view_after(&mut ui, Some((-1.0, 0.4, none))), Some(3_900..4_900));
+        for _ in 0..30 {
+            assert_eq!(view_after(&mut ui, None), Some(3_900..4_900));
+        }
+        assert_eq!(view_after(&mut ui, Some((1.0, 0.0, none))), Some(4_000..5_000));
+        // The wheel itself turns as everywhere, with Shift held too.
+        assert_eq!(view_after(&mut ui, Some((0.0, 1.0, shift))), Some(3_900..4_900));
+        for _ in 0..30 {
+            view_after(&mut ui, None);
+        }
+        let zoomed = view_after(&mut ui, Some((0.0, 1.0, none))).unwrap();
+        assert!(zoomed.end - zoomed.start < 1_000);
+        // All of it on show has nowhere to go.
+        ui.view = None;
+        for _ in 0..30 {
+            view_after(&mut ui, None);
+        }
+        ui.view = None;
+        assert_eq!(view_after(&mut ui, Some((-1.0, 0.0, none))), None);
     }
 
     #[test]

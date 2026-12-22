@@ -337,7 +337,7 @@ impl Recorder {
 
     /// Selects frames that are held. An open selection's frozen copy stays when it has them, and
     /// otherwise a new one is made.
-    fn select_held(&mut self, range: Range<u64>) {
+    pub(super) fn select_held(&mut self, range: Range<u64>) {
         let frozen = self.editing.as_ref().map(FrozenEdit::frames);
         if frozen.is_none_or(|frozen| range.start < frozen.start || range.end > frozen.end) {
             self.clear_snapshot();
@@ -346,7 +346,7 @@ impl Recorder {
     }
 
     /// As a finished drag does: freeze the audio, then keep the range.
-    fn select_frames(&mut self, range: Range<u64>) {
+    pub(super) fn select_frames(&mut self, range: Range<u64>) {
         self.message.clear();
         self.begin_editing();
         self.last_interaction = Instant::now();
@@ -986,7 +986,7 @@ fn read_header(path: &Path) -> Option<harness::WavHeader> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Preferences, Settings, SourceSettings};
+    use super::super::{Fades, Preferences, Settings, SourceSettings, flag_keys};
     use super::*;
 
     #[test]
@@ -1043,15 +1043,20 @@ mod tests {
         recorder.controller.load_test_capture(RATE, &audio, 1);
     }
 
-    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
-        recorder
-            .run_action(action)
-            .map_err(|refusal| refusal.code)?;
+    /// Waits for the audio that a selection holds on to.
+    fn freeze(recorder: &mut Recorder) {
         let until = Instant::now() + FREEZE_WITHIN;
         while recorder.edit_request.is_some() && Instant::now() < until {
             recorder.collect_editing();
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
+        recorder
+            .run_action(action)
+            .map_err(|refusal| refusal.code)?;
+        freeze(recorder);
         let frozen = recorder.editing.as_ref().expect("frozen audio").frames();
         let selection = recorder.selection.clone().expect("a selection");
         assert!(frozen.start <= selection.start && selection.end <= frozen.end);
@@ -1092,6 +1097,134 @@ mod tests {
             selected(&mut recorder, back(100.0, 50.0)),
             Err(codes::NO_AUDIO)
         );
+    }
+
+    #[test]
+    fn everything_held_can_be_selected_and_trimmed_with_the_keyboard() {
+        use egui::Key::{ArrowLeft, ArrowRight};
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let mut recorder = recorder();
+        recorder.select_all();
+        assert_eq!(recorder.selection, None);
+
+        let second = u64::from(RATE);
+        let held = 0..10 * second;
+        hold(&recorder, 10);
+        recorder.history_frames = held.clone();
+        recorder.visible_frames = held.clone();
+        recorder.update_lanes();
+        recorder.fades = Fades::new(second, 9 * second);
+        recorder.select_all();
+        freeze(&mut recorder);
+        assert_eq!(recorder.selection, Some(held));
+        assert_eq!(recorder.fades, Fades::NONE);
+        assert_eq!(recorder.selection_rows.len(), 1);
+        assert_eq!(recorder.selection_whole, [true]);
+
+        // An arrow key moves a flag by a hundredth of what is on show.
+        let press = |recorder: &mut Recorder, key, modifiers, times: usize| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let steps = flag_keys::flag_steps(&vec![event; times], &recorder.hotkeys);
+            recorder.step_flags(&steps);
+            recorder.selection.clone().unwrap()
+        };
+        assert_eq!(
+            press(&mut recorder, ArrowRight, none, 30),
+            3 * second..10 * second
+        );
+        assert_eq!(
+            press(&mut recorder, ArrowLeft, shift, 20),
+            3 * second..8 * second
+        );
+        assert_eq!(
+            recorder.flags.as_ref().unwrap().frames,
+            3 * second..8 * second
+        );
+        // A fade stays inside a selection that gets shorter.
+        recorder.fades = Fades::new(2 * second, 3 * second);
+        press(&mut recorder, ArrowLeft, shift, 10);
+        assert_eq!(recorder.fades, Fades::new(2 * second, 2 * second));
+
+        // Zoomed in, the steps are smaller, and the view follows a flag that is out of it.
+        recorder.zoom_frames = Some(0..second);
+        assert_eq!(
+            press(&mut recorder, ArrowLeft, none, 10),
+            29 * second / 10..7 * second
+        );
+        assert_eq!(
+            recorder.zoom_frames,
+            Some(24 * second / 10..34 * second / 10)
+        );
+        press(&mut recorder, ArrowRight, none, 10);
+        assert_eq!(
+            recorder.zoom_frames,
+            Some(24 * second / 10..34 * second / 10)
+        );
+
+        // Without a selection there is no flag to move.
+        recorder.cancel_selection();
+        recorder.step_flags(&[]);
+        assert_eq!(recorder.selection, None);
+    }
+
+    #[test]
+    fn a_sideways_swipe_pans_and_leaves_a_press_to_the_waveform() {
+        let mut recorder = recorder();
+        let second = u64::from(RATE);
+        hold(&recorder, 10);
+        recorder.history_frames = 0..10 * second;
+        recorder.visible_frames = 4 * second..5 * second;
+        recorder.zoom_frames = Some(4 * second..5 * second);
+        recorder.update_lanes();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(500.0, 200.0));
+        recorder.plot_rect = screen;
+        let audio = recorder.audio_rect(screen);
+        let context = egui::Context::default();
+        let wheel = |recorder: &mut Recorder, x: f32, y: f32, modifiers| {
+            let events = vec![
+                egui::Event::PointerMoved(audio.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::Vec2::new(x, y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers,
+                },
+            ];
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let output = context.run_ui(input, |ui| {
+                assert!(!recorder.interact_timeline(ui, screen));
+            });
+            output.drop_without_applying_deltas();
+            recorder.zoom_frames.clone()
+        };
+        let turn = (48.0 / f64::from(audio.width()) * f64::from(RATE)).round() as u64;
+        let none = egui::Modifiers::NONE;
+        // To the right is towards earlier audio, and the little that it goes up does not zoom.
+        let earlier = 4 * second - turn..5 * second - turn;
+        assert_eq!(wheel(&mut recorder, 1.0, 0.4, none), Some(earlier));
+        let start = 4 * second..5 * second;
+        assert_eq!(wheel(&mut recorder, -1.0, 0.0, none), Some(start.clone()));
+        let earlier = 4 * second - turn..5 * second - turn;
+        assert_eq!(
+            wheel(&mut recorder, 0.0, 1.0, egui::Modifiers::SHIFT),
+            Some(earlier)
+        );
+        let zoomed = wheel(&mut recorder, 0.0, 1.0, none).unwrap();
+        assert!(zoomed.end - zoomed.start < second);
+        // All of it on show has nowhere to go.
+        recorder.zoom_frames = None;
+        assert_eq!(wheel(&mut recorder, 1.0, 0.0, none), None);
     }
 
     #[test]

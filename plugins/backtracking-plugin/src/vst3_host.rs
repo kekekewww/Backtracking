@@ -288,6 +288,8 @@ enum Step {
     Press(bool),
     /// Turns of the wheel where the pointer is; negative turns scroll down.
     Wheel(i32),
+    /// Sideways turns of the wheel where the pointer is; negative turns scroll to the left.
+    Swipe(i32),
     /// The pointer leaves the editor.
     Leave,
     Wait(u64),
@@ -399,13 +401,14 @@ fn steps(script: &str) -> std::collections::VecDeque<Step> {
                 ]);
             }
             "png" => steps.push_back(Step::Png(argument.to_owned())),
-            "move" | "click" | "rclick" | "wheel" => {
+            "move" | "click" | "rclick" | "wheel" | "swipe" => {
                 let (x, y, turns) = point(argument);
                 steps.extend([Step::Move(x, y), Step::Wait(150)]);
                 steps.push_back(match name {
                     "click" => Step::Press(false),
                     "rclick" => Step::Press(true),
                     "wheel" => Step::Wheel(turns.unwrap()),
+                    "swipe" => Step::Swipe(turns.unwrap()),
                     _ => Step::Wait(0),
                 });
                 steps.push_back(Step::Wait(400));
@@ -704,6 +707,9 @@ fn editor_pictures_dll() {
                     }
                     Step::Wheel(turns) => {
                         window.send(0x020A, ((turns * 120) as i16 as u16 as usize) << 16, -1, -1)
+                    }
+                    Step::Swipe(turns) => {
+                        window.send(0x020E, ((turns * 120) as i16 as u16 as usize) << 16, -1, -1)
                     }
                     Step::Leave => window.send(0x02A3, 0, -1, -1),
                     Step::Size(width, height) => window.resize(*width, *height),

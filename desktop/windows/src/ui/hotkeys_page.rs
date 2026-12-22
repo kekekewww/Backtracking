@@ -6,7 +6,7 @@
 
 use std::io;
 
-use backtracking_ui::{options_field, options_group_heading, options_note, options_value};
+use backtracking_ui::{options_field, options_group_heading, options_note, options_text};
 use eframe::egui;
 
 use super::addons_page::problem_line;
@@ -595,9 +595,9 @@ impl HotkeysPage {
             edits.push(Edit::ResetAll);
         }
         ui.separator();
-        options_group_heading(ui, language.tr("Mouse (fixed)"));
+        options_group_heading(ui, language.tr("Mouse and arrow keys (fixed)"));
         for (gesture, meaning) in language.mouse_gestures() {
-            options_field(ui, gesture, |ui| options_value(ui, meaning));
+            options_field(ui, gesture, |ui| options_text(ui, meaning));
         }
         edits
     }
@@ -1324,7 +1324,7 @@ mod tests {
                 language.tr("Not set"),
                 &busy,
                 language.tr("Reset all"),
-                language.tr("Mouse (fixed)"),
+                language.tr("Mouse and arrow keys (fixed)"),
             ] {
                 assert!(
                     texts.iter().any(|text| text == wanted),

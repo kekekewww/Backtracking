@@ -149,6 +149,7 @@ pub(crate) trait Words: Copy {
             Action::ToggleCapture => self.tr("Pause or resume capture"),
             Action::Clear => self.tr("Clear capture"),
             Action::UndoClear => self.tr("Undo clear"),
+            Action::SelectAll => self.tr("Select all"),
             Action::CancelSelection => self.tr("Cancel selection"),
             Action::SeparateLanes => self.tr("Edit separately"),
             Action::SaveSnapshot => self.tr("Save snapshot"),
@@ -226,7 +227,7 @@ pub(crate) trait Words: Copy {
     }
 
     /// The mouse gestures of the Backtracking window and what each does. They cannot be changed.
-    fn mouse_gestures(self) -> [(&'static str, &'static str); 6] {
+    fn mouse_gestures(self) -> [(&'static str, &'static str); 8] {
         [
             (self.tr("Ctrl + drag"), self.tr("Free selection")),
             (
@@ -244,8 +245,19 @@ pub(crate) trait Words: Copy {
                      rows",
                 ),
             ),
+            (
+                self.tr("Shift + wheel"),
+                self.tr("Pan while zoomed in, as scrolling sideways does"),
+            ),
             (self.tr("Middle-drag"), self.tr("Pan while zoomed in")),
             (self.tr("Right-click"), self.tr("Open the menu")),
+            (
+                self.tr("Left / Right Arrow"),
+                self.tr(
+                    "Move the selection's start flag; with Shift, its end flag; with Ctrl, in \
+                     small steps",
+                ),
+            ),
         ]
     }
 

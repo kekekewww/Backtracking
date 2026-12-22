@@ -41,7 +41,8 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
   -import-objc-header "$source_dir/BacktrackingBridging.h" \
   "$source_dir/BacktrackingApp.swift" "$source_dir/SystemAudioTap.swift" "$source_dir/StartupUpdater.swift" \
   "$source_dir/FrequencyWaveform.swift" "$source_dir/RecorderHotkeys.swift" "$source_dir/TestCopy.swift" \
-  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" "$source_dir/Localization.swift" \
+  "$source_dir/WaveformLayout.swift" "$source_dir/WaveformInput.swift" "$source_dir/AddonHost.swift" \
+  "$source_dir/Localization.swift" \
   "$target_dir/$rust_target/release/libbacktracking_addon_host.a" \
   -framework AppKit -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework ServiceManagement -framework Carbon -framework CoreGraphics \
   -o "$app_dir/Contents/MacOS/Backtracking"

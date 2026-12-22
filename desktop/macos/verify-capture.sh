@@ -20,7 +20,7 @@ CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --target "$rust_ta
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/bt-verify.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 cat > "$scratch/Verify.swift" <<'SWIFT'
-import Foundation
+import AppKit
 
 @main
 enum Verify {
@@ -76,6 +76,7 @@ enum Verify {
         try verifyMacTerminationSaves()
         try verifyFrequencyColors()
         try verifyRecorderHotkeys()
+        try verifyFlagSteps()
         try verifyRowStackAndActivity()
         try verifySilenceWatch()
         try verifyThemeAndReadability()
@@ -88,10 +89,11 @@ enum Verify {
         try verifyMacSelectTakesNewestAudio()
         try verifyMacUndoClear()
         try verifyMacFailedDrag()
+        try verifyMacKeyboardAndSwipes()
         try verifyMacSourceChannelChange()
         try verifyMacControlSaveReply()
         try verifyMacSavedFilesReadHeadersOnly()
-        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, languages, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, undoing a clear, failed drags keeping the selection, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
+        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, languages, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, undoing a clear, failed drags keeping the selection, selecting with the keyboard, sideways swipes, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
     }
 
     static func verifyFrequencyColors() throws {
@@ -141,6 +143,10 @@ enum Verify {
               hotkeys.windowAction(for: .commandZ) == .undoClear,
               hotkeys.set([.commandZ], for: .saveSnapshot) == "macOS uses this shortcut.",
               hotkeys.set([.commandZ], for: .undoClear) == nil,
+              // Command-A is the system's key for selecting everything, here too and only that.
+              hotkeys.windowAction(for: .commandA) == .selectAll,
+              hotkeys.set([.commandA], for: .saveSnapshot) == "macOS uses this shortcut.",
+              hotkeys.set([.commandA], for: .selectAll) == nil,
               hotkeys.set([], for: .toggleCapture) == nil,
               hotkeys.set([key, second], for: .saveSnapshot) == nil,
               hotkeys.set([key, key], for: .saveSnapshot) != nil,
@@ -159,6 +165,31 @@ enum Verify {
               partial[.saveSnapshot].count == 1,
               partial[.keepOnTop] == RecorderAction.keepOnTop.presets else {
             throw VerificationError("Partial-bad hotkeys JSON did not preserve valid overrides")
+        }
+    }
+
+    static func verifyFlagSteps() throws {
+        // A flag stays in the audio held and on its side of the other one (Windows `FlagStep`).
+        func step(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) -> FlagStep? {
+            FlagStep(RecorderShortcut(code: code, modifiers: modifiers, key: ""))
+        }
+        guard let start = step(124, .function), let back = step(123), let end = step(124, .shift),
+              let fine = step(123, [.shift, .option]), step(124, .command) == nil, step(126) == nil else {
+            throw VerificationError("The arrow keys do not move the flags")
+        }
+        let held: Range<UInt64> = 1_000..<11_000
+        let cases: [(FlagStep, Range<UInt64>, UInt64, Range<UInt64>)] = [
+            (start, 2_000..<3_000, 10_000, 2_100..<3_000), (back, 1_050..<3_000, 10_000, 1_000..<3_000),
+            (start, 2_950..<3_000, 10_000, 2_999..<3_000), (end, 2_000..<10_950, 10_000, 2_000..<11_000),
+            (fine, 2_000..<3_000, 10_000, 2_000..<2_990), (fine, 2_000..<2_001, 10_000, 2_000..<2_001),
+            // However far the view is zoomed in, a flag moves.
+            (back, 2_020..<2_040, 60, 2_019..<2_040)
+        ]
+        for (pressed, selection, shown, expected) in cases {
+            let moved = pressed.applied(to: selection, shown: shown, held: held)
+            guard moved == expected else {
+                throw VerificationError("\(pressed) moved \(selection) to \(moved), not \(expected)")
+            }
         }
     }
 
@@ -189,9 +220,11 @@ enum Verify {
               RowStackLayout.shortLabel("TpFC") == "TpFC",
               RowStackLayout.shortLabel("Center") == "Cent",
               RowStackLayout.labelGutterWidth(laneCount: 1, hasStacked: false) == 0,
-              RowStackLayout.labelGutterWidth(laneCount: 1, hasStacked: true) == 28,
-              RowStackLayout.labelGutterWidth(laneCount: 3, hasStacked: false) == 16,
-              RowStackLayout.labelGutterWidth(laneCount: 3, hasStacked: true) == 36 else {
+              RowStackLayout.labelGutterWidth(laneCount: 1, hasStacked: true) == 30,
+              RowStackLayout.labelGutterWidth(laneCount: 3, hasStacked: false) == 18,
+              RowStackLayout.labelGutterWidth(laneCount: 3, hasStacked: true) == 45,
+              RowStackLayout.labelSize(rowHeight: RowStackLayout.labelledRowHeight) == 8,
+              RowStackLayout.labelSize(rowHeight: RowStackLayout.minRowHeight) == 11 else {
             throw VerificationError("RowStackLayout label/gutter rules mismatch")
         }
         let twoBoxes = RowStackLayout.layOut(height: 100, lanes: [LaneLayoutInput(rows: 1, stacked: false), LaneLayoutInput(rows: 14, stacked: true)], first: [0, 0])
@@ -375,7 +408,8 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -D BACKTRACKING_CAP
   -import-objc-header "$source_dir/BacktrackingBridging.h" \
   "$source_dir/BacktrackingApp.swift" "$source_dir/SystemAudioTap.swift" "$source_dir/StartupUpdater.swift" \
   "$source_dir/FrequencyWaveform.swift" "$source_dir/RecorderHotkeys.swift" "$source_dir/TestCopy.swift" \
-  "$source_dir/WaveformLayout.swift" "$source_dir/AddonHost.swift" "$source_dir/Localization.swift" \
+  "$source_dir/WaveformLayout.swift" "$source_dir/WaveformInput.swift" "$source_dir/AddonHost.swift" \
+  "$source_dir/Localization.swift" \
   "$scratch/Verify.swift" "$target_dir/$rust_target/release/libbacktracking_addon_host.a" \
   -framework AppKit -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
   -framework ServiceManagement -framework Carbon -framework CoreGraphics -o "$scratch/verify"

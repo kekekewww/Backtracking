@@ -187,7 +187,7 @@
 "In the Backtracking window" = "在 Backtracking 視窗中";
 "These work while the Backtracking window is in front. With a selection, the key that pauses plays the selection and the key that clears cancels it." = "這些按鍵在 Backtracking 視窗位於前景時有效。有選區時，暫停的按鍵改為試聽選區，清除的按鍵改為取消選區。";
 "Reset all" = "全部重設";
-"Mouse (fixed)" = "滑鼠（無法變更）";
+"Mouse and arrow keys (fixed)" = "滑鼠與方向鍵（無法變更）";
 "Press keys…" = "請按下按鍵…";
 "Add another" = "再新增一組";
 "Use a tap of Right Ctrl" = "改用輕按右 Ctrl";
@@ -329,6 +329,7 @@
 "Editing all rows together" = "一起編輯所有列";
 "Save snapshot from anywhere" = "從任何地方儲存快照";
 "Pause or resume capture" = "暫停或繼續擷取";
+"Select all" = "全選";
 "Open Options" = "開啟選項";
 "the key left of 1" = "1 左邊的鍵";
 "Up Arrow" = "向上鍵";
@@ -358,10 +359,14 @@
 "Move the window; on a selection's flag, fade that end" = "移動視窗；在選區旗標上則調整該端的淡化";
 "Mouse wheel" = "滑鼠滾輪";
 "Zoom; over the side margins of a track whose rows do not fit, scroll its rows" = "縮放；在列數放不下的軌道左右邊緣（含捲軸）上則捲動該軌的列";
+"Shift + wheel" = "Shift + 滾輪";
+"Pan while zoomed in, as scrolling sideways does" = "放大時平移，與水平捲動相同";
 "Middle-drag" = "按住中鍵拖曳";
 "Pan while zoomed in" = "放大時平移";
 "Right-click" = "按右鍵";
 "Open the menu" = "開啟選單";
+"Left / Right Arrow" = "向左鍵／向右鍵";
+"Move the selection's start flag; with Shift, its end flag; with Ctrl, in small steps" = "移動選區的起點旗標；加 Shift 移動終點旗標，加 Ctrl 以小幅度移動";
 "Single color" = "單一顏色";
 "By frequency" = "依頻率";
 "Message: {text}" = "訊息：{text}";
@@ -561,6 +566,7 @@
 "Option / Control + drag" = "Option / Control + 拖曳";
 "Option + drag" = "Option + 拖曳";
 "Move the window (outside waveform, or ⌘⌥ anywhere); on a selection's flag, fade that end" = "移動視窗（在波形以外的地方，或在任何地方按住 ⌘⌥）；在選區旗標上則調整該端的淡化";
+"Move the selection's start flag; with Shift, its end flag; with Option, in small steps" = "移動選區的起點旗標；加 Shift 移動終點旗標，加 Option 以小幅度移動";
 "Could not clean the drag-and-drop folder" = "無法清理拖放資料夾";
 "Remove source {letter}" = "移除來源 {letter}";
 "Looking for audio sources…" = "正在尋找音訊來源…";

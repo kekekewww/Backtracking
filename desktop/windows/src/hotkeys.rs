@@ -23,6 +23,7 @@ pub(crate) enum Action {
     ToggleCapture,
     Clear,
     UndoClear,
+    SelectAll,
     CancelSelection,
     SeparateLanes,
     SaveSnapshot,
@@ -33,11 +34,12 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::SaveSnapshotGlobal,
         Self::ToggleCapture,
         Self::Clear,
         Self::UndoClear,
+        Self::SelectAll,
         Self::CancelSelection,
         Self::SeparateLanes,
         Self::SaveSnapshot,
@@ -53,6 +55,7 @@ impl Action {
             Self::ToggleCapture => "toggle-capture",
             Self::Clear => "clear",
             Self::UndoClear => "undo-clear",
+            Self::SelectAll => "select-all",
             Self::CancelSelection => "cancel-selection",
             Self::SeparateLanes => "separate-lanes",
             Self::SaveSnapshot => "save-snapshot",
@@ -69,7 +72,7 @@ impl Action {
 
     /// Actions that a hotkeys file can lack because an earlier version wrote it.
     fn came_later(self) -> bool {
-        self == Self::UndoClear
+        matches!(self, Self::UndoClear | Self::SelectAll)
     }
 
     pub(crate) fn scope(self) -> Scope {
@@ -87,6 +90,10 @@ impl Action {
             modifiers: Modifiers::CTRL,
             key: Key::Z,
         }];
+        const SELECT_ALL: &[Binding] = &[Binding::Chord {
+            modifiers: Modifiers::CTRL,
+            key: Key::A,
+        }];
         const CANCEL_SELECTION: &[Binding] = &[bare(Key::Escape), bare(Key::Backspace)];
 
         match self {
@@ -97,6 +104,7 @@ impl Action {
             Self::ToggleCapture => TOGGLE_CAPTURE,
             Self::Clear => CLEAR,
             Self::UndoClear => UNDO_CLEAR,
+            Self::SelectAll => SELECT_ALL,
             Self::CancelSelection => CANCEL_SELECTION,
             Self::SeparateLanes => &[Binding::RightCtrlTap],
             Self::SaveSnapshot
@@ -754,6 +762,7 @@ mod tests {
             (Action::ToggleCapture, &[bare(Key::Space)]),
             (Action::Clear, &[bare(Key::Delete)]),
             (Action::UndoClear, &[chord(CTRL, Key::Z)]),
+            (Action::SelectAll, &[chord(CTRL, Key::A)]),
             (
                 Action::CancelSelection,
                 &[bare(Key::Escape), bare(Key::Backspace)],
