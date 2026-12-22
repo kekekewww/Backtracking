@@ -1040,10 +1040,34 @@ mod tests {
 
     const RATE: u32 = 48_000;
 
+    /// A new folder for the files of one test. They go away with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!("backtracking-window-{}-{nonce}", std::process::id());
+            Self(std::env::temp_dir().join(name))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// The window's state without a window. Its only source is a Sender that nobody runs, so
-    /// it opens no audio device.
+    /// it opens no audio device. A test that writes files gives it a [`Folder`] for them.
     fn recorder() -> Recorder {
+        let folder = std::env::temp_dir().join("backtracking-no-preferences");
         let settings = Settings {
+            // Never the folders of the person who runs the tests.
+            output: folder.join("output"),
+            saved_output: folder.join("saved"),
             sources: vec![Some(SourceSettings {
                 source: CaptureSource::Sender {
                     id: "0".into(),
@@ -1053,7 +1077,6 @@ mod tests {
             })],
             ..Settings::default()
         };
-        let folder = std::env::temp_dir().join("backtracking-no-preferences");
         let mut recorder = Recorder::new(
             Controller::new().unwrap(),
             Preferences::in_data_root(folder),
@@ -1302,7 +1325,9 @@ mod tests {
 
     #[test]
     fn a_snapshot_asked_for_from_anywhere_waits_for_the_drag_under_way() {
+        let folder = Folder::new();
         let mut recorder = recorder();
+        recorder.saved_output = folder.0.clone();
         hold(&recorder, 5);
         recorder.gesture = Some(super::super::Gesture::Export { preparing: false });
         recorder.snapshot_asked = true;
@@ -1312,7 +1337,9 @@ mod tests {
         recorder.gesture = None;
         recorder.poll_snapshot_hotkey();
         assert!(!recorder.snapshot_asked);
-        assert_eq!(recorder.pending_snapshot_reads.len(), 1);
+        // The app ends only once it is written.
+        drop(recorder);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     #[test]
