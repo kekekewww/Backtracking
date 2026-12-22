@@ -1009,7 +1009,7 @@ fn read_header(path: &Path) -> Option<harness::WavHeader> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Fades, Preferences, Settings, SourceSettings, flag_keys};
+    use super::super::{Fades, MeterMode, Preferences, Settings, SourceSettings, flag_keys};
     use super::*;
 
     #[test]
@@ -1058,8 +1058,12 @@ mod tests {
     /// The window's state without a window. Its only source is a Sender that nobody runs, so
     /// it opens no audio device. A test that writes files gives it a [`Folder`] for them.
     fn recorder() -> Recorder {
+        recorder_with(|_| {})
+    }
+
+    fn recorder_with(change: impl FnOnce(&mut Settings)) -> Recorder {
         let folder = std::env::temp_dir().join("backtracking-no-preferences");
-        let settings = Settings {
+        let mut settings = Settings {
             // Never the folders of the person who runs the tests.
             output: folder.join("output"),
             saved_output: folder.join("saved"),
@@ -1072,6 +1076,7 @@ mod tests {
             })],
             ..Settings::default()
         };
+        change(&mut settings);
         let mut recorder = Recorder::new(
             Controller::new().unwrap(),
             Preferences::in_data_root(folder),
@@ -1107,6 +1112,28 @@ mod tests {
         let selection = recorder.selection.clone().expect("a selection");
         assert!(frozen.start <= selection.start && selection.end <= frozen.end);
         Ok([selection.start, selection.end].map(|frame| frame / u64::from(RATE)))
+    }
+
+    #[test]
+    fn a_stored_lane_that_cannot_be_read_takes_its_meter_unit_with_it() {
+        let sender = |id: &str| {
+            Some(SourceSettings {
+                source: CaptureSource::Sender {
+                    id: id.into(),
+                    name: "Nobody".into(),
+                },
+                route: ChannelRoute::Merged,
+            })
+        };
+        let recorder = recorder_with(|settings| {
+            settings.sources = vec![sender("0"), None, sender("1")];
+            settings.meter_modes = vec![MeterMode::Dbfs, MeterMode::Vu, MeterMode::Lufs];
+        });
+        assert_eq!(*recorder.controller.sources(), [sender("0"), sender("1")]);
+        assert_eq!(
+            recorder.meter_modes[..3],
+            [MeterMode::Dbfs, MeterMode::Lufs, MeterMode::Dbfs]
+        );
     }
 
     #[test]
