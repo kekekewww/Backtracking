@@ -192,11 +192,11 @@ impl PositionTimeline {
         self.pending.retain_mut(
             |message| match capture.retained_frame_at(lane, message.time) {
                 std::task::Poll::Ready(Some(frame)) => {
-                    Self::insert(
-                        &mut self.track,
-                        frame,
-                        std::mem::take(&mut message.channels),
-                    );
+                    let mut channels = std::mem::take(&mut message.channels);
+                    if let Some(places) = capture.lane_places(lane) {
+                        channels = placed(&channels, places);
+                    }
+                    Self::insert(&mut self.track, frame, channels);
                     false
                 }
                 std::task::Poll::Ready(None) => false,
@@ -259,6 +259,20 @@ impl PositionTimeline {
         self.pending.retain(|pending| !pending.channels.is_empty());
     }
 
+    /// Moves what is known of channel `sources[c]` to channel `c`, as the audio of the lane was.
+    pub(crate) fn place_channels(&mut self, sources: &[Option<usize>]) {
+        let mut track = PositionTrack::with_memory_limit(TRACK_BYTES);
+        for (channel, source) in sources.iter().enumerate() {
+            for key in source
+                .iter()
+                .flat_map(|&source| self.track.channel_positions(source, 0..u64::MAX))
+            {
+                track.insert(channel, key);
+            }
+        }
+        self.track = track;
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -298,6 +312,17 @@ impl PositionTimeline {
         self.warned = true;
         true
     }
+}
+
+/// `channels` of a source, on the channels that they fill in a lane that kept its own.
+fn placed(channels: &[ChannelPosition], places: &[Option<usize>]) -> Vec<ChannelPosition> {
+    let filled = |source: ChannelPosition| {
+        (0u32..).zip(places).filter_map(move |(channel, place)| {
+            (*place == Some(source.channel as usize))
+                .then_some(ChannelPosition { channel, ..source })
+        })
+    };
+    channels.iter().copied().flat_map(filled).collect()
 }
 
 #[cfg(test)]

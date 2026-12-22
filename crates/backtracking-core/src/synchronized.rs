@@ -2,6 +2,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::export::ResamplingKernel;
+use crate::lanes::{
+    chain, continue_lane, filled_from, is_in_place, place_channels, take_source, ChannelSources,
+    ContinuedLane, LaneChannel, NextLane,
+};
 use crate::{Capture, CaptureError, DurationChoice};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -650,6 +654,19 @@ pub struct SynchronizedCapture {
     clocks: Vec<Option<Box<FrameClock>>>,
     // The clock span each lane contributes to the block being pushed, reused per block.
     sources: Vec<Option<ClockSpan>>,
+    // One entry per lane; `None` while the lane has the channels of its source.
+    places: Vec<Option<Places>>,
+    placed: Vec<f32>,
+}
+
+/// The channels of a source in a lane that kept its own.
+struct Places {
+    /// The channels of the source. None while the lane cannot record.
+    source: Vec<LaneChannel>,
+    sources: ChannelSources,
+    /// The first frame that was recorded this way. The lane needs its own channels for those
+    /// before it.
+    since: u64,
 }
 
 impl SynchronizedCapture {
@@ -739,6 +756,8 @@ impl SynchronizedCapture {
             capture_error: None,
             clocks: lane_channels.iter().map(|_| None).collect(),
             sources: vec![None; lane_channels.len()],
+            places: lane_channels.iter().map(|_| None).collect(),
+            placed: Vec::new(),
         }
     }
 
@@ -799,6 +818,152 @@ impl SynchronizedCapture {
         &mut self.capture
     }
 
+    /// Creates a capture that goes on with the audio of `earlier`, for `lanes` whose sources came
+    /// back with other channels, or that are new. Packets that were received are committed first.
+    /// Frame positions, bar markers and frame clocks stay valid, and `earlier` is left empty.
+    /// `None` when none of its lanes goes on, which leaves it as it is, as does an error that
+    /// comes before any audio has moved.
+    ///
+    /// Each lane goes on as [`continue_lane`] says, which is returned for it. Packets are pushed
+    /// with the channels of the sources in either case, and nothing for a lane that has none: this
+    /// capture puts them in their places.
+    pub fn continuing(
+        earlier: &mut Self,
+        lanes: &[NextLane],
+        retention: DurationChoice,
+        max_buffer_samples: usize,
+    ) -> Result<Option<(Self, Vec<ContinuedLane>)>, CaptureError> {
+        let known = |(index, channels): &(usize, Vec<LaneChannel>)| {
+            let lane = earlier.lanes.get(*index);
+            lane.is_some_and(|lane| lane.channels == channels.len())
+        };
+        if !lanes
+            .iter()
+            .filter_map(|lane| lane.earlier.as_ref())
+            .all(known)
+        {
+            return Err(CaptureError::InvalidChannelCount);
+        }
+        let first_frame = earlier.capture.frame_range().start;
+        // What a lane has, and what of it goes on. The channels it kept are given up once it only
+        // holds audio of the source that was placed in them.
+        let held: Vec<_> = lanes
+            .iter()
+            .map(|lane| {
+                let (index, channels) = lane.earlier.as_ref()?;
+                let outlived = earlier
+                    .places
+                    .get(*index)?
+                    .as_ref()
+                    .filter(|places| places.since <= first_frame && !places.source.is_empty());
+                Some(match outlived {
+                    Some(places) => (
+                        places.source.clone(),
+                        filled_from(&places.sources, places.source.len()),
+                    ),
+                    None => (channels.clone(), (0..channels.len()).map(Some).collect()),
+                })
+            })
+            .collect();
+        let mut continued: Vec<_> = lanes
+            .iter()
+            .zip(&held)
+            .map(|(lane, held)| match held {
+                Some((channels, _)) => continue_lane(channels, &lane.source),
+                None => ContinuedLane::new(lane.source.len()),
+            })
+            .collect();
+        // Lanes give up the channels they kept, the last one first, when all of them are too many.
+        for index in (0..lanes.len()).rev() {
+            let total: usize = continued.iter().map(|lane| lane.earlier.len()).sum();
+            if total <= 64 {
+                break;
+            }
+            if let (Some((channels, _)), true) = (&held[index], continued[index].keeps_channels) {
+                if !lanes[index].source.is_empty() {
+                    continued[index] = take_source(channels, &lanes[index].source);
+                }
+            }
+        }
+        for (lane, held) in continued.iter_mut().zip(&held) {
+            if let Some((_, earlier)) = held {
+                lane.earlier = chain(earlier, &lane.earlier);
+            }
+        }
+        if !continued
+            .iter()
+            .flat_map(|lane| &lane.earlier)
+            .any(Option::is_some)
+        {
+            return Ok(None);
+        }
+        let widths: Vec<_> = continued.iter().map(|lane| lane.earlier.len()).collect();
+        let mut next = Self::new_lanes_with_budget(
+            earlier.sample_rate,
+            &widths,
+            retention,
+            max_buffer_samples,
+        )?;
+
+        let mut sources = Vec::with_capacity(widths.iter().sum());
+        for (lane, continued) in lanes.iter().zip(&continued) {
+            let first = lane.earlier.as_ref().map(|&(index, _)| {
+                earlier.lanes[..index]
+                    .iter()
+                    .map(|lane| lane.channels)
+                    .sum::<usize>()
+            });
+            sources.extend(
+                continued
+                    .earlier
+                    .iter()
+                    .map(|&channel| Some(first? + channel?)),
+            );
+        }
+        earlier.drain(true);
+        earlier.reset_input();
+        let end = earlier.capture.frame_range().end;
+        for (index, lane) in lanes.iter().enumerate() {
+            let earlier_lane = lane.earlier.as_ref().map(|&(earlier, _)| earlier);
+            if let Some(clock) = earlier_lane.and_then(|lane| earlier.clocks.get_mut(lane)) {
+                next.clocks[index] = clock.take();
+            }
+            if is_in_place(&continued[index].input, lane.source.len()) {
+                continue;
+            }
+            // The same source in the same places has been there for longer.
+            let since = earlier_lane
+                .and_then(|lane| earlier.places[lane].as_ref())
+                .filter(|places| {
+                    places.source == lane.source && places.sources == continued[index].input
+                })
+                .map_or(end, |places| places.since);
+            next.places[index] = Some(Places {
+                source: lane.source.clone(),
+                sources: continued[index].input.clone(),
+                since,
+            });
+        }
+        next.capture.continue_from(&mut earlier.capture, &sources)?;
+        Ok(Some((next, continued)))
+    }
+
+    /// Whether a lane still has channels that nothing it holds needs, as those of a source that
+    /// left long ago. [`Self::continuing`] with the same sources gives them up, which is best done
+    /// where the recording stops for a moment anyway.
+    pub fn has_outlived_channels(&self) -> bool {
+        let first_frame = self.capture.frame_range().start;
+        let mut places = self.places.iter().flatten();
+        places.any(|places| places.since <= first_frame && !places.source.is_empty())
+    }
+
+    /// For each channel of a lane that kept its channels, the channel of its source that fills it.
+    /// `None` for a lane that has the channels of its source.
+    pub fn lane_places(&self, lane: usize) -> Option<&[Option<usize>]> {
+        let places = self.places.get(lane)?.as_ref()?;
+        Some(&places.sources)
+    }
+
     pub fn retain_silence(&self) -> bool {
         self.capture.retain_silence()
     }
@@ -843,6 +1008,52 @@ impl SynchronizedCapture {
 
     /// Native-clock variant carrying sorted bar starts relative to the first input frame.
     pub fn push_native_interleaved_with_markers(
+        &mut self,
+        timestamp_ns: u64,
+        interleaved: &[f32],
+        discontinuity: bool,
+        source_block_offset_of_bars: &[usize],
+    ) -> Result<(), CaptureError> {
+        if self.places.iter().all(Option::is_none) {
+            return self.push_native_placed(
+                timestamp_ns,
+                interleaved,
+                discontinuity,
+                source_block_offset_of_bars,
+            );
+        }
+        let mut width = 0;
+        let mut sources = ChannelSources::new();
+        for (lane, places) in self.lanes.iter().zip(&self.places) {
+            let first = width;
+            if let Some(places) = places {
+                let sources_of_lane = places.sources.iter();
+                sources.extend(sources_of_lane.map(|source| source.map(|channel| first + channel)));
+                width += places.source.len();
+            } else {
+                sources.extend((first..first + lane.channels).map(Some));
+                width += lane.channels;
+            }
+        }
+        if width == 0 {
+            return Ok(());
+        }
+        if interleaved.len() % width != 0 {
+            return Err(CaptureError::IncompleteFrame);
+        }
+        let mut placed = std::mem::take(&mut self.placed);
+        place_channels(interleaved, width, &sources, &mut placed);
+        let result = self.push_native_placed(
+            timestamp_ns,
+            &placed,
+            discontinuity,
+            source_block_offset_of_bars,
+        );
+        self.placed = placed;
+        result
+    }
+
+    fn push_native_placed(
         &mut self,
         timestamp_ns: u64,
         interleaved: &[f32],
@@ -981,6 +1192,42 @@ impl SynchronizedCapture {
 
     /// Projects packet-relative bar starts onto the same time grid as both audio lanes.
     pub fn push_with_markers(
+        &mut self,
+        lane: usize,
+        timestamp_ns: u64,
+        source_rate: u32,
+        interleaved: &[f32],
+        discontinuity: bool,
+        source_block_offset_of_bars: &[usize],
+    ) -> Result<(), CaptureError> {
+        let push = |capture: &mut Self, samples: &[f32]| {
+            capture.push_placed(
+                lane,
+                timestamp_ns,
+                source_rate,
+                samples,
+                discontinuity,
+                source_block_offset_of_bars,
+            )
+        };
+        let Some(places) = self.places.get(lane).and_then(Option::as_ref) else {
+            return push(self, interleaved);
+        };
+        let channels = places.source.len();
+        if channels == 0 {
+            return Ok(());
+        }
+        if interleaved.len() % channels != 0 {
+            return Err(CaptureError::IncompleteFrame);
+        }
+        let mut placed = std::mem::take(&mut self.placed);
+        place_channels(interleaved, channels, &places.sources, &mut placed);
+        let result = push(self, &placed);
+        self.placed = placed;
+        result
+    }
+
+    fn push_placed(
         &mut self,
         lane: usize,
         timestamp_ns: u64,
@@ -1301,6 +1548,9 @@ fn ceil_grid(position: f64) -> u64 {
         position.ceil() as u64
     }
 }
+
+#[cfg(test)]
+mod continue_tests;
 
 #[cfg(test)]
 mod tests {

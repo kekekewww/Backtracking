@@ -3,6 +3,7 @@ pub mod cleanup;
 mod export;
 mod fade;
 mod ffi;
+pub mod lanes;
 mod meter;
 mod positions;
 mod positions_ffi;

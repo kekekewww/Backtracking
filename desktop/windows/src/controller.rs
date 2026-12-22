@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use backtracking_core::lanes::LaneChannel;
 use backtracking_core::{
     CaptureError, CaptureState, ChannelRoute, ChannelRouting, DurationChoice, FrozenTrack,
     FrozenPositionTrack,
@@ -21,10 +22,12 @@ use crate::preferences::{
     Key, PreferenceWriter, Preferences, SourceGroupChoices, serialize_shown_groups,
     source_preference_key,
 };
+mod configure;
 mod layout;
 mod waveform;
 #[cfg(test)]
 mod waveform_tests;
+use configure::lane_channels;
 pub(crate) use layout::{LaneGroup, LaneMeterReadings, lane_fits};
 use layout::{lane_groups, lane_meter_readings, machine_history_budget_samples};
 pub(crate) use waveform::ChannelWaveform;
@@ -85,6 +88,7 @@ impl DisplayStamp {
         state.mode_error.hash(&mut status);
         state.statuses.hash(&mut status);
         state.position_overflowed.hash(&mut status);
+        state.started_over.hash(&mut status);
         for (lane, format) in state.formats.iter().enumerate() {
             format.as_ref().map(Arc::as_ptr).hash(&mut status);
             capture
@@ -530,7 +534,17 @@ impl SourceStatus {
             formats: state.formats.clone(),
             statuses: (0..state.lane_count())
                 .map(|lane| {
-                    state.statuses[lane].clone().or_else(|| {
+                    // Until the history holds only audio from after it.
+                    let started_over = state.started_over[lane].filter(|&frame| {
+                        capture.is_some_and(|capture| {
+                            let kept = capture.effective_retention_frames() as u64;
+                            capture.frame_range().end < frame + kept
+                        })
+                    });
+                    state.statuses[lane]
+                        .clone()
+                        .or_else(|| started_over.map(|_| STARTED_OVER.into()))
+                        .or_else(|| {
                         state.position_overflowed[lane].then(|| {
                             "Position history was trimmed to its memory limit. / 位置歷史已依記憶體上限刪減。".into()
                         })
@@ -1230,8 +1244,9 @@ fn try_lock(state: &Mutex<CaptureSession>) -> Option<MutexGuard<'_, CaptureSessi
 }
 
 /// The capture worker's state. `sources` and every other field with one value per lane
-/// (`formats`, `statuses`, `positions`, `position_overflowed`, `groups`, `layout_blocked`,
-/// `capture_lanes`) are lists of the same length, by logical lane.
+/// (`formats`, `statuses`, `positions`, `position_overflowed`, `groups`, `source_groups`,
+/// `source_channels`, `started_over`, `layout_blocked`, `capture_lanes`, `waiting`) are lists of
+/// the same length, by logical lane.
 struct CaptureSession {
     sources: Sources,
     /// One per distinct source, shared by every lane that records it.
@@ -1264,13 +1279,24 @@ struct CaptureSession {
     positions: Vec<PositionTimeline>,
     position_cursor: u64,
     position_overflowed: Vec<bool>,
+    /// The channels each lane has. They differ from those of its source while the lane keeps the
+    /// channels of the audio it holds.
     groups: Vec<Vec<LaneGroup>>,
+    /// The channels of each lane's source when the capture was last set up for them.
+    source_groups: Vec<Vec<LaneGroup>>,
+    /// The names of those channels for the lanes the capture has, none for one that is waiting.
+    source_channels: Vec<Option<Vec<LaneChannel>>>,
+    /// The frame at which a lane started over, because its source came back in a format that what
+    /// it held could not go on in.
+    started_over: Vec<Option<u64>>,
     shown_groups: SourceGroupChoices,
     history_budget_samples: usize,
     next_layout_check: Instant,
     layout_blocked: Vec<bool>,
     /// Logical lane to the capture's physical lane, which only lanes that record have.
     capture_lanes: Vec<Option<usize>>,
+    /// Lanes that cannot record now, and are in the capture for the audio they hold.
+    waiting: Vec<bool>,
     /// Kept between drains, so routing a shared source allocates nothing.
     shared_routes: Vec<ChannelRoute>,
 }
@@ -1314,11 +1340,15 @@ impl CaptureSession {
             position_cursor: 0,
             position_overflowed: vec![false; 2],
             groups: vec![Vec::new(), Vec::new()],
+            source_groups: vec![Vec::new(), Vec::new()],
+            source_channels: vec![None, None],
+            started_over: vec![None, None],
             shown_groups: SourceGroupChoices::new(),
             history_budget_samples: machine_history_budget_samples(),
             next_layout_check: Instant::now(),
             layout_blocked: vec![false; 2],
             capture_lanes: vec![Some(0), Some(1)],
+            waiting: vec![false; 2],
             shared_routes: Vec::new(),
         }
     }
@@ -1336,8 +1366,12 @@ impl CaptureSession {
         self.positions.resize_with(lanes, PositionTimeline::default);
         self.position_overflowed.resize(lanes, false);
         self.groups.resize(lanes, Vec::new());
+        self.source_groups.resize(lanes, Vec::new());
+        self.source_channels.resize(lanes, None);
+        self.started_over.resize(lanes, None);
         self.layout_blocked.resize(lanes, false);
         self.capture_lanes.resize(lanes, None);
+        self.waiting.resize(lanes, false);
     }
 
     fn run(
@@ -1523,6 +1557,7 @@ impl CaptureSession {
         self.error = None;
         self.layout_blocked = vec![false; self.lane_count()];
         self.groups = vec![Vec::new(); self.lane_count()];
+        self.source_groups = vec![Vec::new(); self.lane_count()];
         self.reset_capture();
         self.configure_capture();
         if !self.paused {
@@ -1741,7 +1776,13 @@ impl CaptureSession {
                     .retain(|pending| !pending.source.same_source(&source));
                 reconnect = true;
             }
-            if groups_changed {
+            // The channels of another stream are those of the audio only once it is open, which
+            // `configure_capture` then sees to.
+            if groups_changed && !input_changed {
+                if self.keeps_channels() {
+                    self.configure_capture();
+                    continue;
+                }
                 for lane in 0..self.lane_count() {
                     if self.sources[lane]
                         .as_ref()
@@ -1772,6 +1813,9 @@ impl CaptureSession {
                         }
                         match self.groups_for_lane(lane) {
                             Ok(groups) => {
+                                self.source_channels[lane] =
+                                    self.capture_lanes[lane].map(|_| lane_channels(&groups));
+                                self.source_groups[lane] = groups.clone();
                                 self.groups[lane] = groups;
                                 if self.layout_blocked[lane] {
                                     self.statuses[lane] = None;
@@ -1889,9 +1933,9 @@ impl CaptureSession {
             .ok_or("The selected channel is unavailable")?;
         if matches!(settings.source, CaptureSource::Addon { .. })
             && self.addon_source(&settings.source).is_none()
-            && !self.groups[lane].is_empty()
+            && !self.source_groups[lane].is_empty()
         {
-            return Ok(self.groups[lane].clone());
+            return Ok(self.source_groups[lane].clone());
         }
         let mut native_groups = lane_groups(self.addon_source(&settings.source), format.channels)?;
         if channels == format.channels {
@@ -1977,25 +2021,6 @@ impl CaptureSession {
                         self.set_source_status(&source, error);
                         continue;
                     }
-                    let layout_changed = self.sources.iter().enumerate().any(|(lane, settings)| {
-                        settings
-                            .as_ref()
-                            .is_some_and(|settings| settings.source.same_source(&source))
-                            && self.formats[lane].as_ref().is_some_and(|old| {
-                                let next = stream.format();
-                                old.shape() != next.shape()
-                                    || (matches!(source, CaptureSource::Sender { .. })
-                                        && old.sender_labels() != next.sender_labels())
-                            })
-                    });
-                    if layout_changed
-                        && (is_sender(&source) || requests_all_channels(&self.sources, &source))
-                    {
-                        // A native rate change starts a new history even at the same output rate.
-                        // A Sender label change also starts a new history so old audio is never
-                        // rendered with the new speaker positions.
-                        self.reset_capture();
-                    }
                     for (lane, settings) in self.sources.iter().enumerate() {
                         if let Some(settings) = settings
                             && settings.source.same_source(&source)
@@ -2057,175 +2082,13 @@ impl CaptureSession {
         };
     }
 
-    fn positioned_lanes(&self) -> Vec<Option<usize>> {
-        (0..self.lane_count())
-            .map(|lane| {
-                let settings = self.sources[lane].as_ref()?;
-                let source = self.addon_source(&settings.source)?;
-                source
-                    .groups
-                    .as_ref()?
-                    .iter()
-                    .any(|group| group.positioned)
-                    .then_some(self.capture_lanes[lane])
-                    .flatten()
-            })
-            .collect()
-    }
-
-    fn configure_capture(&mut self) {
-        let channels = |lane: usize| {
-            let source = self.sources[lane].as_ref()?;
-            capture_channels(&source.source, self.formats[lane].as_ref()?, source.route)
-        };
-        let mut widths: Vec<_> = (0..self.lane_count()).map(channels).collect();
-        for (lane, source) in self.sources.iter().enumerate() {
-            if let Some(source) = source
-                && let Some(format) = &self.formats[lane]
-            {
-                let missing = missing_capture_channel(&source.source, format, source.route);
-                if missing.is_some()
-                    || self.layout_blocked[lane]
-                    || self
-                        .inputs
-                        .iter()
-                        .any(|input| input.source.same_source(&source.source))
-                {
-                    self.statuses[lane] = missing;
-                }
-            }
-        }
-        self.layout_blocked = vec![false; self.lane_count()];
-        for lane in 0..self.lane_count() {
-            if widths[lane].is_none() {
-                continue;
-            }
-            match self.groups_for_lane(lane) {
-                Ok(groups) => self.groups[lane] = groups,
-                Err(reason) => {
-                    self.statuses[lane] = Some(reason);
-                    self.layout_blocked[lane] = true;
-                    widths[lane] = None;
-                }
-            }
-        }
-        // Lanes start in order while their channels fit in 64; a lane that would pass the
-        // limit does not start and says so, and the lanes after it may still fit.
-        let mut total = 0;
-        for lane in 0..self.lane_count() {
-            let Some(width) = widths[lane] else {
-                continue;
-            };
-            match lane_fits(lane, total, width) {
-                Ok(()) => total += width,
-                Err(reason) => {
-                    self.statuses[lane] = Some(reason);
-                    self.layout_blocked[lane] = true;
-                    widths[lane] = None;
-                }
-            }
-        }
-        let previous_lanes = std::mem::take(&mut self.capture_lanes);
-        let mut physical = 0;
-        self.capture_lanes = widths
-            .iter()
-            .map(|width| {
-                width.map(|_| {
-                    let lane = physical;
-                    physical += 1;
-                    lane
-                })
-            })
-            .collect();
-        let active: Vec<_> = widths
-            .iter()
-            .enumerate()
-            .filter_map(|(lane, width)| width.map(|width| (lane, width)))
-            .collect();
-        let Some(&(first_lane, _)) = active.first() else {
-            self.reset_capture();
-            return;
-        };
-        let mut shape = (
-            self.source_rate(first_lane),
-            active.iter().map(|&(_, width)| width).collect::<Vec<_>>(),
-        );
-        if let Some((rate, widths)) = &self.shape
-            && previous_lanes == self.capture_lanes
-            && *widths == shape.1
-            && (*rate == shape.0 || *rate >= shape.0.min(LEAST_KEPT_RATE) && self.holds_audio())
-        {
-            // The device that took over from another may run at another rate. What is held
-            // stays, at the rate it was recorded at, and `drain` converts the new packets to it.
-            return;
-        }
-        let mut capture = SynchronizedCapture::new_lanes_with_budget(
-            shape.0,
-            &shape.1,
-            self.retention,
-            self.history_budget_samples,
-        );
-        if matches!(
-            capture,
-            Err(CaptureError::BufferTooLarge | CaptureError::AllocationFailed)
-        ) && shape.0 != COMMON_RATE
-        {
-            // Very high native rates can exceed the maximum history allocation.
-            shape.0 = COMMON_RATE;
-            if self.shape.as_ref() == Some(&shape) && previous_lanes == self.capture_lanes {
-                return;
-            }
-            capture = SynchronizedCapture::new_lanes_with_budget(
-                shape.0,
-                &shape.1,
-                self.retention,
-                self.history_budget_samples,
-            );
-        }
-        match capture {
-            Ok(mut capture) => {
-                for physical in self.positioned_lanes().into_iter().flatten() {
-                    if let Err(error) = capture.enable_frame_clock(physical) {
-                        self.error = Some(error.to_string());
-                        self.reset_capture();
-                        return;
-                    }
-                }
-                capture.set_retain_silence(self.retain_silence);
-                if self.paused {
-                    capture.capture_mut().pause();
-                }
-                self.capture = Some(capture);
-                self.clear_positions();
-                self.shape = Some(shape);
-                self.bump_generation();
-            }
-            Err(error) => self.error = Some(error.to_string()),
-        }
-    }
-
-    /// The rate a new capture runs at: that of the source every lane records, `first_lane`
-    /// being one of them, or `COMMON_RATE` when they record two or more.
-    fn source_rate(&self, first_lane: usize) -> u32 {
-        if self.shared_source_routes(&mut Vec::new()) {
-            self.formats[first_lane]
-                .as_ref()
-                .map_or(COMMON_RATE, |format| format.sample_rate)
-        } else {
-            COMMON_RATE
-        }
-    }
-
-    fn holds_audio(&self) -> bool {
-        self.capture
-            .as_ref()
-            .is_some_and(|capture| !capture.capture().frame_range().is_empty())
-    }
-
     fn reset_capture(&mut self) {
         self.capture = None;
         self.clear_positions();
         self.shape = None;
+        self.source_channels = vec![None; self.lane_count()];
+        self.started_over = vec![None; self.lane_count()];
+        self.waiting = vec![false; self.lane_count()];
         self.bump_generation();
     }
 
@@ -2249,7 +2112,7 @@ impl CaptureSession {
         routes.clear();
         let mut first: Option<&CaptureSource> = None;
         for (lane, settings) in self.sources.iter().enumerate() {
-            let Some(settings) = self.capture_lanes[lane].and(settings.as_ref()) else {
+            let Some(settings) = settings.as_ref().filter(|_| self.records(lane)) else {
                 continue;
             };
             match first {
@@ -2341,7 +2204,9 @@ impl CaptureSession {
                     continue;
                 }
                 for (lane, source) in self.sources.iter().enumerate() {
-                    let Some(physical_lane) = self.capture_lanes[lane] else {
+                    let Some(physical_lane) =
+                        self.capture_lanes[lane].filter(|_| !self.waiting[lane])
+                    else {
                         continue;
                     };
                     let Some(source) = source
@@ -2451,6 +2316,9 @@ impl CaptureSession {
                 }
             }
         }
+        if (self.capture.as_ref()).is_some_and(SynchronizedCapture::has_outlived_channels) {
+            self.configure_capture();
+        }
         if let Some(capture) = &mut self.capture {
             capture.reset_input();
             capture.capture_mut().smooth_next_join();
@@ -2519,12 +2387,14 @@ impl CaptureSession {
             capture.capture_mut().clear();
         }
         self.clear_positions();
+        self.started_over = vec![None; self.lane_count()];
         self.bump_generation();
-        // A capture that kept its rate through a change of device takes the device's own now
-        // that it holds nothing.
-        if let Some((rate, _)) = &self.shape
-            && let Some(first) = self.capture_lanes.iter().position(Option::is_some)
-            && *rate != self.source_rate(first)
+        // A capture that kept its rate or its channels through a change of device takes those of
+        // the device now that it holds nothing.
+        let first = self.capture_lanes.iter().position(Option::is_some);
+        let kept_rate = self.shape.as_ref().zip(first);
+        if self.keeps_channels()
+            || kept_rate.is_some_and(|((rate, _), first)| *rate != self.source_rate(first))
         {
             self.configure_capture();
         }
@@ -2621,6 +2491,8 @@ fn positioned_lane_channel(
         _ => None,
     }
 }
+
+const STARTED_OVER: &str = "This source came back in another format, so its history started over. / 此來源的音訊格式已改變，歷史從這裡重新開始。";
 
 const FALLBACK_TO_MERGED: &str =
     "All channels is unavailable. Using Merged. / 目前無法擷取所有聲道，已改用合併聲道。";
@@ -2922,52 +2794,6 @@ mod tests {
         assert_eq!(result, [0.25, -0.5]);
     }
 
-    #[test]
-    fn reopening_the_same_system_source_reconfigures_the_capture() {
-        let mut session = CaptureSession::new();
-        session.paused = false;
-        session.history_budget_samples = 48000;
-        session.sources = vec![
-            Some(SourceSettings {
-                source: CaptureSource::System,
-                route: ChannelRoute::AllChannels,
-            }),
-            None,
-        ];
-        for width in [8, 2, 8] {
-            session.inputs.clear();
-            let (tx, result) = mpsc::sync_channel(1);
-            tx.send(Ok(Stream::Sender {
-                receiver: None,
-                format: Arc::new(Format::sender(48000, width)),
-                id: String::new(),
-                error: None,
-            }))
-            .unwrap();
-            session.pending.push(PendingInput {
-                source: CaptureSource::System,
-                result,
-            });
-            let before = session.generation;
-            session.poll_pending();
-            assert!(session.generation > before);
-            session.update_error();
-            assert!(session.error.is_none());
-            let capture = session.capture.as_mut().unwrap();
-            assert_eq!(capture.capture().track_channels(0), Some(width));
-            capture
-                .push_native_interleaved(0, &vec![0.25; width * 10], false)
-                .unwrap();
-            assert_eq!(capture.capture().frame_range(), 0..10);
-            assert_eq!(
-                session.statuses[0]
-                    .as_deref()
-                    .is_some_and(|s| s.contains("Merged")),
-                width == 2
-            );
-        }
-    }
-
     /// Opens `source` for the session as its device would come back, `stream` in place of WASAPI.
     fn reopen(session: &mut CaptureSession, source: CaptureSource, stream: Stream) {
         session.inputs.clear();
@@ -3056,6 +2882,209 @@ mod tests {
             assert_eq!(session.shape, Some((44_100, vec![2])));
             assert!(held(&session).is_empty());
         }
+    }
+
+    fn device(rate: u32, channels: usize) -> Stream {
+        Stream::Sender {
+            receiver: None,
+            format: Arc::new(Format::sender(rate, channels)),
+            id: String::new(),
+            error: None,
+        }
+    }
+
+    /// Records 10 ms of `frame`, the channels of every source that records, over and over.
+    fn record(session: &mut CaptureSession, frame: &[f32]) {
+        let capture = session.capture.as_mut().unwrap();
+        capture
+            .push_native_interleaved(0, &frame.repeat(480), false)
+            .unwrap();
+        capture.reset_input();
+    }
+
+    /// The frame of `lane` in the middle of the 10 ms that were recorded as number `take`.
+    fn recorded(session: &CaptureSession, lane: usize, take: usize) -> Vec<f32> {
+        let capture = session.capture.as_ref().unwrap().capture();
+        let snapshot = capture.track_snapshot(lane).unwrap();
+        let first = (take * 480 + 240) * snapshot.channels;
+        snapshot.samples[first..first + snapshot.channels].to_vec()
+    }
+
+    #[test]
+    fn a_device_with_other_channels_keeps_the_history_of_both_lanes() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 1_000_000;
+        let lane = |source: &CaptureSource| {
+            Some(SourceSettings {
+                source: source.clone(),
+                route: ChannelRoute::Merged,
+            })
+        };
+        let microphone = CaptureSource::DefaultMicrophone;
+        session.sources = vec![lane(&CaptureSource::System), lane(&microphone)];
+        reopen(&mut session, CaptureSource::System, device(48_000, 2));
+        reopen(&mut session, microphone.clone(), device(48_000, 1));
+        assert_eq!(session.shape, Some((48_000, vec![2, 1])));
+        record(&mut session, &[0.5, -0.5, 0.25]);
+        // A stereo interface takes over from the mono microphone: its audio is in both channels.
+        let generation = session.generation;
+        reopen(&mut session, microphone.clone(), device(48_000, 2));
+        assert_ne!(session.generation, generation);
+        assert_eq!(session.shape, Some((48_000, vec![2, 2])));
+        record(&mut session, &[0.5, -0.5, 0.75, -0.75]);
+        // And back: the lane stays stereo for the audio it holds.
+        reopen(&mut session, microphone.clone(), device(48_000, 1));
+        assert_eq!(session.shape, Some((48_000, vec![2, 2])));
+        assert_eq!(session.groups[1][0].labels, ["Channel 1", "Channel 2"]);
+        record(&mut session, &[0.5, -0.5, 0.125]);
+        for (take, wanted) in [[0.25, 0.25], [0.75, -0.75], [0.125, 0.125]]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(recorded(&session, 0, take), [0.5, -0.5]);
+            assert_eq!(recorded(&session, 1, take), wanted);
+        }
+        assert!(session.statuses.iter().all(Option::is_none));
+
+        // Another opening of the same device changes nothing.
+        let generation = session.generation;
+        reopen(&mut session, microphone.clone(), device(48_000, 1));
+        assert_eq!(session.generation, generation);
+        // Cleared, there is nothing that needs the stereo channels any more.
+        session.clear();
+        assert_eq!(session.shape, Some((48_000, vec![2, 1])));
+        assert_eq!(session.groups[1][0].labels, ["Channel 1"]);
+    }
+
+    #[test]
+    fn a_lane_that_starts_later_leaves_the_history_of_the_others_alone() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 1_000_000;
+        let microphone = CaptureSource::DefaultMicrophone;
+        session.sources = [microphone.clone(), CaptureSource::System]
+            .map(|source| {
+                Some(SourceSettings {
+                    source,
+                    route: ChannelRoute::Merged,
+                })
+            })
+            .into();
+        // No microphone is there yet, so the system's sound is lane B on its own.
+        reopen(&mut session, CaptureSource::System, device(44_100, 2));
+        assert_eq!(session.capture_lanes, [None, Some(0)]);
+        record(&mut session, &[0.5, -0.5]);
+        reopen(&mut session, microphone, device(48_000, 1));
+        assert_eq!(session.capture_lanes, [Some(0), Some(1)]);
+        assert_eq!(session.shape, Some((44_100, vec![1, 2])));
+        record(&mut session, &[0.25, 0.75, -0.75]);
+        assert_eq!(recorded(&session, 0, 0), [0.0]);
+        assert_eq!(recorded(&session, 1, 0), [0.5, -0.5]);
+        assert_eq!(recorded(&session, 0, 1), [0.25]);
+        assert_eq!(recorded(&session, 1, 1), [0.75, -0.75]);
+        assert_eq!(SourceStatus::from_session(&session).statuses, [None, None]);
+    }
+
+    #[test]
+    fn all_channels_of_a_device_go_on_beside_stereo_ones() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 1_000_000;
+        session.sources[0] = Some(SourceSettings {
+            source: CaptureSource::System,
+            route: ChannelRoute::AllChannels,
+        });
+        reopen(&mut session, CaptureSource::System, device(48_000, 8));
+        let wide = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+        record(&mut session, &wide);
+        // Headphones take over from the receiver.
+        reopen(&mut session, CaptureSource::System, device(48_000, 2));
+        assert_eq!(session.shape, Some((48_000, vec![8])));
+        assert!(session.statuses[0].as_deref().unwrap().contains("Merged"));
+        record(&mut session, &[0.5, -0.5]);
+        assert_eq!(recorded(&session, 0, 0), wide);
+        assert_eq!(
+            recorded(&session, 0, 1),
+            [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        // A resumed capture keeps the wide lane while it holds such audio, and not after that.
+        session.pause();
+        session.resume();
+        assert_eq!(session.shape, Some((48_000, vec![8])));
+        for _ in 0..DurationChoice::Seconds20.seconds() * 100 {
+            record(&mut session, &[0.5, -0.5]);
+        }
+        session.pause();
+        session.resume();
+        assert_eq!(session.shape, Some((48_000, vec![2])));
+        assert_eq!(recorded(&session, 0, 0), [0.5, -0.5]);
+    }
+
+    #[test]
+    fn a_lane_that_cannot_record_keeps_its_audio() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 1_000_000;
+        let lane = |route| {
+            Some(SourceSettings {
+                source: CaptureSource::System,
+                route,
+            })
+        };
+        session.sources = vec![lane(ChannelRoute::Side), lane(ChannelRoute::Merged)];
+        reopen(&mut session, CaptureSource::System, device(48_000, 2));
+        record(&mut session, &[0.25, 0.5, -0.5]);
+        // A mono device has no side.
+        reopen(&mut session, CaptureSource::System, device(48_000, 1));
+        assert_eq!(session.capture_lanes, [Some(0), Some(1)]);
+        assert!(session.statuses[0].is_some());
+        assert!(!session.records(0) && session.records(1));
+        record(&mut session, &[0.75]);
+        assert_eq!(recorded(&session, 0, 0), [0.25]);
+        assert_eq!(recorded(&session, 0, 1), [0.0]);
+        assert_eq!(recorded(&session, 1, 0), [0.5, -0.5]);
+        assert_eq!(recorded(&session, 1, 1), [0.75, 0.75]);
+        reopen(&mut session, CaptureSource::System, device(48_000, 2));
+        assert!(session.statuses[0].is_none());
+        record(&mut session, &[0.125, 0.5, -0.5]);
+        assert_eq!(recorded(&session, 0, 2), [0.125]);
+        // Without audio to keep it is taken out, as when it could never record.
+        reopen(&mut session, CaptureSource::System, device(48_000, 1));
+        session.clear();
+        assert_eq!(session.capture_lanes, [None, Some(0)]);
+    }
+
+    #[test]
+    fn a_lane_that_starts_over_says_so_until_the_history_is_full_again() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 48_000 * 5;
+        session.sources[0] = Some(SourceSettings {
+            source: CaptureSource::DefaultMicrophone,
+            route: ChannelRoute::Merged,
+        });
+        let status = |session: &CaptureSession| SourceStatus::from_session(session).statuses;
+        reopen(
+            &mut session,
+            CaptureSource::DefaultMicrophone,
+            device(16_000, 1),
+        );
+        record(&mut session, &[0.25]);
+        assert_eq!(status(&session)[0], None);
+        reopen(
+            &mut session,
+            CaptureSource::DefaultMicrophone,
+            device(48_000, 1),
+        );
+        assert!(!session.holds_audio());
+        assert_eq!(status(&session)[0].as_deref(), Some(STARTED_OVER));
+        record(&mut session, &[0.25]);
+        assert_eq!(status(&session)[0].as_deref(), Some(STARTED_OVER));
+        for _ in 0..500 {
+            record(&mut session, &[0.25]);
+        }
+        assert_eq!(status(&session)[0], None);
     }
 
     #[test]
@@ -3348,8 +3377,81 @@ mod tests {
         assert_eq!(session.generation, generation);
     }
 
+    /// A surround file, one with more channels in another order, and the first one again: the
+    /// lane keeps its audio, and each position stays with the channel it belongs to.
     #[test]
-    fn missing_sender_registration_preserves_both_lanes_until_real_format_change() {
+    fn an_addon_that_opens_another_layout_keeps_its_audio_and_positions() {
+        use backtracking_addon::protocol::ChannelPosition;
+        const WIDE: [&str; 8] = ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"];
+        let mut session = retained_addon_session();
+        session.history_budget_samples = 48_000;
+        session.reset_capture();
+        session.configure_capture();
+        let mut description = addon_fixture(AddonState::Running);
+        description.addons[0].sources[0].groups.as_mut().unwrap()[0].positioned = true;
+        let surround = description.addons[0].sources[0].clone();
+        let mut wide = surround.clone();
+        wide.format = "7.1".into();
+        wide.formats[0].id = "7.1".into();
+        wide.groups.as_mut().unwrap()[0].channels = WIDE.map(str::to_owned).into();
+
+        // The left surround channel is at 0.25, 0.5 and 0.75 in the three files.
+        let files = [(&surround, 4), (&wide, 6), (&surround, 4)];
+        for (index, (source, left_surround)) in (1u64..).zip(files) {
+            let held = session.groups.clone();
+            description.revision += 1;
+            description.addons[0].sources[0] = source.clone();
+            session.apply_addon_snapshot(Arc::new(description.clone()));
+            let place = index as f64 / 4.0;
+            session.receive_positions(&AddonPositions {
+                sequence: index,
+                addon_id: "test.addon".into(),
+                source_id: "main".into(),
+                time: index * 1_000_000_000,
+                channels: vec![ChannelPosition::new(left_surround, place, 0.5, 0.0)],
+            });
+            if index > 1 {
+                // What is held keeps its names until the stream of the new file is open.
+                assert!(session.inputs.is_empty());
+                assert_eq!(session.groups, held);
+                let width = source.groups.as_ref().unwrap()[0].channels.len();
+                reopen_retained_sender(&mut session, 48_000, width);
+            }
+            let mut frame = vec![0.0; if left_surround == 6 { 8 } else { 6 }];
+            frame[left_surround as usize] = place as f32;
+            let capture = session.capture.as_mut().unwrap();
+            for (lane, frame) in [frame, vec![0.5, -0.5]].iter().enumerate() {
+                let samples = frame.repeat(1_000);
+                capture
+                    .push(lane, index * 1_000_000_000, 48_000, &samples)
+                    .unwrap();
+            }
+            session.drain(true);
+            let width = if index == 1 { 6 } else { 8 };
+            assert_eq!(session.shape, Some((48_000, vec![width, 2])));
+        }
+
+        assert_eq!(session.groups[0][0].labels, WIDE);
+        let positions = session.positions[0].freeze();
+        let keys = positions.channel_positions(6, 0..u64::MAX);
+        assert_eq!(
+            keys.iter().map(|key| key.position.x).collect::<Vec<_>>(),
+            [0.25, 0.5, 0.75]
+        );
+        assert_eq!(positions.len(), 3);
+        let [lane, stereo] = retained_samples(&session);
+        for key in keys {
+            // Away from the fades between the files.
+            let middle = key.frame as usize + 500;
+            let frame = &lane[middle * 8..][..8];
+            assert_eq!(f64::from(frame[6]), key.position.x);
+            assert!((0..8).all(|channel| channel == 6 || frame[channel] == 0.0));
+            assert_eq!(stereo[middle * 2..][..2], [0.5, -0.5]);
+        }
+    }
+
+    #[test]
+    fn missing_sender_registration_and_a_real_format_change_preserve_both_lanes() {
         for (rate, channels) in [(96_000, 6), (48_000, 8)] {
             let mut session = retained_addon_session();
             session.sources[0].as_mut().unwrap().source = CaptureSource::Sender {
@@ -3357,6 +3459,7 @@ mod tests {
                 name: "Sender".into(),
             };
             session.inputs[0].source = session.sources[0].as_ref().unwrap().source.clone();
+            session.configure_capture();
             let samples = retained_samples(&session);
             let generation = session.generation;
             session.check_sender_layouts();
@@ -3375,8 +3478,14 @@ mod tests {
             assert!(session.statuses[0].is_none());
             session.inputs.clear();
             reopen_retained_sender(&mut session, rate, channels);
-            assert!(session.generation > generation);
-            assert!(retained_samples(&session).iter().all(Vec::is_empty));
+            assert_eq!(session.shape, Some((48_000, vec![channels, 2])));
+            assert_eq!(session.generation > generation, channels != 6);
+            let [wide, stereo] = retained_samples(&session);
+            assert_eq!(stereo, samples[1]);
+            for frame in wide.chunks_exact(channels) {
+                assert!(frame[..6].iter().all(|&sample| sample == 0.5));
+                assert!(frame[6..].iter().all(|&sample| sample == 0.0));
+            }
         }
     }
 
@@ -3849,25 +3958,10 @@ mod tests {
             &mut [(&mut low, &mut high)],
         );
         assert!(high.iter().any(|&peak| peak > 0.0));
-
-        // Reusing the same physical shape for another logical lane must clear old audio.
-        session.sources[0] = session.sources[1].clone();
-        session.formats[0] = session.formats[1].take();
-        session.configure_capture();
-        assert_eq!(session.capture_lanes, [Some(0), None]);
-        assert!(
-            session
-                .capture
-                .as_ref()
-                .unwrap()
-                .capture()
-                .frame_range()
-                .is_empty()
-        );
     }
 
     #[test]
-    fn sender_rate_change_resets_independent_lanes_even_with_same_output_rate() {
+    fn a_sender_at_another_rate_goes_on_in_the_same_history() {
         let mut session = CaptureSession::new();
         session.sources = ["abc-1", "abc-2"]
             .map(|id| {
@@ -3910,16 +4004,8 @@ mod tests {
         });
         session.poll_pending();
         assert_eq!(session.shape, Some((48_000, vec![6, 2])));
-        assert!(session.generation > before);
-        assert!(
-            session
-                .capture
-                .as_ref()
-                .unwrap()
-                .capture()
-                .frame_range()
-                .is_empty()
-        );
+        assert_eq!(session.generation, before);
+        assert_eq!(retained_samples(&session), [vec![0.5; 60], vec![0.5; 20]]);
     }
 
     #[test]
