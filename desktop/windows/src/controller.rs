@@ -86,6 +86,7 @@ impl DisplayStamp {
         state.generation.hash(&mut status);
         state.is_paused().hash(&mut status);
         state.is_recording().hash(&mut status);
+        state.can_undo_clear().hash(&mut status);
         state.error.hash(&mut status);
         state.mode_error.hash(&mut status);
         state.statuses.hash(&mut status);
@@ -162,13 +163,15 @@ struct WorkerWait {
     since_sender_packet: Option<Duration>,
     mode_retry_in: Option<Duration>,
     source_retry_in: Option<Duration>,
+    /// Until cleared audio has to go, which a pause does not put off.
+    undo_clear_left: Option<Duration>,
 }
 
 /// How long the capture worker may block before it has work that no command
 /// or capture-thread wake announces. `None` blocks until one arrives.
 fn worker_wait(state: &WorkerWait) -> Option<Duration> {
     if state.paused {
-        return None;
+        return state.undo_clear_left;
     }
     let sender = state.sender_connected.then(|| {
         if state
@@ -180,10 +183,15 @@ fn worker_wait(state: &WorkerWait) -> Option<Duration> {
             SENDER_IDLE_POLL
         }
     });
-    [sender, state.mode_retry_in, state.source_retry_in]
-        .into_iter()
-        .flatten()
-        .min()
+    [
+        sender,
+        state.mode_retry_in,
+        state.source_retry_in,
+        state.undo_clear_left,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
 }
 
 /// Wakes the capture worker when dropped, including during an unwind.
@@ -492,6 +500,7 @@ enum CaptureCommand {
     Pause,
     Resume,
     Clear,
+    UndoClear,
     Snapshot {
         selection: Option<Range<u64>>,
         reply: mpsc::SyncSender<Option<Arc<[FrozenTrack]>>>,
@@ -517,6 +526,7 @@ struct SourceStatus {
     error: Option<String>,
     paused: bool,
     recording: bool,
+    can_undo_clear: bool,
     generation: u64,
     revision: u64,
     channels: Vec<Option<usize>>,
@@ -565,6 +575,7 @@ impl SourceStatus {
             error: state.error.clone().or_else(|| state.mode_error.clone()),
             paused: state.is_paused(),
             recording: state.is_recording(),
+            can_undo_clear: state.can_undo_clear(),
             generation: state.generation,
             revision: state.revision,
             channels: (0..state.lane_count())
@@ -927,8 +938,17 @@ impl Controller {
         self.request(CaptureCommand::Resume);
     }
 
+    /// Empties the capture. For a while `undo_clear` brings the audio back.
     pub(crate) fn clear(&mut self) {
         self.request(CaptureCommand::Clear);
+    }
+
+    pub(crate) fn can_undo_clear(&self) -> bool {
+        self.source_status.can_undo_clear
+    }
+
+    pub(crate) fn undo_clear(&mut self) {
+        self.request(CaptureCommand::UndoClear);
     }
 
     pub(crate) fn is_paused(&self) -> bool {
@@ -1417,6 +1437,7 @@ impl CaptureSession {
                         CaptureCommand::Pause => state.pause(),
                         CaptureCommand::Resume => state.resume(),
                         CaptureCommand::Clear => state.clear(),
+                        CaptureCommand::UndoClear => state.undo_clear(),
                         CaptureCommand::Snapshot { selection, reply } => {
                             state.poll();
                             let _ = reply.send(state.snapshots(selection));
@@ -1497,6 +1518,10 @@ impl CaptureSession {
             source_retry_in: self
                 .source_missing()
                 .then(|| self.next_retry.saturating_duration_since(now)),
+            undo_clear_left: self
+                .capture
+                .as_ref()
+                .and_then(|capture| capture.capture().undo_clear_left(now)),
         });
         if !self.paused
             && self
@@ -1579,6 +1604,7 @@ impl CaptureSession {
     fn poll(&mut self) {
         self.refresh_addon_state();
         self.refresh_positions();
+        self.expire_cleared(Instant::now());
         if self.paused {
             return;
         }
@@ -2288,7 +2314,8 @@ impl CaptureSession {
         if capture.capture().revision() != before {
             self.revision = self.revision.wrapping_add(1);
         }
-        let frames = capture.capture().frame_range();
+        // Those of cleared audio too, as long as it can come back.
+        let frames = capture.capture().held_range();
         for (lane, positions) in self.positions.iter_mut().enumerate() {
             if let Some(physical) = self.capture_lanes[lane] {
                 positions.resolve_capture(capture, physical);
@@ -2416,21 +2443,56 @@ impl CaptureSession {
                 .stream
                 .discard_pending(&mut self.native, &mut self.bars);
         }
-        if let Some(capture) = &mut self.capture {
-            capture.reset_input();
-            capture.capture_mut().clear();
-        }
-        self.clear_positions();
-        self.started_over = vec![None; self.lane_count()];
-        self.bump_generation();
         // A capture that kept its rate or its channels through a change of device takes those of
-        // the device now that it holds nothing.
+        // the device now that it holds nothing. The audio cannot come back into those.
         let first = self.capture_lanes.iter().position(Option::is_some);
         let kept_rate = self.shape.as_ref().zip(first);
-        if self.keeps_channels()
-            || kept_rate.is_some_and(|((rate, _), first)| *rate != self.source_rate(first))
-        {
+        let changes = self.keeps_channels()
+            || kept_rate.is_some_and(|((rate, _), first)| *rate != self.source_rate(first));
+        if let Some(capture) = &mut self.capture {
+            capture.reset_input();
+            if changes {
+                capture.capture_mut().clear();
+            } else {
+                capture.capture_mut().clear_with_undo();
+            }
+        }
+        if !self.can_undo_clear() {
+            self.clear_positions();
+        }
+        self.started_over = vec![None; self.lane_count()];
+        self.bump_generation();
+        if changes {
             self.configure_capture();
+        }
+    }
+
+    fn can_undo_clear(&self) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|capture| capture.capture().undo_clear_left(Instant::now()).is_some())
+    }
+
+    fn undo_clear(&mut self) {
+        if let Some(capture) = &mut self.capture
+            && capture.capture_mut().undo_clear()
+        {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Lets go of cleared audio when its time is over, which a paused capture does not do itself.
+    fn expire_cleared(&mut self, now: Instant) {
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        let held = capture.capture().held_range();
+        capture.capture_mut().expire_cleared(now);
+        let left = capture.capture().held_range();
+        if held != left {
+            for positions in &mut self.positions {
+                positions.retain_frames(left.clone());
+            }
         }
     }
 
@@ -2450,7 +2512,7 @@ impl CaptureSession {
             }
         }
         if let Some(capture) = &self.capture {
-            let frames = capture.capture().frame_range();
+            let frames = capture.capture().held_range();
             for positions in &mut self.positions {
                 positions.retain_frames(frames.clone());
             }
@@ -3232,9 +3294,57 @@ mod tests {
         session.receive_positions(&message);
         assert_eq!(session.positions[0].freeze().len(), 2);
         assert_eq!(frozen.len(), 2);
+        // The positions go with the audio, once a clear can no longer be undone.
         session.clear();
+        assert_eq!(session.positions[0].freeze().len(), 2);
+        session.expire_cleared(Instant::now() + backtracking_core::UNDO_CLEAR);
         assert!(session.positions[0].freeze().is_empty());
         assert_eq!(frozen.len(), 2);
+    }
+
+    #[test]
+    fn a_clear_is_undone_with_all_that_belongs_to_the_audio() {
+        let mut session = retained_addon_session();
+        session.positions[0].audio_packet(1_000_000_000, 10, 48_000, 48_000, 0..10);
+        session.receive_positions(&AddonPositions {
+            sequence: 1,
+            addon_id: "test.addon".into(),
+            source_id: "main".into(),
+            time: 1_000_000_000,
+            channels: vec![backtracking_addon::protocol::ChannelPosition::new(
+                2, -0.5, 0.5, 0.0,
+            )],
+        });
+        let (samples, positions) = (retained_samples(&session), session.positions[0].freeze());
+        let (generation, held) = (session.generation, session.positions[0].freeze().len());
+
+        session.clear();
+        assert_ne!(session.generation, generation);
+        assert!(SourceStatus::from_session(&session).can_undo_clear);
+        assert!(session.next_wait(Instant::now()).unwrap() <= backtracking_core::UNDO_CLEAR);
+        assert!(retained_samples(&session).iter().all(Vec::is_empty));
+        session.poll();
+        assert_eq!(session.positions[0].freeze().len(), held);
+        let (generation, revision) = (session.generation, session.revision);
+        session.undo_clear();
+        assert_eq!(retained_samples(&session), samples);
+        assert_eq!(session.positions[0].freeze().len(), positions.len());
+        assert_eq!(
+            session.generation, generation,
+            "a new selection stays valid"
+        );
+        assert_ne!(session.revision, revision);
+        assert!(!SourceStatus::from_session(&session).can_undo_clear);
+
+        // While paused nothing arrives that would take the place of the audio.
+        session.clear();
+        session.paused = true;
+        session.expire_cleared(Instant::now() + backtracking_core::UNDO_CLEAR);
+        assert!(!SourceStatus::from_session(&session).can_undo_clear);
+        assert_eq!(session.next_wait(Instant::now()), None);
+        session.undo_clear();
+        assert!(retained_samples(&session).iter().all(Vec::is_empty));
+        assert!(session.positions[0].freeze().is_empty());
     }
 
     #[test]
@@ -4769,6 +4879,7 @@ mod tests {
             since_sender_packet: None,
             mode_retry_in: None,
             source_retry_in: None,
+            undo_clear_left: None,
         };
         change(&mut state);
         worker_wait(&state)
@@ -4786,6 +4897,20 @@ mod tests {
             }),
             None,
         );
+    }
+
+    #[test]
+    fn the_worker_lets_go_of_cleared_audio_in_time_even_while_paused() {
+        let left = Duration::from_secs(4);
+        for paused in [false, true] {
+            assert_eq!(
+                waiting(|state| {
+                    state.paused = paused;
+                    state.undo_clear_left = Some(left);
+                }),
+                Some(left)
+            );
+        }
     }
 
     #[test]

@@ -30,7 +30,8 @@ use backtracking_ui::{
     options_group_heading, options_heading_text, options_list, options_navigation_item,
     options_note, options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines,
     paint_playhead, paint_transport_glyph, paint_waveform_trace, selected_waveform_color,
-    short_history_note, status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
+    short_history_note, status_led, status_line, trace_bin, wav_format_label, waveform_press,
+    wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -189,6 +190,8 @@ pub struct CaptureUi {
     peak_layout: WaveformLayout,
     timeline: WaveformTimeline,
     markers: MarkerHistory,
+    /// The flags that the last clear took away, for its undo.
+    cleared_flags: Option<Range<u64>>,
     seconds: f32,
     next_refresh: Instant,
     display_size: Vec2,
@@ -882,8 +885,8 @@ impl NiceEguiApp for CaptureUi {
             )
         };
 
-        let dropped = self.session.dropped_frames();
-        let status_is_visible = !waveform_only && (dropped != 0 || !self.message.is_empty());
+        let status = self.status_text();
+        let status_is_visible = !waveform_only && !status.is_empty();
         let status_height = if status_is_visible {
             ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y
         } else {
@@ -929,17 +932,14 @@ impl NiceEguiApp for CaptureUi {
                 .map_or(CursorIcon::Grab, |_| CursorIcon::ResizeHorizontal);
             response.on_hover_cursor(cursor);
         }
-        if !waveform_only && dropped != 0 {
-            let mut status = tr_with("Dropped {count} audio frames", &[("count", &dropped)]);
-            if !self.message.is_empty() {
-                status.push_str(" · ");
-                status.push_str(&self.message);
+        if status_is_visible {
+            let undo = self
+                .session
+                .can_undo_clear()
+                .then(|| (tr("Undo clear"), can_toggle && !settings_open));
+            if status_line(ui, &status, undo) {
+                self.undo_clear();
             }
-            ui.add(egui::Label::new(&status).truncate())
-                .on_hover_text(status);
-        } else if status_is_visible {
-            ui.add(egui::Label::new(&self.message).truncate())
-                .on_hover_text(&self.message);
         }
         self.displayed_settings = Some(settings);
         self.key_use.set(self.keys_in_use(ui.ctx()));
@@ -1022,6 +1022,7 @@ impl CaptureUi {
             peak_layout: WaveformLayout::default(),
             timeline: WaveformTimeline::default(),
             markers: MarkerHistory::default(),
+            cleared_flags: None,
             seconds: 0.0,
             next_refresh: Instant::now(),
             display_size: Vec2::new(624.0, 140.0),
@@ -1209,7 +1210,8 @@ impl CaptureUi {
         let paused = self.session.is_paused();
         let can_toggle = self.can_toggle_capture();
         options_group_heading(ui, tr("Capture controls"));
-        let (toggle, cancel, clear) = ui.horizontal_wrapped(|ui| {
+        let undo_clear = self.session.can_undo_clear();
+        let (toggle, cancel, clear, undo) = ui.horizontal_wrapped(|ui| {
             let mut button = |enabled, label| {
                 ui.add_enabled(enabled, egui::Button::new(label)).clicked()
             };
@@ -1217,11 +1219,13 @@ impl CaptureUi {
                 button(can_toggle, toggle_label(paused)),
                 button(self.can_cancel_selection(), tr("Cancel selection")),
                 button(can_toggle && self.seconds > 0.0, tr("Clear capture")),
+                undo_clear && button(can_toggle, tr("Undo clear")),
             )
         }).inner;
         if toggle { self.toggle_capture(ui, paused); }
         if cancel { self.cancel_selection(); }
         if clear { self.clear_capture(); }
+        if undo { self.undo_clear(); }
         ui.separator();
         options_group_heading(ui, tr("Snapshots"));
         if ui
@@ -1654,10 +1658,52 @@ impl CaptureUi {
     }
 
     fn clear_capture(&mut self) {
+        // A second clear in a row holds on to what the first one took.
+        let earlier = self
+            .cleared_flags
+            .take()
+            .filter(|_| self.session.can_undo_clear());
+        self.cleared_flags = self.markers.range().cloned().or(earlier);
         self.session.clear();
         self.sync_timeline(self.session.timeline_epoch());
         self.recording_since = None;
         self.message.clear();
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    fn undo_clear(&mut self) {
+        if !self.session.can_undo_clear() {
+            return;
+        }
+        self.session.undo_clear();
+        if let Some(flags) = self.cleared_flags.take()
+            && self.markers.range().is_none()
+        {
+            let flags = self.markers.issue(flags);
+            self.markers.accept(flags);
+        }
+        self.message.clear();
+        self.next_refresh = Instant::now();
+    }
+
+    /// The line under the waveform.
+    fn status_text(&self) -> String {
+        let message = if self.message.is_empty() && self.session.can_undo_clear() {
+            tr("Capture cleared.")
+        } else {
+            &self.message
+        };
+        match self.session.dropped_frames() {
+            0 => message.to_owned(),
+            count => {
+                let dropped = tr_with("Dropped {count} audio frames", &[("count", &count)]);
+                if message.is_empty() {
+                    dropped
+                } else {
+                    format!("{dropped} · {message}")
+                }
+            }
+        }
     }
 
     fn reset_selection_preview(&mut self) {

@@ -121,6 +121,8 @@ struct PublishedState {
     meter: MeterReadings,
     sidechain: bool,
     host_track_name: Option<String>,
+    /// When the last clear can no longer be undone.
+    undo_clear_until: Option<Instant>,
     editing: Option<EditingSnapshot>,
     editing_pending: bool,
 }
@@ -660,6 +662,10 @@ impl Session {
             .map_or_else(MeterReadings::default, |consumer| consumer.capture.meter_readings());
         published.sidechain = consumer.is_some_and(|consumer| consumer.sidechain_channels != 0);
         published.host_track_name.clone_from(&state.host_track_name);
+        let now = Instant::now();
+        published.undo_clear_until = consumer
+            .and_then(|consumer| consumer.capture.undo_clear_left(now))
+            .map(|left| now + left);
         let previous_editing = std::mem::replace(&mut published.editing, state.editing.clone());
         published.editing_pending = state.editing_pending;
         drop(published);
@@ -849,6 +855,7 @@ impl Session {
         self.wake_consumer();
     }
 
+    /// Empties the capture. For a while [`Self::undo_clear`] brings the audio back.
     pub(crate) fn clear(&self) {
         self.edit_requested.store(false, Ordering::Release);
         let mut state = self.lock();
@@ -860,7 +867,7 @@ impl Session {
             // Discard audio published before the clear. The worker re-arms only after any
             // in-flight producer has also finished and its remaining frames are discarded.
             consumer.discard();
-            consumer.capture.clear();
+            consumer.capture.clear_with_undo();
             consumer.last_input = None;
         }
         state.selection = None;
@@ -870,6 +877,23 @@ impl Session {
         drop(state);
         // The capture thread re-arms the audio callback.
         self.wake_consumer();
+    }
+
+    pub(crate) fn can_undo_clear(&self) -> bool {
+        self.published()
+            .undo_clear_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since. A
+    /// selection made in the meantime stays valid.
+    pub(crate) fn undo_clear(&self) {
+        let mut state = self.lock();
+        state.last_interaction = Instant::now();
+        if let Some(consumer) = &mut state.consumer {
+            consumer.capture.undo_clear();
+        }
+        self.publish(&state);
     }
 
     fn resume_locked(state: &mut State) {
@@ -1276,6 +1300,7 @@ impl Session {
         let Some(consumer) = &mut state.consumer else {
             return false;
         };
+        consumer.capture.expire_cleared(Instant::now());
         let accepting = self.accepting.load(Ordering::SeqCst);
         if accepting && !paused {
             // Yield the session lock regularly even when a DAW renders ahead of realtime.
@@ -2245,10 +2270,57 @@ mod tests {
 
         worker.push(&[&mut [0.75; 32]]);
         session.pause();
-        assert_eq!(session.snapshot().unwrap().samples, vec![0.75; 32]);
+        // It fades in where it joins the cleared audio, should that come back.
+        let samples = session.snapshot().unwrap().samples;
+        assert_eq!(samples.len(), 32);
+        assert_eq!(samples[2..], [0.75; 30]);
         session.clear();
         assert!(session.is_paused());
         assert!(session.snapshot().unwrap().samples.is_empty());
+    }
+
+    #[test]
+    fn a_clear_is_undone_before_what_was_recorded_since_and_only_in_time() {
+        let session = Arc::new(Session::new(SettingsStore::default()));
+        let worker = Worker::new(session.clone(), 1_000, 1, 256).unwrap();
+        let samples = |session: &Session| session.snapshot().unwrap().samples;
+        worker.push(&[&mut [0.25; 32]]);
+        session.consume();
+        assert!(!session.can_undo_clear());
+        session.clear();
+        assert!(session.can_undo_clear());
+        assert!(samples(&session).is_empty());
+        session.consume();
+        worker.push(&[&mut [0.5; 32]]);
+        session.pause();
+        assert_eq!(samples(&session).len(), 32);
+        let epoch = session.timeline_epoch();
+        session.undo_clear();
+        // Between the two there is a short fade.
+        let both = samples(&session);
+        assert_eq!(both.len(), 64);
+        assert_eq!((both[8], both[56]), (0.25, 0.5));
+        assert_eq!(
+            session.timeline_epoch(),
+            epoch,
+            "a new selection stays valid"
+        );
+        assert!(!session.can_undo_clear());
+
+        // Too late, also while nothing is captured.
+        session.clear();
+        let later = Instant::now() + backtracking_core::UNDO_CLEAR;
+        session
+            .lock()
+            .consumer
+            .as_mut()
+            .unwrap()
+            .capture
+            .expire_cleared(later);
+        session.consume();
+        assert!(!session.can_undo_clear());
+        session.undo_clear();
+        assert!(samples(&session).is_empty());
     }
 
     #[test]

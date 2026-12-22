@@ -733,6 +733,9 @@ pub(super) struct History {
     layout: Layout,
     start: u64,
     end: u64,
+    /// The first frame of what was put aside, which lies before `start`. Its pages are held as
+    /// if it were still retained, within the same limit.
+    aside: Option<u64>,
 }
 
 impl History {
@@ -759,6 +762,7 @@ impl History {
             layout,
             start: 0,
             end: 0,
+            aside: None,
         })
     }
 
@@ -816,6 +820,36 @@ impl History {
 
     pub(super) fn frame_range(&self) -> Range<u64> {
         self.start..self.end
+    }
+
+    /// The retained frames, and before them what was put aside.
+    pub(super) fn held_range(&self) -> Range<u64> {
+        self.aside.unwrap_or(self.start)..self.end
+    }
+
+    /// Takes everything out of the retained frames, but holds it for `bring_back`.
+    pub(super) fn put_aside(&mut self) {
+        let held = self.held_range();
+        self.aside = (!held.is_empty()).then_some(held.start);
+        self.start = self.end;
+    }
+
+    pub(super) fn has_aside(&self) -> bool {
+        self.aside.is_some()
+    }
+
+    /// Retains what was put aside again, together with everything appended since.
+    pub(super) fn bring_back(&mut self) {
+        self.start = self.held_range().start;
+        self.aside = None;
+    }
+
+    /// Lets go of what was put aside.
+    pub(super) fn drop_aside(&mut self) {
+        if self.aside.take().is_some() {
+            self.truncate_to((self.end - self.start) as usize);
+            self.release_unused_capacity(0);
+        }
     }
 
     /// A page leaving the ring is reused unless a frozen view still reads it. That
@@ -892,6 +926,7 @@ impl History {
         retained_frames: usize,
     ) -> Result<(), CaptureError> {
         debug_assert_eq!(sources.len(), self.layout.channels);
+        earlier.drop_aside();
         earlier.truncate_to(retained_frames);
         let retained = earlier.frame_range();
         self.recycle_all();
@@ -945,6 +980,7 @@ impl History {
     }
 
     fn recycle_all(&mut self) {
+        self.aside = None;
         for page in self.sealed.drain(..) {
             Self::recycle(&mut self.free, page);
         }
@@ -1002,12 +1038,18 @@ impl History {
     }
 
     pub(super) fn truncate_to(&mut self, frames: usize) {
-        self.start = self.start.max(self.end.saturating_sub(frames as u64));
+        let oldest = self.end.saturating_sub(frames as u64);
+        self.start = self.start.max(oldest);
+        self.aside = self
+            .aside
+            .map(|first| first.max(oldest))
+            .filter(|&first| first < self.start);
+        let first = self.held_range().start;
         let page_frames = self.layout.page_frames as u64;
         while self
             .sealed
             .front()
-            .is_some_and(|page| page.first_frame + page_frames <= self.start)
+            .is_some_and(|page| page.first_frame + page_frames <= first)
         {
             let page = self.sealed.pop_front().expect("oldest page exists");
             Self::recycle(&mut self.free, page);
@@ -1016,7 +1058,7 @@ impl History {
             && self
                 .open
                 .as_ref()
-                .is_some_and(|page| page.first_frame + page_frames <= self.start)
+                .is_some_and(|page| page.first_frame + page_frames <= first)
         {
             self.free.extend(self.open.take());
         }
@@ -1084,7 +1126,8 @@ impl History {
     }
 
     pub(super) fn fade_out_tail(&mut self, frames: usize) -> Result<(), CaptureError> {
-        let count = (self.end - self.start).min(frames as u64);
+        // What was put aside ends in this fade as well, should it be brought back.
+        let count = (self.end - self.held_range().start).min(frames as u64);
         if count == 0 {
             return Ok(());
         }

@@ -347,6 +347,42 @@ unsafe extern "C" fn bt_tracks_clear(core: *const BtTracks) {
     }
 }
 
+/// As `bt_tracks_clear`, but for a while `bt_tracks_undo_clear` brings the audio back. Where a
+/// lane has channels left that only the cleared audio needed, they go with it, and it is final.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_clear_with_undo(core: *const BtTracks) {
+    if let Some(core) = core.as_ref() {
+        if let Ok(mut reader) = core.reader.lock() {
+            core.drain(&mut reader, false, false);
+            reader.synchronized.reset_input();
+            reader.synchronized.capture_mut().clear_with_undo();
+            if reader.synchronized.has_outlived_channels() {
+                reader.synchronized.capture_mut().clear();
+            }
+        }
+    }
+}
+
+/// Whether the last clear can still be undone. Lets go of its audio once it cannot, which new
+/// audio does as well, but a paused capture gets none.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_can_undo_clear(core: *const BtTracks) -> i32 {
+    let reader = core.as_ref().and_then(|core| core.reader.lock().ok());
+    i32::from(reader.is_some_and(|mut reader| {
+        let (capture, now) = (reader.synchronized.capture_mut(), Instant::now());
+        capture.expire_cleared(now);
+        capture.undo_clear_left(now).is_some()
+    }))
+}
+
+/// Brings back the audio of the last clear, before all that was recorded since. 0 when it was
+/// too late.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_undo_clear(core: *const BtTracks) -> i32 {
+    let reader = core.as_ref().and_then(|core| core.reader.lock().ok());
+    i32::from(reader.is_some_and(|mut reader| reader.synchronized.capture_mut().undo_clear()))
+}
+
 #[no_mangle]
 unsafe extern "C" fn bt_tracks_state(core: *const BtTracks) -> u32 {
     use crate::CaptureState;
@@ -623,6 +659,15 @@ unsafe extern "C" fn bt_tracks_first_frame(core: *const BtTracks) -> u64 {
         .map_or(0, |reader| {
             reader.synchronized.capture().frame_range().start
         })
+}
+
+/// The first frame that is held: `bt_tracks_first_frame`, or an earlier one while a clear can
+/// be undone. What is known of these frames beside their audio must be kept as long.
+#[no_mangle]
+unsafe extern "C" fn bt_tracks_first_held_frame(core: *const BtTracks) -> u64 {
+    core.as_ref()
+        .and_then(|core| core.reader.lock().ok())
+        .map_or(0, |reader| reader.synchronized.capture().held_range().start)
 }
 
 #[no_mangle]

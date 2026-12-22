@@ -22,6 +22,7 @@ use crate::hotkeys::Action;
 pub(crate) enum WindowCommand {
     ToggleCapture,
     Clear,
+    UndoClear,
     SaveSnapshot,
     SeparateLanes,
     WaveformOnly,
@@ -36,6 +37,7 @@ impl WindowCommand {
         match self {
             Self::ToggleCapture => Action::ToggleCapture,
             Self::Clear => Action::Clear,
+            Self::UndoClear => Action::UndoClear,
             Self::SaveSnapshot => Action::SaveSnapshot,
             Self::SeparateLanes => Action::SeparateLanes,
             Self::WaveformOnly => Action::WaveformOnly,
@@ -51,6 +53,7 @@ impl WindowCommand {
         Some(match action {
             Action::ToggleCapture => Self::ToggleCapture,
             Action::Clear => Self::Clear,
+            Action::UndoClear => Self::UndoClear,
             Action::SaveSnapshot => Self::SaveSnapshot,
             Action::SeparateLanes => Self::SeparateLanes,
             Action::WaveformOnly => Self::WaveformOnly,
@@ -85,6 +88,8 @@ pub(crate) struct State {
     pub(crate) transport: Transport,
     /// False while a waveform gesture owns the capture, as for the toolbar buttons.
     pub(crate) capture_controls: bool,
+    /// Cleared audio can still come back.
+    pub(crate) can_undo_clear: bool,
     pub(crate) waveform_only: bool,
     pub(crate) keep_on_top: bool,
     /// The window shows more than one row, so rows can be edited on their own.
@@ -135,7 +140,7 @@ pub(crate) fn entries(
         enabled,
     };
     let capture = state.capture_controls;
-    vec![
+    let mut entries = vec![
         item(
             WindowCommand::ToggleCapture,
             state.transport.label(language),
@@ -176,7 +181,18 @@ pub(crate) fn entries(
         Entry::Separator,
         item(WindowCommand::Options, language.tr("Options…"), false, true),
         item(WindowCommand::Quit, language.tr("Quit"), false, true),
-    ]
+    ];
+    if state.can_undo_clear {
+        let undo = item(
+            WindowCommand::UndoClear,
+            language.tr("Undo clear"),
+            false,
+            capture,
+        );
+        // Right after the command it undoes.
+        entries.insert(2, undo);
+    }
+    entries
 }
 
 struct Menu(HMENU);
@@ -265,6 +281,7 @@ mod tests {
         State {
             transport: Transport::Pause,
             capture_controls: true,
+            can_undo_clear: false,
             waveform_only: false,
             keep_on_top: false,
             several_rows: true,
@@ -330,10 +347,28 @@ mod tests {
     }
 
     #[test]
+    fn undo_clear_stands_after_clear_while_there_is_something_to_bring_back() {
+        let entries = entries(State {
+            can_undo_clear: true,
+            ..state()
+        });
+        assert_eq!(
+            texts(&entries)[..4],
+            [
+                "Pause capture\tSpace",
+                "Clear capture\tDelete",
+                "Undo clear\tCtrl + Z",
+                "Save snapshot",
+            ]
+        );
+    }
+
+    #[test]
     fn every_command_has_its_action_and_back() {
         for command in [
             WindowCommand::ToggleCapture,
             WindowCommand::Clear,
+            WindowCommand::UndoClear,
             WindowCommand::SaveSnapshot,
             WindowCommand::SeparateLanes,
             WindowCommand::WaveformOnly,

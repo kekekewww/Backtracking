@@ -13,6 +13,7 @@
 "Keep on top" = "保持在最上層";
 "Options…" = "選項…";
 "Quit" = "結束";
+"Undo clear" = "復原清除";
 "Hide Backtracking" = "隱藏 Backtracking";
 "Show Backtracking" = "顯示 Backtracking";
 "Options" = "選項";
@@ -57,6 +58,7 @@
 "Selection · {rows}" = "選區・{rows}";
 "Selection" = "選區";
 "{selection} / Paused" = "{selection} / 已暫停";
+"Capture cleared." = "已清除擷取內容。";
 "Loudness is measured for mono and stereo sources only." = "響度只量測單聲道與立體聲來源。";
 "Stop keeping on top" = "取消保持在最上層";
 "Backtracking Options" = "Backtracking 選項";
@@ -161,6 +163,7 @@
 "Scroll here or drag the bar on the right to see the other sources." = "在這裡捲動，或拖曳右側的捲軸，查看其他來源。";
 "Scroll here or drag the bar on the right to see the other channels." = "在這裡捲動，或拖曳右側的捲軸，查看其他聲道。";
 "Source {letter}: {name}" = "來源 {letter}：{name}";
+"Cleared. {key} brings it back." = "已清除，按 {key} 可復原。";
 "No captured audio" = "目前沒有擷取到的聲音";
 "Fade in {seconds} s" = "淡入 {seconds} 秒";
 "Fade out {seconds} s" = "淡出 {seconds} 秒";
@@ -499,8 +502,8 @@
 /* The plug-in */
 "Saving has stopped" = "儲存已中斷";
 "{channels} ch" = "{channels} 聲道";
-"Dropped {count} audio frames" = "有 {count} 個音訊取樣來不及擷取";
 "Could not draw the selection." = "無法繪製選區。";
+"Dropped {count} audio frames" = "有 {count} 個音訊取樣來不及擷取";
 "The preview starts once your DAW processes audio." = "等 DAW 開始處理音訊後，才會播放試聽。";
 "How L and R sound on export and when preview plays as L/R. Binaural places each channel around your head, for headphones." = "L 與 R 在匯出時，以及以 L/R 試聽時的聲音。「雙耳」會把每個聲道放在頭部周圍的位置，適合用耳機聆聽。";
 "Preview of multichannel sources" = "多聲道來源的試聽方式";

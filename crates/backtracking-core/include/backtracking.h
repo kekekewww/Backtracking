@@ -192,6 +192,12 @@ void bt_tracks_poll(const BtTracks *core);
 void bt_tracks_pause(const BtTracks *core);
 void bt_tracks_resume(const BtTracks *core);
 void bt_tracks_clear(const BtTracks *core);
+// As bt_tracks_clear, but for a while bt_tracks_undo_clear brings the audio back, before all that
+// was recorded since. The clear is final where bt_tracks_has_outlived_channels is 1 after it.
+void bt_tracks_clear_with_undo(const BtTracks *core);
+// Also lets go of the cleared audio once it is too late to undo, so ask while it is offered.
+int32_t bt_tracks_can_undo_clear(const BtTracks *core);
+int32_t bt_tracks_undo_clear(const BtTracks *core);
 uint32_t bt_tracks_state(const BtTracks *core);
 uint64_t bt_tracks_revision(const BtTracks *core);
 int32_t bt_tracks_set_history(const BtTracks *core, uint32_t seconds);
@@ -201,6 +207,9 @@ BtMeterReadings bt_tracks_meter_readings(const BtTracks *core, uint32_t lane);
 uint64_t bt_tracks_waveform(const BtTracks *core, uint32_t lane, uint32_t view,
                             float *minimum, float *maximum, uint32_t bins);
 uint64_t bt_tracks_first_frame(const BtTracks *core);
+// The first frame that is held: that of bt_tracks_first_frame, or an earlier one while a clear
+// can be undone. Positions are kept from here on.
+uint64_t bt_tracks_first_held_frame(const BtTracks *core);
 uint64_t bt_tracks_end_frame(const BtTracks *core);
 // The channels a lane has in the history, which bt_tracks_continue can make others than those
 // its packets have.

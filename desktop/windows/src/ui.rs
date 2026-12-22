@@ -46,7 +46,7 @@ use backtracking_ui::{
     options_heading_text, options_list, options_menu_height, options_navigation_item, options_note,
     options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines, paint_playhead,
     paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
-    status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
+    status_led, status_line, trace_bin, wav_format_label, waveform_press, wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -628,6 +628,8 @@ struct Recorder {
     /// The selection playing, started and stopped with Space.
     preview: Option<PreviewPlayer>,
     flags: Option<FlagUpdate>,
+    /// The flags that the last clear took away, for its undo.
+    cleared_flags: Option<FlagUpdate>,
     flag_order: u64,
     gesture: Option<Gesture>,
     window_drag: Option<WindowDrag>,
@@ -2829,6 +2831,7 @@ impl Recorder {
             fades: Fades::NONE,
             preview: None,
             flags: None,
+            cleared_flags: None,
             flag_order: 0,
             gesture: None,
             window_drag: None,
@@ -3401,12 +3404,36 @@ impl Recorder {
     }
 
     fn clear_capture(&mut self) {
+        // A second clear in a row holds on to what the first one took.
+        let earlier = self
+            .cleared_flags
+            .take()
+            .filter(|_| self.controller.can_undo_clear());
+        self.cleared_flags = self.flags.take().or(earlier);
         self.controller.clear();
         self.sync_generation();
-        self.flags = None;
         self.clear_snapshot();
         self.message.clear();
         self.last_interaction = Instant::now();
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    fn undo_clear(&mut self) {
+        self.last_interaction = Instant::now();
+        if !self.controller.can_undo_clear() {
+            return;
+        }
+        self.controller.undo_clear();
+        if let Some(mut flags) = self.cleared_flags.take()
+            && self.flags.is_none()
+        {
+            // They mark the same frames as before.
+            flags.generation = self.generation;
+            self.flags = Some(flags);
+        }
+        self.message.clear();
+        self.live_revision = None;
+        self.next_refresh = Instant::now();
     }
 
     fn cancel_selection(&mut self) {
@@ -4495,15 +4522,32 @@ impl Recorder {
                 self.dual_source(),
                 Language::current(),
             );
+            // Followed by the button that undoes it.
+            let message = if self.message.is_empty() && self.controller.can_undo_clear() {
+                tr("Capture cleared.")
+            } else {
+                &self.message
+            };
             let message = match problem {
-                Some(problem) if self.message.is_empty() => problem,
-                Some(problem) => format!("{problem} · {}", self.message),
-                None => self.message.clone(),
+                Some(problem) if message.is_empty() => problem,
+                Some(problem) => format!("{problem} · {message}"),
+                None => message.to_owned(),
             };
             idle_status(
                 paused.then(|| paused_status(self.auto_resume_remaining())),
                 &message,
             )
+        }
+    }
+
+    /// The status text and, for as long as it helps, the button that undoes a clear.
+    fn show_status(&mut self, ui: &mut egui::Ui, blocked: bool) {
+        let undo = self
+            .controller
+            .can_undo_clear()
+            .then(|| (tr("Undo clear"), !blocked && self.gesture.is_none()));
+        if status_line(ui, &self.status_text(), undo) {
+            self.undo_clear();
         }
     }
 
@@ -4551,6 +4595,7 @@ impl Recorder {
                 context_menu::Transport::Pause
             },
             capture_controls: self.gesture.is_none(),
+            can_undo_clear: self.controller.can_undo_clear(),
             waveform_only: self.waveform_only,
             keep_on_top: self.pinned,
             several_rows: self.row_count() > 1,
@@ -4565,8 +4610,12 @@ impl Recorder {
         match command {
             WindowCommand::ToggleCapture if capture_controls => self.toggle_capture(),
             WindowCommand::Clear if capture_controls => self.clear_capture(),
+            WindowCommand::UndoClear if capture_controls => self.undo_clear(),
             WindowCommand::SaveSnapshot if capture_controls => self.save_snapshot(),
-            WindowCommand::ToggleCapture | WindowCommand::Clear | WindowCommand::SaveSnapshot => {}
+            WindowCommand::ToggleCapture
+            | WindowCommand::Clear
+            | WindowCommand::UndoClear
+            | WindowCommand::SaveSnapshot => {}
             WindowCommand::SeparateLanes => self.toggle_separate_rows(),
             WindowCommand::WaveformOnly => {
                 self.waveform_only = !self.waveform_only;
@@ -5224,7 +5273,8 @@ impl Recorder {
             tr("Pause capture")
         };
         let has_selection = self.selection.is_some();
-        let (toggle, cancel, clear) = ui
+        let undo_clear = self.controller.can_undo_clear();
+        let (toggle, cancel, clear, undo) = ui
             .horizontal_wrapped(|ui| {
                 (
                     ui.add_enabled(can_toggle, egui::Button::new(transport))
@@ -5233,6 +5283,10 @@ impl Recorder {
                         .clicked(),
                     ui.add_enabled(can_toggle, egui::Button::new(tr("Clear capture")))
                         .clicked(),
+                    undo_clear
+                        && ui
+                            .add_enabled(can_toggle, egui::Button::new(tr("Undo clear")))
+                            .clicked(),
                 )
             })
             .inner;
@@ -5244,6 +5298,9 @@ impl Recorder {
         }
         if clear {
             self.clear_capture();
+        }
+        if undo {
+            self.undo_clear();
         }
     }
 
@@ -7700,6 +7757,20 @@ impl Recorder {
         .clamp(available.start, available.end)
     }
 
+    /// What the plot says while it has nothing to show.
+    fn empty_text(&self) -> String {
+        // The bare waveform has no status line with the button for it.
+        let undo = (self.waveform_only && self.controller.can_undo_clear())
+            .then(|| {
+                hotkeys_page::shortcut_label(Language::current(), &self.hotkeys, Action::UndoClear)
+            })
+            .flatten();
+        match undo {
+            Some(key) => tr_with("Cleared. {key} brings it back.", &[("key", &key)]),
+            None => tr("No captured audio").to_owned(),
+        }
+    }
+
     fn draw_waveform(&self, ui: &egui::Ui, rect: Rect, preview_hover: bool) {
         let theme = &self.theme;
         if self.waveform_border {
@@ -7740,7 +7811,7 @@ impl Recorder {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    tr("No captured audio"),
+                    self.empty_text(),
                     egui::FontId::proportional(13.0),
                     Color32::GRAY,
                 );
@@ -7749,7 +7820,7 @@ impl Recorder {
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    tr("No captured audio"),
+                    self.empty_text(),
                     egui::FontId::proportional(12.0),
                     Color32::from_gray(104),
                 );
@@ -8783,11 +8854,7 @@ impl eframe::App for Recorder {
                 if self.waveform_only {
                     self.draw_compact_status(ui, rect);
                 } else {
-                    let status = self.status_text();
-                    if !status.is_empty() {
-                        ui.add(egui::Label::new(&status).truncate())
-                            .on_hover_text(&status);
-                    }
+                    self.show_status(ui, interaction_blocked);
                 }
                 let response = match lane_tip {
                     Some(tip) if window_cursor.is_none() && self.gesture.is_none() => {
@@ -10208,6 +10275,7 @@ mod tests {
         let state = context_menu::State {
             transport: context_menu::Transport::Pause,
             capture_controls: true,
+            can_undo_clear: false,
             waveform_only: false,
             keep_on_top: false,
             several_rows: true,
@@ -10375,14 +10443,14 @@ mod tests {
         hotkeys
             .set(
                 Action::CancelSelection,
-                &[chord(Modifiers::NONE, K::Q), chord(ctrl, K::Z)],
+                &[chord(Modifiers::NONE, K::Q), chord(ctrl, K::W)],
             )
             .unwrap();
         assert!(is_cancel_key(&pressed(shift, K::Q), &hotkeys));
-        assert!(is_cancel_key(&pressed(ctrl, K::Z), &hotkeys));
+        assert!(is_cancel_key(&pressed(ctrl, K::W), &hotkeys));
         // A binding with modifiers needs exactly those.
-        assert!(!is_cancel_key(&pressed(Modifiers::NONE, K::Z), &hotkeys));
-        assert!(!is_cancel_key(&pressed(shift, K::Z), &hotkeys));
+        assert!(!is_cancel_key(&pressed(Modifiers::NONE, K::W), &hotkeys));
+        assert!(!is_cancel_key(&pressed(shift, K::W), &hotkeys));
         assert!(!is_cancel_key(
             &pressed(Modifiers::NONE, K::Escape),
             &hotkeys

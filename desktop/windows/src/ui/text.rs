@@ -148,6 +148,7 @@ pub(crate) trait Words: Copy {
             Action::SaveSnapshotGlobal => self.tr("Save snapshot from anywhere"),
             Action::ToggleCapture => self.tr("Pause or resume capture"),
             Action::Clear => self.tr("Clear capture"),
+            Action::UndoClear => self.tr("Undo clear"),
             Action::CancelSelection => self.tr("Cancel selection"),
             Action::SeparateLanes => self.tr("Edit separately"),
             Action::SaveSnapshot => self.tr("Save snapshot"),

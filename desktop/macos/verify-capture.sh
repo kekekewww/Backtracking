@@ -86,10 +86,11 @@ enum Verify {
         try verifyMacClipExportedAtExportRate()
         try verifyMacSelectWaitsForFreeze()
         try verifyMacSelectTakesNewestAudio()
+        try verifyMacUndoClear()
         try verifyMacSourceChannelChange()
         try verifyMacControlSaveReply()
         try verifyMacSavedFilesReadHeadersOnly()
-        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, languages, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
+        print("macOS geometry, routes, quiet retention, aligned multi-source WAVs, frequency colors, Options, languages, test-copy isolation, flag drags keeping rows, chip tooltips, cross-source edge scroll, 64-channel limit, look gradients, add-on pauses holding, look updates keeping controls, snapshot rebuilds, hidden pages catching up, frequency rows by identity, add-on setting controls, add-on capture status, saved file lanes, rows across groups, preview plan, exit saves, hotkeys, row layout, silent channel tracking, theme, add-on host, ticket completions, control grant checks, control batch window sync, clip_exported rates, select waiting for its freeze, select taking the newest audio, undoing a clear, sources with other channels, silence of a capture that is not allowed, control save reply, look readability and positions passed.")
     }
 
     static func verifyFrequencyColors() throws {
@@ -135,6 +136,10 @@ enum Verify {
               hotkeys.windowAction(for: bareBackspace, isRepeat: false, canCancel: true) == .cancelSelection,
               // Package 11: Right Command tap rejected for non-separateLanes.
               hotkeys.set([.rightCommand], for: .saveSnapshot) == "A tap of Right Command works only for Edit separately.",
+              // Command-Z is the system's key for undo, so it undoes a clear and nothing else.
+              hotkeys.windowAction(for: .commandZ) == .undoClear,
+              hotkeys.set([.commandZ], for: .saveSnapshot) == "macOS uses this shortcut.",
+              hotkeys.set([.commandZ], for: .undoClear) == nil,
               hotkeys.set([], for: .toggleCapture) == nil,
               hotkeys.set([key, second], for: .saveSnapshot) == nil,
               hotkeys.set([key, key], for: .saveSnapshot) != nil,

@@ -47,7 +47,9 @@ pub use timeline::{
     FlagReach, fit_frame_range, flag_handle_at, frame_x, paint_guide_lines, selection_modifiers,
     waveform_press,
 };
-pub use toolbar::{TransportGlyph, icon_button, meter_number, paint_transport_glyph, status_led};
+pub use toolbar::{
+    TransportGlyph, icon_button, meter_number, paint_transport_glyph, status_led, status_line,
+};
 pub use trace::{
     LoneSample, TraceStyle, paint_colored_waveform_trace, paint_waveform_trace, trace_bin,
 };

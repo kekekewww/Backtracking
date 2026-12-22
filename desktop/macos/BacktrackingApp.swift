@@ -146,6 +146,12 @@ func verifyMacSelectTakesNewestAudio() throws {
 }
 
 @MainActor
+func verifyMacUndoClear() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyUndoClear()
+}
+
+@MainActor
 func verifyMacSourceChannelChange() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifySourceChannelChange()
@@ -2185,8 +2191,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var outlineColorButton: NSButton?
     private var cleanupNote: NSTextField?
     private let statusLabel = NSTextField(labelWithString: "")
+    private let undoClearButton = NSButton(title: tr("Undo clear"), target: nil, action: nil)
+    /// Keeps the status text short enough for the button after it, while that shows.
+    private var undoClearRoom: NSLayoutConstraint?
     private var optionsCaptureButton: NSButton?
     private var optionsClearButton: NSButton?
+    private var optionsUndoClearButton: NSButton?
     private var optionsSaveButton: NSButton?
     private var optionsCancelSelectionButton: NSButton?
     private var optionsPinButton: NSButton?
@@ -2269,6 +2279,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var editing = false
     private var lastClick = ProcessInfo.processInfo.systemUptime
     private var notice: String?
+    /// The export flags that the last clear took away, for its undo.
+    private var clearedMarker: (range: Range<UInt64>, rows: [RowIdentity])?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !independentWindow, !testCopy, startupUpdater.installWaitingUpdate() {
@@ -3836,6 +3848,52 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
+    /// For a while after a clear, the status line, the menu and the key bring the audio back,
+    /// before what was recorded since.
+    static func verifyUndoClear() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-undo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let lanes = [CaptureLane(source: .addon(addonID: "verify.undo", sourceID: "a"), route: .merged)]
+        let tap = try SystemAudioTap(history: 10, lanes: lanes)
+        controller.captureLanes = lanes
+        controller.tap = tap
+        defer { controller.tap = nil }
+        let samples = [Float](repeating: 0.25, count: 48_000 * 2)
+        func push(second: UInt64) -> Range<UInt64> {
+            _ = tap.withCaptureRead { core in
+                samples.withUnsafeBufferPointer {
+                    bt_tracks_push_interleaved(core, 0, $0.baseAddress, 48_000, second * 1_000_000_000, SystemAudioTap.timelineRate)
+                }
+            }
+            return tap.withCaptureSnapshot { bt_tracks_first_frame($0)..<bt_tracks_end_frame($0) }
+        }
+        /// What the status line and the menu offer.
+        func offers() -> String {
+            controller.updateStatus()
+            let text = controller.statusLabel.stringValue.components(separatedBy: " · ").last ?? ""
+            let button = controller.undoClearButton.isHidden ? "none" : text
+            let menu = controller.makeContextMenu().items.map(\.title).filter { $0.hasPrefix("Undo clear") }
+            return "\(button) \(menu)"
+        }
+        let first = push(second: 1)
+        var seen = [offers()]
+        controller.clearCapture()
+        let cleared = tap.heldFrames
+        seen.append(offers())
+        let second = push(second: 2)
+        _ = controller.run(.undoClear)
+        let back = tap.heldFrames
+        seen.append(offers())
+        guard seen == ["none []", "Capture cleared. [\"Undo clear    ⌘ + Z\"]", "none []"], !first.isEmpty, cleared.isEmpty,
+              second.lowerBound == first.upperBound, second.upperBound > first.upperBound,
+              back == first.lowerBound..<second.upperBound else {
+            throw CaptureError("Undoing a clear: \(seen), \(first), then \(cleared) and \(second), and \(back) at the end")
+        }
+    }
+
     /// A source that comes back in other channels goes on in the audio that is held. The window
     /// shows the channels that the lane has then, and a selection of the earlier rows ends.
     /// Channels that the source has no more stay until the audio is cleared.
@@ -5319,7 +5377,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.maximumNumberOfLines = 1
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         statusLabel.isHidden = false
+        undoClearButton.target = self
+        undoClearButton.action = #selector(undoClear)
+        undoClearButton.bezelStyle = .inline
+        undoClearButton.controlSize = .small
+        undoClearButton.isHidden = true
         let content = CaptureBackground(frame: window.contentView?.bounds ?? .zero)
         content.waveform = waveform
         content.look = currentLook
@@ -5333,9 +5397,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         content.addSubview(waveform)
         content.addSubview(controls)
         content.addSubview(statusLabel)
+        content.addSubview(undoClearButton)
         waveform.translatesAutoresizingMaskIntoConstraints = false
         controls.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        undoClearButton.translatesAutoresizingMaskIntoConstraints = false
+        undoClearRoom = undoClearButton.trailingAnchor.constraint(
+            lessThanOrEqualTo: content.trailingAnchor, constant: -panelVerticalInset)
         let toolbarTrailing = controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -panelVerticalInset)
         self.toolbarTrailing = toolbarTrailing
         let waveformLeading = waveform.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: panelVerticalInset)
@@ -5354,7 +5422,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             controls.topAnchor.constraint(equalTo: content.topAnchor, constant: panelVerticalInset),
             waveformLeading, waveformTrailing, waveformBottomWithStatus,
             statusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: panelVerticalInset),
-            statusLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -panelVerticalInset),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -panelVerticalInset),
+            undoClearButton.leadingAnchor.constraint(equalTo: statusLabel.trailingAnchor, constant: 6),
+            undoClearButton.firstBaselineAnchor.constraint(equalTo: statusLabel.firstBaselineAnchor),
             statusLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: 0),
             statusHeight
         ])
@@ -5633,14 +5703,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let capture = NSButton(title: transportLabel, target: self, action: #selector(toggleCapture(_:)))
         let cancel = NSButton(title: tr("Cancel selection"), target: self, action: #selector(cancelWaveformSelection))
         let clear = NSButton(title: tr("Clear capture"), target: self, action: #selector(clearCapture))
+        let undo = NSButton(title: tr("Undo clear"), target: self, action: #selector(undoClear))
+        undo.isHidden = tap?.canUndoClear != true
         let save = NSButton(title: tr("Save snapshot"), target: self, action: #selector(saveCurrentSnapshot))
         let newWindow = NSButton(title: tr("New capture window"), target: self, action: #selector(openReceiverWindow))
         let quit = NSButton(title: tr("Quit Backtracking"), target: NSApp, action: #selector(NSApplication.terminate(_:)))
         optionsCaptureButton = capture
         optionsSaveButton = save
         optionsClearButton = clear
+        optionsUndoClearButton = undo
         optionsCancelSelectionButton = cancel
-        let controls = optionGroup(tr("Capture controls"), rows: [buttonRow([capture, cancel, clear])])
+        let controls = optionGroup(tr("Capture controls"), rows: [buttonRow([capture, cancel, clear, undo])])
         if independentWindow {
             // An extra capture window has no menu bar item to bring it back, so it closes instead
             // of hiding. The shortcut and the login item belong to the main window.
@@ -7314,6 +7387,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         transport.representedObject = paused
         showKeys(.toggleCapture, on: transport)
         showKeys(.clear, on: add(tr("Clear capture"), #selector(clearCapture), enabled: captureControls))
+        if tap?.canUndoClear == true {
+            showKeys(.undoClear, on: add(tr("Undo clear"), #selector(undoClear), enabled: captureControls))
+        }
         showKeys(.saveSnapshot, on: add(tr("Save snapshot"), #selector(saveCurrentSnapshot), enabled: captureControls))
         menu.addItem(.separator())
         showKeys(.separateLanes, on: add(tr("Edit separately"), #selector(toggleSeparateLanes), enabled: multipleRows,
@@ -7337,6 +7413,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if waveform?.togglePreview() != true { toggleCapture(nil) }
         case .clear:
             if waveform?.cancelSelection() != true { clearCapture() }
+        case .undoClear: undoClear()
         case .separateLanes: toggleSeparateLanes()
         case .saveSnapshot: saveCurrentSnapshot()
         case .waveformOnly: toggleWaveformOnly()
@@ -8113,10 +8190,25 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     @objc private func clearCapture() {
         guard !editing, let tap else { return }
         registerClick()
+        // A second clear in a row holds on to what the first one took.
+        let earlier = tap.canUndoClear ? clearedMarker : nil
+        clearedMarker = waveform?.exportMarker ?? earlier
         tap.clear()
         selectionByAddon = nil
         notice = nil
         showChangedChannels()
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    @objc private func undoClear() {
+        guard !editing, let tap else { return }
+        registerClick()
+        guard tap.undoClear() else { return }
+        if let clearedMarker { waveform?.restoreMarker(clearedMarker) }
+        clearedMarker = nil
+        notice = nil
+        refreshWaveform()
+        updateStatus()
     }
 
     @objc private func cancelWaveformSelection() {
@@ -8213,7 +8305,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             registerClick()
             resume()
         }
-        if panelVisible || optionsVisible { updateStatus() }
+        if panelVisible || optionsVisible {
+            updateStatus()
+        } else {
+            // Lets go of cleared audio in time.
+            _ = tap?.canUndoClear
+        }
         if let harness, !harness.finished {
             harness.recordFrameWork(ProcessInfo.processInfo.systemUptime - tickStart, now: tickStart)
         }
@@ -8246,6 +8343,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         optionsCaptureButton?.isEnabled = captureButton.isEnabled
         optionsClearButton?.isEnabled = clearButton.isEnabled
+        let canUndoClear = tap?.canUndoClear == true
+        let showsUndoClear = canUndoClear && !waveformOnly
+        if undoClearButton.isHidden == showsUndoClear {
+            undoClearButton.isHidden = !showsUndoClear
+            undoClearRoom?.isActive = showsUndoClear
+        }
+        undoClearButton.isEnabled = !editing
+        if let optionsUndoClearButton, optionsUndoClearButton.isHidden == canUndoClear {
+            optionsUndoClearButton.isHidden = !canUndoClear
+        }
+        optionsUndoClearButton?.isEnabled = !editing
         optionsSaveButton?.isEnabled = clearButton.isEnabled && waveform?.isPreparingMaterial != true
         optionsCancelSelectionButton?.isEnabled = waveform?.canCancelSelection == true
         updateMeter()
@@ -8276,6 +8384,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                     }
                 }
             }
+            waveform.emptyText = emptyText(canUndoClear: canUndoClear)
             waveform.laneProblems = laneProbs
             waveform.laneSourceLabels = captureLanes.map { $0.source.label }
         }
@@ -8291,6 +8400,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         // Package 6 & 17 / WIN-06, ADD-W27: status strip below waveform (26px, empty when no text, hidden in waveform-only).
         let line: String
+        // Followed by the button that undoes it.
+        let cleared = canUndoClear && message.isEmpty ? tr("Capture cleared.") : message
         if let captureError {
             line = captureError
         } else if waveform?.isPreparingMaterial == true {
@@ -8303,7 +8414,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             }
             line = paused ? tr("{selection} / Paused", ["selection": selection]) : selection
         } else {
-            line = [state == .paused ? stateText : nil, message.isEmpty ? nil : message]
+            line = [state == .paused ? stateText : nil, cleared.isEmpty ? nil : cleared]
                 .compactMap { $0 }.joined(separator: " · ")
         }
         if statusLabel.stringValue != line {
@@ -8322,6 +8433,15 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             waveform?.compactStatus = nil
         }
+    }
+
+    /// What the waveform says while it has nothing to show.
+    private func emptyText(canUndoClear: Bool) -> String {
+        // The bare waveform has no status line with the button for it.
+        if waveformOnly, canUndoClear, let key = hotkeys[.undoClear].first {
+            return tr("Cleared. {key} brings it back.", ["key": key.title])
+        }
+        return tr("No captured audio")
     }
 
     /// The user moved or dropped the selection, so the status line stops naming the add-on.
@@ -11523,9 +11643,12 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         }
     }
 
+    /// What the plot says while it has nothing to show.
+    var emptyText = tr("No captured audio") { didSet { if emptyText != oldValue { needsDisplay = true } } }
+
     private func drawEmptyHint() {
         guard visibleFrames.isEmpty, showsOverlay || compactStatus?.problem == nil else { return }
-        let text = NSAttributedString(string: tr("No captured audio"), attributes: [
+        let text = NSAttributedString(string: emptyText, attributes: [
             .font: NSFont.systemFont(ofSize: showsOverlay ? 13 : 12),
             .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1)
         ])
@@ -11884,6 +12007,20 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         marker = nil
         markerRows = []
         committedMarkerRevision = reserveMarker()
+    }
+
+    /// The flags of the last export, for a clear that is undone.
+    var exportMarker: (range: Range<UInt64>, rows: [RowIdentity])? {
+        guard let marker else { return nil }
+        return (range: marker, rows: markerRows)
+    }
+
+    /// Puts them back, unless another export has left its own since.
+    func restoreMarker(_ earlier: (range: Range<UInt64>, rows: [RowIdentity])) {
+        guard marker == nil else { return }
+        marker = earlier.range
+        markerRows = earlier.rows
+        needsDisplay = true
     }
 
     func reserveMarker() -> UInt64 {

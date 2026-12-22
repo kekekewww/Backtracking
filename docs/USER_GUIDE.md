@@ -22,7 +22,7 @@ Windows 上請把要取樣的程式輸出到預設播放裝置。若 DAW 使用 
 
 介面的文字在本文寫成 **中文／English**，視窗依[介面語言](#介面語言)顯示其中一種。
 
-點擊工具列的齒輪可開啟 **選項／Options**。在插件視窗內按滑鼠右鍵也會開啟「選項」；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **暫停擷取／Pause capture**（暫停時為 **繼續擷取／Resume capture**，無法擷取時為 **重試擷取／Retry capture**）、**清除擷取內容／Clear capture**、**儲存快照／Save snapshot**、**分開編輯／Edit separately**、**只顯示波形／Show waveform only**、**保持在最上層／Keep on top**、**選項…／Options…** 與 **結束／Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除擷取內容；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，桌面版可在「選項」的 **快速鍵／Hotkeys** 頁變更，見[快速鍵](#快速鍵桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **保持在最上層／Keep on top**。
+點擊工具列的齒輪可開啟 **選項／Options**。在插件視窗內按滑鼠右鍵也會開啟「選項」；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **暫停擷取／Pause capture**（暫停時為 **繼續擷取／Resume capture**，無法擷取時為 **重試擷取／Retry capture**）、**清除擷取內容／Clear capture**（清除後 10 秒內下方多出 **復原清除／Undo clear**）、**儲存快照／Save snapshot**、**分開編輯／Edit separately**、**只顯示波形／Show waveform only**、**保持在最上層／Keep on top**、**選項…／Options…** 與 **結束／Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除擷取內容；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，桌面版可在「選項」的 **快速鍵／Hotkeys** 頁變更，見[快速鍵](#快速鍵桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **保持在最上層／Keep on top**。
 
 「選項」左側是分類，右側以一列一項的直向清單顯示設定。頁標題使用較大粗體，分組與欄位有明確層級，主要文字至少 15。保留時間、自動續錄、透明度和 WAV 格式使用下拉選單；少於 10 項時依實際項目數決定高度，最多顯示 10 列，超過則在選單內捲動。右側內容較長時向下捲動。桌面設定視窗可調整大小，底部關閉按鈕維持可見。插件會向 DAW 要求放大設定視窗，關閉後恢復原尺寸。
 
@@ -216,6 +216,7 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 | 從任何地方儲存快照（全系統） | `Alt` 加數字 1 左側的鍵 | `Fn`／Globe 加數字 1 左側的鍵 |
 | 暫停或繼續擷取 | `Space` | `Space` |
 | 清除擷取內容 | `Delete` | `Fn` + `Delete` |
+| 復原清除 | `Ctrl` + `Z` | `Command` + `Z` |
 | 取消選取 | `Esc`、`Backspace` | `Esc`、`Delete` |
 | 分開編輯 | 單獨輕按右側 `Ctrl` | 單獨輕按右側 `Command` |
 | 儲存快照、只顯示波形、保持在最上層、開啟選項、結束 | 未設定 | 未設定 |
@@ -237,6 +238,8 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 ### 清除擷取內容
 
 點擊工具列的垃圾桶圖示可執行 **清除擷取內容／Clear capture**。這會清空目前的波形、選取區間與記憶體中的錄音。若錄音已待命，接下來收到的聲音會重新填入波形。先前匯出的 WAV 可從存檔資料夾取用。
+
+誤按時不用緊張：清除後 10 秒內，波形下方會顯示 **復原清除／Undo clear**，點一下就把錄音接回清除後新錄到的聲音前面，選取旗標也一起回來。桌面版也可以按 `Ctrl` + `Z`（Mac 為 `Command` + `Z`），或從右鍵選單選擇 **復原清除／Undo clear**；在 **只顯示波形／Show waveform only** 時沒有下方那一列，就用這兩種方式。插件不使用 `Ctrl` + `Z`，因為那是宿主的復原鍵，請點按鈕，或使用「選項」的 **動作／Actions** 頁。超過 10 秒，錄音就會從記憶體移除，無法再復原。如果擷取裝置的取樣率或聲道數已經改變，清除時會立即改用新的格式，這時也無法復原。
 
 ### 輸出位置與檔案規格
 
@@ -381,7 +384,7 @@ On Windows, route the source to the default playback device. If a DAW uses ASIO,
 
 ### Open settings
 
-Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause capture** (**Resume capture** while paused, **Retry capture** when capture is unavailable), **Clear capture**, **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the capture. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the desktop apps you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
+Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause capture** (**Resume capture** while paused, **Retry capture** when capture is unavailable), **Clear capture** (followed by **Undo clear** for 10 seconds after a clear), **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the capture. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the desktop apps you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
 
 Choose a category on the left, then use the vertical settings list on the right. Larger bold titles, group headings, and body/control text of at least 15 distinguish hierarchy. History, auto-resume, transparency, and WAV format use dropdowns sized to their item count, up to ten rows before scrolling. Scroll the details pane for longer content. Desktop Options can be resized and keeps Close visible. The plug-in requests a larger editor and restores its prior size when closed.
 
@@ -573,6 +576,7 @@ The **Hotkeys** page of Options lists every keyboard shortcut, and each one can 
 | Save snapshot from anywhere (system-wide) | `Alt` plus the key left of 1 | `Fn`/Globe plus the key left of 1 |
 | Pause or resume capture | `Space` | `Space` |
 | Clear capture | `Delete` | `Fn` + `Delete` |
+| Undo clear | `Ctrl` + `Z` | `Command` + `Z` |
 | Cancel selection | `Esc`, `Backspace` | `Esc`, `Delete` |
 | Edit separately | A tap of the right `Ctrl` key on its own | A tap of the right `Command` key on its own |
 | Save snapshot, Show waveform only, Keep on top, Open Options, Quit | Not set | Not set |
@@ -594,6 +598,8 @@ The 20 and 30 seconds of older versions become 10 seconds.
 ### Clear capture
 
 Click the trash icon in the toolbar, **Clear capture**. This empties the waveform, selection, and audio held in memory. If capture is armed, incoming sound starts filling the waveform again. You can find previously exported WAVs in the save folder.
+
+A clear can be undone for 10 seconds. The line under the waveform offers **Undo clear**, which puts the audio back in front of whatever was recorded since, together with its flags. In the desktop apps you can also press `Ctrl` + `Z` (`Command` + `Z` on a Mac) or choose **Undo clear** from the right-click menu, which is the way to do it in **Show waveform only**, where there is no line under the waveform. The plug-in leaves `Ctrl` + `Z` to the host, so click the button there, or use the **Actions** page of Options. After 10 seconds the audio leaves memory and cannot come back. If the capture device has changed its sample rate or number of channels in the meantime, clearing switches to the new format at once, and that clear cannot be undone.
 
 ### Output location and file format
 

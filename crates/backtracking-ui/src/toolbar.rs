@@ -50,6 +50,46 @@ pub fn status_led(ui: &mut egui::Ui, size: Vec2, radius: f32, color: Color32, st
     ui.painter().circle_filled(rect.center(), radius, color);
 }
 
+/// One line of status text, cut short where it does not fit and whole in its tooltip. An
+/// `action` is a small button after it, always in full: its label and whether it can be used.
+/// Returns whether the button was clicked.
+pub fn status_line(ui: &mut egui::Ui, status: &str, action: Option<(&str, bool)>) -> bool {
+    let text = |ui: &mut egui::Ui| {
+        ui.add(egui::Label::new(status).truncate())
+            .on_hover_text(status);
+    };
+    let Some((label, enabled)) = action else {
+        if !status.is_empty() {
+            text(ui);
+        }
+        return false;
+    };
+    ui.scope(|ui| {
+        // The line is as tall as one without a button.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal(|ui| {
+            if !status.is_empty() {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let button = ui.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
+                });
+                let spacing = ui.spacing();
+                let taken =
+                    button.size().x + 2.0 * spacing.button_padding.x + spacing.item_spacing.x;
+                let room = (ui.available_width() - taken).max(0.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    text(ui);
+                });
+            }
+            ui.add_enabled(enabled, egui::Button::new(label).small())
+                .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
 /// A meter reading to one decimal place, or a dash while there is none. `signed` writes the
 /// plus sign of a positive reading.
 pub fn meter_number(value: Option<f32>, signed: bool) -> String {
