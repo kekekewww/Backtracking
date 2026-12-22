@@ -2,7 +2,9 @@ use std::{cell::Cell, ffi::c_void, ptr};
 
 use ::vst3::Steinberg::Vst::{
     BusDirections_::{kInput, kOutput},
-    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, ProcessSetup,
+    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
+    ProcessModes_::{kOffline, kPrefetch, kRealtime},
+    ProcessSetup,
     SpeakerArr::*,
     SpeakerArrangement,
 };
@@ -14,6 +16,8 @@ use ::vst3::{ComPtr, Interface};
 
 thread_local! {
     pub(super) static OBSERVED: Cell<Option<Vec<u32>>> = const { Cell::new(None) };
+    pub(super) static OBSERVED_MODE: Cell<Option<nice_plug::prelude::ProcessMode>> =
+        const { Cell::new(None) };
 }
 
 struct Instance {
@@ -45,18 +49,23 @@ impl Instance {
         unsafe {
             assert_eq!(component.initialize(ptr::null_mut()), kResultOk);
             let processor = component.cast::<IAudioProcessor>().unwrap();
-            let mut setup = ProcessSetup {
-                processMode: 0,
-                symbolicSampleSize: 0,
-                maxSamplesPerBlock: 128,
-                sampleRate: 48000.0,
-            };
-            assert_eq!(processor.setupProcessing(&mut setup), kResultOk);
-            Self {
+            let instance = Self {
                 component,
                 processor,
-            }
+            };
+            instance.set_mode(kRealtime as i32);
+            instance
         }
+    }
+
+    fn set_mode(&self, mode: i32) {
+        let mut setup = ProcessSetup {
+            processMode: mode,
+            symbolicSampleSize: 0,
+            maxSamplesPerBlock: 128,
+            sampleRate: 48000.0,
+        };
+        unsafe { assert_eq!(self.processor.setupProcessing(&mut setup), kResultOk) };
     }
 
     fn set(&self, inputs: &mut [SpeakerArrangement], mut output: SpeakerArrangement) -> i32 {
@@ -124,6 +133,24 @@ fn default_and_negotiated_buses_reach_activation_in_channel_order() {
             instance.activate();
             assert_eq!(OBSERVED.take().as_deref(), Some(expected));
         }
+    }
+}
+
+#[test]
+fn activation_sees_the_processing_mode_the_host_just_set() {
+    use nice_plug::prelude::ProcessMode;
+
+    let instance = unsafe { Instance::from_factory(super::GetPluginFactory()) };
+    for (mode, expected) in [
+        (kOffline, ProcessMode::Offline),
+        (kRealtime, ProcessMode::Realtime),
+        (kPrefetch, ProcessMode::Buffered),
+        (kOffline, ProcessMode::Offline),
+        (kRealtime, ProcessMode::Realtime),
+    ] {
+        instance.set_mode(mode as i32);
+        instance.activate();
+        assert_eq!(OBSERVED_MODE.take(), Some(expected));
     }
 }
 
