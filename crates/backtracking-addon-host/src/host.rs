@@ -1,7 +1,8 @@
 use crate::{
-    addons::{AddonHandle, AddonManager, AddonState},
+    addons::{self, AddonHandle, AddonManager, AddonState},
     commands::{Pending, Request, dispatch},
 };
+use backtracking_addon::{Error, Result};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -18,7 +19,7 @@ struct Shared {
     finished: Mutex<bool>,
     finished_changed: Condvar,
     generation: AtomicU64,
-    manager: Mutex<Result<Option<AddonHandle>, String>>,
+    manager: Mutex<Result<Option<AddonHandle>>>,
     tickets: Mutex<BTreeMap<u64, Option<Value>>>,
 }
 pub struct BtAddonHost {
@@ -26,8 +27,12 @@ pub struct BtAddonHost {
     tx: mpsc::SyncSender<(u64, Request)>,
     next: AtomicU64,
 }
-pub(crate) fn failure(code: &str, message: &str) -> Value {
-    json!({"schema":1,"ok":false,"code":code,"message":message})
+/// `message` is the reason in English. The app translates `message_parts` for the user.
+pub(crate) fn failure(code: &str, reason: &Error) -> Value {
+    json!({"schema":1,"ok":false,"code":code,"message":reason.to_string(),"message_parts":reason})
+}
+pub(crate) fn invalid(message: impl Into<String>) -> Value {
+    failure("invalid_request", &Error::new(message))
 }
 fn success(v: Value) -> Value {
     json!({"schema":1,"ok":true,"value":v})
@@ -61,7 +66,7 @@ impl BtAddonHost {
     fn request_shutdown(&self) {
         self.shared
             .closing
-            .get_or_init(|| Instant::now() + crate::addons::QUIT_TIMEOUT);
+            .get_or_init(|| Instant::now() + addons::QUIT_TIMEOUT);
     }
 
     pub(crate) fn shutdown(&self, timeout: Duration) -> bool {
@@ -103,12 +108,11 @@ impl BtAddonHost {
             .iter()
             .filter_map(|(id, r)| r.as_ref().map(|_| *id))
             .collect::<Vec<_>>();
-        let mut v = json!({"schema":1,"generation":generation,"completed":completed,"ready":false,"error":null,"addons":[],"appearances":{}});
-        match state {
+        let mut v = json!({"schema":1,"generation":generation,"completed":completed,"ready":false,"error":null,"error_parts":null,"addons":[],"appearances":{}});
+        let error = match state {
             Ok(Some(h)) => {
                 let (s, looks) = h.published();
                 v["ready"] = true.into();
-                v["error"] = json!(s.error);
                 v["appearances"] = json!(looks);
                 v["addons"] = Value::Array(
                     s.addons
@@ -125,27 +129,31 @@ impl BtAddonHost {
                             };
                             let mut value = json!(a);
                             value["state"] = name.into();
-                            value["reason"] = json!(reason);
+                            value["reason"] = json!(reason.map(Error::to_string));
+                            value["reason_parts"] = json!(reason);
                             value
                         })
                         .collect(),
-                )
+                );
+                s.error.clone()
             }
-            Err(e) => v["error"] = e.into(),
-            Ok(None) => {}
-        }
+            Err(e) => Some(e),
+            Ok(None) => None,
+        };
+        v["error"] = json!(error.as_ref().map(Error::to_string));
+        v["error_parts"] = json!(error);
         v
     }
     pub(crate) fn command(&self, value: Value) -> Value {
         if self.shared.closing.get().is_some() {
-            return failure("failed", "The add-on manager is shutting down");
+            return failure("failed", &addons::closing());
         }
         if value["schema"].as_u64() != Some(1) {
-            return failure("invalid_request", "Unsupported command schema");
+            return invalid("Unsupported command schema");
         }
         let request = match serde_json::from_value(value) {
             Ok(r) => r,
-            Err(e) => return failure("invalid_request", &e.to_string()),
+            Err(e) => return invalid(e.to_string()),
         };
         if let Request::TakeResult { ticket } = request {
             let mut tickets = self.shared.tickets.lock().unwrap();
@@ -155,13 +163,16 @@ impl BtAddonHost {
                     self.shared.generation.fetch_add(1, Ordering::Release);
                     result
                 }
-                Some(None) => failure("busy", "Command is pending"),
-                None => failure("not_found", "Unknown command ticket"),
+                Some(None) => failure("busy", &Error::new("Command is pending")),
+                None => failure("not_found", &Error::new("Unknown command ticket")),
             };
         }
         let h = match self.shared.manager.lock().unwrap().clone() {
             Ok(Some(h)) => h,
-            Ok(None) => return failure("busy", "Host is starting"),
+            Ok(None) => {
+                let reason = Error::shown("The add-on manager is still starting. Try again soon.");
+                return failure("busy", &reason);
+            }
             Err(e) => return failure("failed", &e),
         };
         match request {
@@ -180,9 +191,9 @@ impl BtAddonHost {
                 let outcome = match (result, error) {
                     (Some(r), None) => Ok(r),
                     (None, Some(e)) => Err(e),
-                    _ => return failure("invalid_request", "Expected one control result or error"),
+                    _ => return invalid("Expected one control result or error"),
                 };
-                return match h.answer_control(addon_id, run, request_id, outcome) {
+                return match h.answer_control(&addon_id, run, &request_id, outcome) {
                     Ok(()) => success(Value::Null),
                     Err(e) => failure("failed", &e),
                 };
@@ -191,11 +202,11 @@ impl BtAddonHost {
         }
         let mut tickets = self.shared.tickets.lock().unwrap();
         if tickets.len() >= 128 {
-            return failure("busy", "Too many pending command results");
+            return failure("busy", &addons::overloaded());
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         if self.tx.try_send((id, request)).is_err() {
-            return failure("busy", "Host queue is unavailable");
+            return failure("busy", &addons::overloaded());
         }
         tickets.insert(id, None);
         json!({"schema":1,"ok":true,"ticket":id})
@@ -246,7 +257,8 @@ impl Shared {
         self.generation.fetch_add(1, Ordering::Release);
         let mut pending: Vec<(u64, Pending)> = Vec::new();
         while self.closing.get().is_none() {
-            match rx.recv_timeout(Duration::from_millis(5)) {
+            let wait = Duration::from_millis(if pending.is_empty() { 50 } else { 5 });
+            match rx.recv_timeout(wait) {
                 Ok((id, request)) => match dispatch(&handle, request) {
                     Ok(job) => pending.push((id, job)),
                     Err(e) => self.complete(id, Err(e)),
@@ -262,14 +274,14 @@ impl Shared {
                 }
             });
         }
-        if let Some(&deadline) = self.closing.get() {
-            if let Some(worker) = manager.stop_worker(deadline) {
-                let _ = worker.join();
-            }
+        if let Some(&deadline) = self.closing.get()
+            && let Some(worker) = manager.stop_worker(deadline)
+        {
+            let _ = worker.join();
         }
     }
 
-    fn complete(&self, id: u64, result: Result<Value, String>) {
+    fn complete(&self, id: u64, result: Result<Value>) {
         let value = result.map_or_else(|e| failure("failed", &e), success);
         self.tickets.lock().unwrap().insert(id, Some(value));
         self.generation.fetch_add(1, Ordering::Release);

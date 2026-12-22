@@ -110,7 +110,7 @@ mod unix {
                 Err(_) => break,
                 Ok(None) => {}
             }
-            let result = unsafe { libc::poll(&mut fd, 1, 10) };
+            let result = unsafe { libc::poll(&mut fd, 1, 50) };
             if result > 0
                 || (result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
             {

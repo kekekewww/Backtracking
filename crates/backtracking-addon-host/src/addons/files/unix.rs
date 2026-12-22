@@ -1,20 +1,98 @@
-//! Remove private data relative to the primary lease's directory descriptor.
 use std::ffi::{CStr, CString};
-use std::fs::File;
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
+use backtracking_addon::Result;
 use backtracking_addon::manifest::validate_id;
 
-pub(super) fn open_at(
-    parent: &File,
-    name: &CStr,
-    flags: i32,
-    mode: libc::c_uint,
-) -> io::Result<File> {
+/// The data folder of the add-ons, which one host at a time owns.
+pub(in crate::addons) struct DataFolder {
+    root: PathBuf,
+    /// The folder itself, so that nothing put in its place is taken for it.
+    directory: File,
+    _lock: File,
+}
+
+impl DataFolder {
+    /// Fails while another host has the folder. The system lets go of the lock when a program
+    /// ends in any way, and the file itself stays.
+    pub(in crate::addons) fn own(root: &Path) -> io::Result<Self> {
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(root)?;
+        let lock = open_at(
+            &directory,
+            c".addon-host.lock",
+            libc::O_RDWR | libc::O_CREAT,
+            0o600,
+        )?;
+        lock.try_lock()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(Self {
+            root: root.to_owned(),
+            directory,
+            _lock: lock,
+        })
+    }
+
+    pub(in crate::addons) fn path(&self) -> &Path {
+        &self.root
+    }
+
+    /// Makes a file that was just renamed in the folder last through a power cut.
+    pub(in crate::addons) fn sync(&self) -> io::Result<()> {
+        self.directory.sync_all()
+    }
+
+    /// Deletes what an add-on has saved.
+    pub(in crate::addons) fn remove_addon_data(&self, id: &str) -> Result<()> {
+        remove(&self.directory, id)
+    }
+}
+
+/// Makes a folder for the user alone, or takes the one there is away from everyone else.
+pub(in crate::addons) fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("Expected an add-on directory"));
+    }
+    fs::set_permissions(path, Permissions::from_mode(0o700))
+}
+
+/// Makes a new file for the user alone.
+pub(in crate::addons) fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .mode(0o600)
+        .create_new(true)
+        .write(true)
+        .open(path)
+}
+
+/// Opens what may not be a file at all, without waiting for its other end.
+pub(in crate::addons) fn open_untrusted(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// The metadata has to come from `symlink_metadata`.
+pub(in crate::addons) fn is_link(metadata: &Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+/// Deletes a link and leaves what it leads to.
+pub(in crate::addons) fn remove_link(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+fn open_at(parent: &File, name: &CStr, flags: i32, mode: libc::c_uint) -> io::Result<File> {
     // The caller supplies a single component. Refuse links at every lookup.
     let fd = unsafe {
         libc::openat(
@@ -97,11 +175,11 @@ impl DataDirectory {
     }
 }
 
-pub(super) fn remove(root: &File, id: &str) -> Result<(), String> {
-    let Some(data) = DataDirectory::open(root, id).map_err(|e| e.to_string())? else {
+fn remove(root: &File, id: &str) -> Result<()> {
+    let Some(data) = DataDirectory::open(root, id)? else {
         return Ok(());
     };
-    remove_open_dir(root, &data).map_err(|e| e.to_string())
+    Ok(remove_open_dir(root, &data)?)
 }
 
 fn unlink(parent: &File, name: &CStr, flags: i32) -> io::Result<()> {
@@ -183,9 +261,9 @@ fn remove_open_dir(root: &File, data: &DataDirectory) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::TestDir;
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use crate::addons::testing::TestDir;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn remove_v3_authorization_refuses_parent_or_leaf_links_and_changed_bindings() {

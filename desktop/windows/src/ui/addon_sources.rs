@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use backtracking_addon::manifest::{Capability, OpenFiles};
@@ -21,7 +21,7 @@ use backtracking_ui::{
 use eframe::egui::{self, Color32, Stroke};
 
 use super::addons_page::{
-    ERROR_TEXT, PROBLEM, Tone, is_package, problem_line, state_line, state_words,
+    ERROR_TEXT, PROBLEM, Tone, is_package, problem_line, reply_state, state_line, state_words,
 };
 use super::text::{Language, Words, tr};
 use crate::addons::{AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState};
@@ -280,16 +280,6 @@ pub(super) struct AddonSources {
     guard_speakers: bool,
 }
 
-fn reply_state<T>(reply: &AddonReply<T>) -> Option<Result<T, String>> {
-    match reply.try_recv() {
-        Ok(result) => Some(result),
-        Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => {
-            Some(Err(tr("The add-on manager stopped answering").into()))
-        }
-    }
-}
-
 impl AddonSources {
     pub(super) fn new(guard_speakers: bool) -> Self {
         Self {
@@ -321,7 +311,7 @@ impl AddonSources {
         let mut message = None;
         let mut still_waiting = Vec::with_capacity(self.requests.len());
         for request in std::mem::take(&mut self.requests) {
-            let Some(result) = reply_state(&request.reply) else {
+            let Some(result) = reply_state(&request.reply, language) else {
                 still_waiting.push(request);
                 continue;
             };
@@ -973,6 +963,7 @@ pub(super) fn chip_size(painter: &egui::Painter, text: &str) -> egui::Vec2 {
 mod tests {
     use super::*;
     use crate::addons::{AddonNotice, AddonSetting};
+    use backtracking_addon::Error;
     use backtracking_addon::manifest::Manifest;
     use backtracking_addon::protocol::{ChannelGroup, Format, Setting, SettingKind};
 
@@ -1072,7 +1063,11 @@ mod tests {
     fn a_lane_knows_why_its_source_is_missing() {
         let all = snapshot(vec![
             addon("com.example.a", false, AddonState::Running),
-            addon("com.example.b", false, AddonState::Failed("exited".into())),
+            addon(
+                "com.example.b",
+                false,
+                AddonState::Failed(Error::new("exited")),
+            ),
         ]);
         assert!(matches!(
             source_state(&all, "com.example.a", "main"),

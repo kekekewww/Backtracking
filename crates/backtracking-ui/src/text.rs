@@ -5,8 +5,8 @@
 //! app, the macOS app and the plug-in. The file has the format of macOS' own `Localizable.strings`
 //! because the macOS app is built with it. A text without a translation is shown in English.
 //!
-//! The tests below read the sources of all three and find a text that has no translation, and a
-//! translation that nothing uses.
+//! The tests below read the sources of all three, and of the crates that run the add-ons. They find
+//! a text that has no translation, and a translation that nothing uses.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -58,31 +58,40 @@ impl Language {
 
     /// `english` in this language. It has to be a literal, which the tests look up.
     pub fn tr(self, english: &'static str) -> &'static str {
+        self.translation(english).unwrap_or(english)
+    }
+
+    fn translation(self, english: &str) -> Option<&'static str> {
         match self {
-            Self::English => english,
-            Self::TraditionalChinese => TABLE.get(english).map_or(english, |text| text.as_ref()),
+            Self::English => None,
+            Self::TraditionalChinese => TABLE.get(english).map(AsRef::as_ref),
         }
     }
 
     /// [`Self::tr`] with each `{name}` in the text replaced by the value of that name.
     pub fn tr_with(self, english: &'static str, values: &[(&str, &dyn Display)]) -> String {
-        let mut rest = self.tr(english);
-        let mut text = String::with_capacity(rest.len() + 32);
-        while let Some((before, after)) = rest.split_once('{') {
-            let Some((name, after)) = after.split_once('}') else {
-                break;
-            };
-            text.push_str(before);
-            match values.iter().find(|(known, _)| *known == name) {
-                Some((_, value)) => {
-                    let _ = write!(text, "{value}");
-                }
-                None => debug_assert!(false, "{english:?} has no value for {name}"),
-            }
-            rest = after;
+        fill(self.tr(english), values)
+    }
+
+    /// A text that a crate without windows hands on with its values, such as the reason why an
+    /// add-on does not run. The tests look those literals up as well. Any other text stays as it
+    /// is: what the maker of an add-on did wrong is told in English.
+    pub fn tr_any<'a>(
+        self,
+        english: &str,
+        values: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> String {
+        let values: Vec<_> = values.collect();
+        let values: Vec<(&str, &dyn Display)> = values
+            .iter()
+            .map(|(name, value)| (*name, value as &dyn Display))
+            .collect();
+        let text = self.translation(english).unwrap_or(english);
+        // Without values it can quote anything, braces as well.
+        if values.is_empty() {
+            return text.to_owned();
         }
-        text.push_str(rest);
-        text
+        fill(text, &values)
     }
 
     pub fn seconds(self, count: u64) -> String {
@@ -172,6 +181,26 @@ pub fn tr(english: &'static str) -> &'static str {
 /// `tr_with("Could not open {file}: {error}", &[("file", &name), ("error", &error)])`.
 pub fn tr_with(english: &'static str, values: &[(&str, &dyn Display)]) -> String {
     Language::current().tr_with(english, values)
+}
+
+fn fill(text: &str, values: &[(&str, &dyn Display)]) -> String {
+    let mut rest = text;
+    let mut filled = String::with_capacity(rest.len() + 32);
+    while let Some((before, after)) = rest.split_once('{') {
+        let Some((name, after)) = after.split_once('}') else {
+            break;
+        };
+        filled.push_str(before);
+        match values.iter().find(|(known, _)| *known == name) {
+            Some((_, value)) => {
+                let _ = write!(filled, "{value}");
+            }
+            None => debug_assert!(false, "{text:?} has no value for {name}"),
+        }
+        rest = after;
+    }
+    filled.push_str(rest);
+    filled
 }
 
 /// The `"key" = "value";` lines of a `.strings` file, or the line a mistake is on.
@@ -367,6 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_from_another_crate_is_looked_up_and_any_other_text_stays() {
+        let (english, chinese) = (Language::English, Language::TraditionalChinese);
+        let stopped = String::from("The add-on is not running");
+        assert_eq!(english.tr_any(&stopped, [].into_iter()), stopped);
+        assert_eq!(
+            chinese.tr_any(&stopped, [].into_iter()),
+            "附加元件沒有在執行"
+        );
+        let ended = "It ended {count} times within 60 seconds, last with exit code {code}";
+        let values = [("code", "9"), ("count", "3")];
+        assert_eq!(
+            english.tr_any(ended, values.into_iter()),
+            "It ended 3 times within 60 seconds, last with exit code 9"
+        );
+        assert_eq!(
+            chinese.tr_any(ended, values.into_iter()),
+            "它在 60 秒內結束了 3 次，最後的結束代碼為 9"
+        );
+        for told in ["Invalid JSON: expected `{`", "{count} seconds of {what}"] {
+            assert_eq!(chinese.tr_any(told, [].into_iter()), told);
+        }
+    }
+
+    #[test]
     fn durations_read_as_plain_words_in_both_languages() {
         let english = |seconds| Language::English.duration(seconds);
         assert_eq!(english(0.0), "0 seconds");
@@ -429,13 +482,21 @@ mod tests {
 
     /// The code that shows texts, with what holds none for the user left out.
     fn sources() -> Vec<(PathBuf, &'static str)> {
-        const TEST_FILES: [&str; 3] = ["harness.rs", "test_profile.rs", "addon_integration.rs"];
+        const TEST_FILES: [&str; 5] = [
+            "harness.rs",
+            "test_profile.rs",
+            "addon_integration.rs",
+            "testing.rs",
+            "tests.rs",
+        ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut folders: Vec<_> = [
             "crates/backtracking-ui/src",
             "desktop/windows/src",
             "desktop/macos",
             "plugins/backtracking-plugin/src",
+            "crates/backtracking-addon/src",
+            "crates/backtracking-addon-host/src",
         ]
         .map(|folder| root.join(folder))
         .into();
@@ -571,15 +632,23 @@ mod tests {
                 Err(line) => problems.push(format!("line {line} of the table is not an entry")),
             }
         }
+        const SWIFT: [&str; 1] = ["tr"];
+        const RUST: [&str; 6] = [
+            "tr",
+            "tr_with",
+            "with_detail",
+            "failed",
+            "Error::shown",
+            "Error::shown_with",
+        ];
         for (path, source) in sources() {
             let swift = path.extension().is_some_and(|kind| kind == "swift");
-            let functions = ["tr", "tr_with", "with_detail", "failed"];
-            for (line, function, call) in calls(source, &functions[..if swift { 1 } else { 4 }]) {
+            for (line, function, call) in calls(source, if swift { &SWIFT } else { &RUST }) {
                 let place = format!("{}:{line}", path.display());
                 let arguments = arguments(call);
                 let Some((english, _)) = arguments.first().and_then(|first| quoted(first)) else {
                     // The functions themselves, which hand on what they were given.
-                    let own = ["text.rs", "messages.rs"];
+                    let own = ["text.rs", "messages.rs", "Localization.swift"];
                     if !own.iter().any(|file| path.ends_with(file)) {
                         problems.push(format!("{place} translates something else than a literal"));
                     }
@@ -590,7 +659,10 @@ mod tests {
                     None => problems.push(format!("{place} has no translation: {english:?}")),
                 }
                 let given: BTreeSet<_> =
-                    match arguments.get(1).filter(|_| function.starts_with("tr")) {
+                    match arguments
+                        .get(1)
+                        .filter(|_| swift || function.ends_with("_with"))
+                    {
                         Some(values) => {
                             let values = values.trim_start_matches('&').trim_start_matches('[');
                             self::arguments(values)

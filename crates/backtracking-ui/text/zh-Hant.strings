@@ -221,12 +221,12 @@
 "Stopped because of a problem: {reason}" = "因發生問題而停止：{reason}";
 "Broken package: {reason}" = "套件已損壞：{reason}";
 "Nothing beyond running its program." = "除了執行它的程式之外，沒有其他要求。";
+"The add-on manager stopped answering" = "附加元件管理員沒有回應";
 "Could not start it: {reason}" = "無法啟動：{reason}";
 "Could not change {label}: {reason}" = "無法變更「{label}」：{reason}";
 "Could not run {label}: {reason}" = "無法執行「{label}」：{reason}";
 "Installed {name} {version}." = "已安裝「{name}」{version} 版。";
 "Removed {name}." = "已移除「{name}」。";
-"Could not remove it: {reason}" = "無法移除：{reason}";
 "Wait for the current installation to finish." = "請等目前的安裝完成。";
 "Add-ons are not available in this window." = "這個視窗無法使用附加元件。";
 "No add-ons are installed." = "尚未安裝任何附加元件。";
@@ -248,6 +248,7 @@
 "Its program is deleted, and its sources leave the source list." = "它的程式會被刪除，它提供的來源也會從來源清單中消失。";
 "Also delete its saved data" = "同時刪除它儲存的資料";
 "Unless you delete it, its saved data stays for a later install." = "若不刪除，它儲存的資料會保留，供日後重新安裝時使用。";
+"Could not remove it: {reason}" = "無法移除：{reason}";
 "Removing…" = "正在移除…";
 "Install this add-on?" = "要安裝這個附加元件嗎？";
 "Reading {file}…" = "正在讀取 {file}…";
@@ -271,7 +272,6 @@
 "The broken installation was left as it was." = "已損壞的安裝維持原狀。";
 
 /* Sources that an add-on provides */
-"The add-on manager stopped answering" = "附加元件管理員沒有回應";
 "Could not choose {label}: {reason}" = "無法選擇 {label}：{reason}";
 "Sent {file} to {addon}." = "已把 {file} 交給「{addon}」。";
 "Choose \"{source}\" as an audio source in Options, Sources, to see it." = "請在「選項」的「來源」中選擇「{source}」才能看到它。";
@@ -298,6 +298,52 @@
 "Play" = "播放";
 "Stop" = "停止";
 "Moving to {time}. The sound returns in a moment." = "正在移到 {time}，聲音稍後就會回來。";
+
+/* Why an add-on does not run or was not installed */
+"The add-on manager has stopped" = "附加元件管理員已停止";
+"Backtracking is closing" = "Backtracking 正在結束";
+"Too much is waiting for the add-ons already" = "等待附加元件處理的事項過多";
+"The path of the file is not valid Unicode" = "檔案路徑含有無效的 Unicode 字元";
+"Another Backtracking window already runs the add-ons" = "另一個 Backtracking 視窗已在執行附加元件";
+"The Backtracking window that runs the add-ons cannot be reached ({reason})" = "無法連線到執行附加元件的 Backtracking 視窗（{reason}）";
+"The add-ons did not answer in time. What you asked for may still happen." = "附加元件沒有及時回應，剛才的操作仍可能完成。";
+"{path} is a link to another place. Delete the link first." = "{path} 是指向其他位置的連結，請先刪除這個連結。";
+"An add-on package must have the .btaddon extension" = "附加元件套件的副檔名必須是 .btaddon";
+"An add-on package has to be a file of at most 1 GiB" = "附加元件套件必須是檔案，大小不能超過 1 GiB";
+"The settings of the add-ons cannot be read, so every add-on is off ({reason})" = "無法讀取附加元件的設定，因此所有附加元件都已關閉（{reason}）";
+"The settings of the add-ons cannot be saved ({reason})" = "無法儲存附加元件的設定（{reason}）";
+"The add-on does not open files of this kind" = "這個附加元件無法開啟此類檔案";
+"The file does not exist" = "檔案不存在";
+"The add-on is not running" = "附加元件沒有在執行";
+"The add-on no longer offers this" = "附加元件已不再提供這個項目";
+"Another Backtracking may be using the add-on folder ({reason})" = "附加元件的資料夾可能正由另一個 Backtracking 使用（{reason}）";
+"The add-on folder cannot be used ({reason})" = "無法使用附加元件的資料夾（{reason}）";
+"The file changed after it was checked. Check it again." = "檔案在檢查後有變更，請重新檢查。";
+"Its program cannot be started ({reason})" = "無法啟動它的程式（{reason}）";
+"It ended {count} times within 60 seconds, last with exit code {code}" = "它在 60 秒內結束了 {count} 次，最後的結束代碼為 {code}";
+"Its program cannot be checked ({reason})" = "無法查詢它的程式狀態（{reason}）";
+"It closed its connection, but did not end" = "它已中斷連線，但程式沒有結束";
+"The add-on is removed, but its data cannot be deleted ({reason})" = "附加元件已移除，但無法刪除它的資料（{reason}）";
+"The add-on is not installed" = "附加元件尚未安裝";
+"Its package is broken. Install it again." = "它的套件已損壞，請重新安裝。";
+"The add-on is being installed or removed" = "正在安裝或移除這個附加元件";
+"Add-ons cannot connect to Backtracking ({reason})" = "附加元件無法連線到 Backtracking（{reason}）";
+"{addon} cannot be stopped ({reason})" = "無法停止「{addon}」（{reason}）";
+"It sent an invalid message ({reason})" = "它傳送了無效的訊息（{reason}）";
+"The add-on manager is still starting. Try again soon." = "附加元件管理員還在啟動，請稍後再試。";
+"It uses {feature}, which needs a newer version of Backtracking" = "它使用了 {feature}，需要較新版本的 Backtracking";
+"It has no program for {platform}. Get the package made for this computer." = "它沒有適用於 {platform} 的程式，請取得這台電腦適用的套件。";
+"Cannot replace {path}, because it is not a folder" = "無法取代 {path}，因為它不是資料夾";
+"The previous version could not be put back ({reason}). It is in {path}, and the next start of Backtracking tries again." = "無法放回原版本（{reason}）。原版本位於 {path}，下次開啟 Backtracking 時會再試一次。";
+"Its folder cannot be moved, perhaps because a program uses a file in it: {reason}" = "無法移動它的資料夾，可能有程式正在使用其中的檔案：{reason}";
+"Its folder {path} and its id {id} differ" = "它的資料夾 {path} 與識別碼 {id} 不符";
+"Its addon.json cannot be read: {reason}" = "無法讀取它的 addon.json：{reason}";
+"Its program {program} for {platform} is missing" = "缺少它適用於 {platform} 的程式 {program}";
+"This package was not made correctly: {reason}" = "這個套件製作有誤：{reason}";
+"The file is damaged or is not an add-on package: {reason}" = "檔案已損壞，或不是附加元件套件：{reason}";
+"An add-on package may contain at most 4096 files and folders" = "附加元件套件最多只能包含 4096 個檔案與資料夾";
+"An add-on package may unpack to at most 512 MiB" = "附加元件套件解壓縮後不能超過 512 MiB";
+"It is being installed or removed already, or that was interrupted and left {path} ({reason})" = "它正在安裝或移除，或是先前中斷時留下了 {path}（{reason}）";
 
 /* Texts that depend on a count, a state or a kind */
 "L: the left side of all channels mixed to stereo" = "L：所有聲道混成立體聲後的左聲道";
@@ -403,7 +449,6 @@
 "This channel group is not available" = "目前沒有這個聲道群組";
 "This lane has no source" = "這裡沒有來源";
 "The audio device is not responding" = "音訊裝置沒有回應";
-"The add-on is not installed" = "附加元件尚未安裝";
 "The add-on is starting" = "附加元件正在啟動";
 "The add-on is stopping" = "附加元件正在停止";
 "The add-on is stopped" = "附加元件已停止";
@@ -586,7 +631,6 @@
 "Check that there is audio and that the folder can be written to." = "請確認有聲音可用，且資料夾可以寫入。";
 "Objects without positions were written in mono." = "沒有位置資料的物件已匯出為單聲道。";
 "The capture source changed before this snapshot was ready." = "快照準備完成前，來源已經變更。";
-"Add-ons are unavailable: {reason}" = "無法使用附加元件：{reason}";
 "A test copy does not play audio." = "測試用的程式不會播放聲音。";
 
 /* Sources on macOS */

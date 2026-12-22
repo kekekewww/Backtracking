@@ -1,8 +1,9 @@
 # macOS add-on host ABI v1
-Link the single archive produced by building package `backtracking-addon-host`. In
-desktop/macos/build.sh change the package on line 20 and the archive basename on line 37
-to libbacktracking_addon_host.a. Keep the existing Apple frameworks. Import
-backtracking.h, backtracking_positions.h and backtracking_addon_host.h in the app bridging header.
+Both desktop applications run their add-ons with this package. The one for Windows links
+it as a Rust library and uses its `addons` module. The one for macOS uses the C functions
+described here: desktop/macos/build.sh links the archive libbacktracking_addon_host.a, which
+holds the core as well, and desktop/macos/BacktrackingBridging.h imports backtracking.h,
+backtracking_positions.h and backtracking_addon_host.h.
 The minimal C smoke test in examples/link.c needs no extra frameworks.
 
 ## Ownership and polling
@@ -28,11 +29,17 @@ calls have returned. At application termination, call
 `bt_addon_host_shutdown(host, 2500)` followed by `bt_addon_host_free(host)`
 regardless of the result. Release each returned JSON string with bt_addon_string_free.
 
+## Reasons
+A reason comes twice: as an English string, and as {text, values} to translate. text is
+English with {name} places, and values, left out when there are none, is an object of
+strings to put there. crates/backtracking-ui/text/zh-Hant.strings has every text meant for
+the user. Any other text concerns the maker of the add-on and is shown as it is.
+
 ## Snapshot
 All top-level JSON documents have integer schema 1. The snapshot has generation (u64),
-ready (bool), error (string or null), addons (array), appearances (object keyed by
+ready (bool), error (string or null) and error_parts, addons (array), appearances (object keyed by
 add-on id, values are protocol Appearance), completed (array of outstanding completed ticket ids).
-Each addon has id, manifest (object or null), enabled, state, reason (string or null),
+Each addon has id, manifest (object or null), enabled, state, reason (string or null) and reason_parts,
 pid (u32 or null), message (null or {level,text}), sources, settings, actions,
 control_allowed, control_asked. State values are stopped, starting, running, stopping,
 not_responding, failed, broken_package. Each source is the v1 protocol Source including
@@ -44,7 +51,7 @@ docs/ADDON_CONTRACT.md and crates/backtracking-addon/src/protocol.rs.
 Pass an object with schema=1, op and the fields below. Successful asynchronous admission
 returns {"schema":1,"ok":true,"ticket":1}. On completion retrieve exactly once with
 take_result. Successful completion returns {"schema":1,"ok":true,"value":null}
-or a value described below. Failure returns {"schema":1,"ok":false,"code":"failed","message":"…"}.
+or a value described below. Failure returns {"schema":1,"ok":false,"code":"failed","message":"…","message_parts":{"text":"…"}}.
 The four synchronous operations are take_control, positions_since, control_reply and
 take_result. All other operations in the table return tickets. Consuming a completed
 ticket with take_result updates the completed list and generation.
@@ -76,6 +83,9 @@ after its deadline yields one timeout. A ticket is scoped to its handle. Before 
 
 Package review accepts regular input files up to 1 GiB, including ZIP overhead.
 The SDK enforces its separate 512 MiB unpacked limit.
+
+remove can fail after the add-on is gone, when its saved data cannot be deleted. It then
+is no longer in snapshot.addons and message says what stays.
 
 A fresh install is disabled. If its id was absent from snapshot.addons before
 installation, the app calls set_enabled(id, true) after install succeeds to enable
@@ -113,9 +123,8 @@ floor. Memory and clock eviction share a once-per-history warning. Clear resets
 the warning and floor. A frozen track remains valid until bt_frozen_positions_free.
 
 ## Guard packaging
-The host resolves bt-addon-guard beside current_exe(). In build.sh copy
-`$target_dir/$rust_target/release/bt-addon-guard` from the same cargo build to
-`Contents/MacOS/bt-addon-guard`. Sign the guard before signing the enclosing .app.
+The host resolves bt-addon-guard beside current_exe(). build.sh copies it from the same
+cargo build to `Contents/MacOS/bt-addon-guard` and signs it before the enclosing .app.
 Each running add-on has its own guard. Closing the host's pipe, including on SIGKILL,
 wakes the guard to terminate its group. The launched add-on inherits only null stdio.
 

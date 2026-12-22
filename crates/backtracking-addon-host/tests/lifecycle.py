@@ -201,7 +201,7 @@ def crash_checks(host, root, work):
     addon=host.install(quick)
     host.call("start",id=addon)
     eventually(lambda: host.addon(addon)["state"]=="failed")
-    assert "3 exits within 60 seconds" in host.addon(addon)["reason"]
+    assert "ended 3 times within 60 seconds" in host.addon(addon)["reason"]
     # A script with a subprocess exercises group cleanup; neither cooperates with the host.
     slow=work/"no-hello"
     slow.write_text('#!/bin/sh\nsleep 60 &\necho $! > "$BACKTRACKING_ADDON_DATA/child.pid"\nwait\n')

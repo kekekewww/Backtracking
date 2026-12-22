@@ -91,6 +91,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "backtracking-addon-host"
+version = "0.1.0"
+dependencies = [
+ "backtracking-addon",
+ "backtracking-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "backtracking-core"
 version = "0.1.0"
 
@@ -99,6 +112,7 @@ name = "backtracking-desktop"
 version = "0.2.2"
 dependencies = [
  "backtracking-addon",
+ "backtracking-addon-host",
  "backtracking-core",
  "backtracking-ui",
  "dunce",
