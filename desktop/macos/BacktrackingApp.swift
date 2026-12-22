@@ -2489,7 +2489,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         shown += controller.makeContextMenu().items.map { ("menu", $0.title) }
         // Names, keys and units read the same in both languages.
         let same = ["Backtracking", "English", "GitHub", "Control", "Option", "Command", "Shift", "Space", "Forward Delete",
-                    "Backspace", "Esc", "Fn/Globe", "System audio", "kHz", "main", "verify.language", "px"]
+                    "Backspace", "Esc", "Fn/Globe", "System audio", "kHz", "px", "dBFS", "VU", "LUFS", "main", "verify.language"]
         let english = shown.filter { _, text in
             guard text.range(of: "\\p{Han}", options: .regularExpression) == nil, !text.contains("/Backtracking") else { return false }
             let rest = same.reduce(text) { $0.replacingOccurrences(of: $1, with: "") }
