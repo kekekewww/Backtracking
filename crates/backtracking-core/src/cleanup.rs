@@ -259,7 +259,8 @@ mod tests {
         let offered = folder.file("Backtracking_2026-10-01_09-00-00_12.4s-A.wav", now - 40 * DAY);
         let other = folder.file("Backtracking_2026-10-01_09-00-00_12.4s-B.wav", now - 40 * DAY);
 
-        assert_eq!(remove_old_exports(&folder.0, 10, &[offered.clone()], now).unwrap(), 1);
+        let kept = std::slice::from_ref(&offered);
+        assert_eq!(remove_old_exports(&folder.0, 10, kept, now).unwrap(), 1);
         assert!(offered.exists());
         assert!(!other.exists());
     }

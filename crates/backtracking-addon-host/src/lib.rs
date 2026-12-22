@@ -22,6 +22,10 @@ fn output(value: Value) -> *mut c_char {
         .into_raw()
 }
 
+// `include/backtracking_addon_host.h` says what each function does.
+
+/// # Safety
+/// Each text is null or ends with a NUL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_new(
     root: *const c_char,
@@ -40,16 +44,26 @@ pub unsafe extern "C" fn bt_addon_host_new(
     BtAddonHost::new(root.into(), version.into(), language.into(), role)
         .map_or(std::ptr::null_mut(), |h| Box::into_raw(Box::new(h)))
 }
+
+/// # Safety
+/// `h` is null or came from [`bt_addon_host_new`] and was not freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_generation(h: *const BtAddonHost) -> u64 {
     unsafe { h.as_ref() }.map_or(0, BtAddonHost::generation)
 }
+
+/// # Safety
+/// `h` is null or came from [`bt_addon_host_new`] and was not freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_snapshot(h: *const BtAddonHost) -> *mut c_char {
     output(
         unsafe { h.as_ref() }.map_or_else(|| host::invalid("Missing host"), BtAddonHost::snapshot),
     )
 }
+
+/// # Safety
+/// `h` is null or came from [`bt_addon_host_new`] and was not freed.
+/// `p` is null or a text that ends with a NUL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_command(
     h: *const BtAddonHost,
@@ -61,17 +75,27 @@ pub unsafe extern "C" fn bt_addon_host_command(
         _ => host::invalid("Invalid host or command JSON"),
     })
 }
+
+/// # Safety
+/// `p` is null or came from one of the functions here, and was not freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_string_free(p: *mut c_char) {
     if !p.is_null() {
         drop(unsafe { CString::from_raw(p) });
     }
 }
+
+/// # Safety
+/// `h` is null or came from [`bt_addon_host_new`] and was not freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_shutdown(h: *mut BtAddonHost, timeout_ms: u32) -> bool {
     unsafe { h.as_ref() }
         .is_some_and(|host| host.shutdown(std::time::Duration::from_millis(u64::from(timeout_ms))))
 }
+
+/// # Safety
+/// `h` is null or came from [`bt_addon_host_new`] and was not freed.
+/// No other call that uses `h` is still running.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bt_addon_host_free(h: *mut BtAddonHost) {
     if !h.is_null() {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
@@ -444,8 +444,9 @@ impl Preferences {
         Self { directory }
     }
 
-    /// Use the same injected app data root as the add-on manager and capture sources.
-    pub(crate) fn in_data_root(root: impl AsRef<Path>) -> Self {
+    /// Those of another app data root than the user's.
+    #[cfg(test)]
+    pub(crate) fn in_data_root(root: impl AsRef<std::path::Path>) -> Self {
         Self {
             directory: DataPaths::new(root.as_ref().to_path_buf())
                 .ok()

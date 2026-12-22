@@ -2485,7 +2485,7 @@ impl CaptureUi {
 
     fn visible_guides(&self, rect: Rect, settings: &SessionSettings) -> waveform::TimelineGuides {
         waveform::timeline_guides(
-            self.peak_frames.clone(), self.timeline.sample_rate, u32::from(settings.seconds_interval),
+            self.peak_frames.clone(), self.timeline.sample_rate, settings.seconds_interval,
             &self.timeline.bar_markers, settings.show_bar_lines, settings.show_seconds_lines,
             settings.panel_transparency < 100, &self.display_policy(rect),
         )
@@ -3700,6 +3700,7 @@ fn paint_flag(painter: &egui::Painter, rect: Rect, fraction: f32, direction: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::surround::read_wav;
 
     #[test]
     fn space_toggles_once_per_press_and_only_without_modifiers() {
@@ -4275,17 +4276,7 @@ mod tests {
             // The clip name a DAW shows carries the host tempo the clip was taken at.
             let name = saved.paths[0].file_name().unwrap().to_string_lossy().into_owned();
             assert!(name.starts_with("Backtracking_") && name.contains("s_120bpm"), "{name}");
-            let wav = std::fs::read(&saved.paths[0]).unwrap();
-            assert_eq!(
-                u16::from_le_bytes(wav[22..24].try_into().unwrap()),
-                channels
-            );
-            let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
-            let samples: Vec<_> = wav[data..]
-                .chunks_exact(4)
-                .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-                .collect();
-            assert_eq!(samples, expected);
+            assert_eq!(read_wav(&saved.paths[0]), (channels, expected));
         }
         std::fs::remove_dir_all(output).unwrap();
     }
@@ -4311,14 +4302,9 @@ mod tests {
         }
         .write()
         .unwrap();
-        let wav = std::fs::read(&saved.paths[0]).unwrap();
-        let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
-        let samples: Vec<_> = wav[data..]
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-            .collect();
         // Silent at both flags, full level between the ramps.
-        assert_eq!(samples, [0.0, 0.25, 0.5, 0.5, 0.375, 0.25, 0.125, 0.0]);
+        let samples = vec![0.0, 0.25, 0.5, 0.5, 0.375, 0.25, 0.125, 0.0];
+        assert_eq!(read_wav(&saved.paths[0]), (1, samples));
         std::fs::remove_dir_all(output).unwrap();
     }
 

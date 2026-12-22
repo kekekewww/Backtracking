@@ -203,7 +203,12 @@ mod tests {
     fn malformed_and_extreme_geometry_is_bounded_and_stays_inside_the_plot() {
         assert_eq!(waveform_geometry(&[], &[], 0..100), WaveformGeometry::Empty);
         assert_eq!(waveform_geometry(&[0.0], &[0.0], 4..4), WaveformGeometry::Empty);
-        assert_eq!(waveform_geometry(&[0.0], &[0.0], 9..1), WaveformGeometry::Empty);
+        #[allow(clippy::reversed_empty_ranges)] // Ends before it starts.
+        let reversed = 9..1;
+        assert_eq!(
+            waveform_geometry(&[0.0], &[0.0], reversed),
+            WaveformGeometry::Empty
+        );
         let oversized = vec![0.0; MAX_WAVEFORM_BINS + 1];
         assert_eq!(waveform_geometry(&oversized, &oversized, 0..u64::MAX), WaveformGeometry::Empty);
 

@@ -477,6 +477,8 @@ fn route_samples(
     }
 }
 type WaveformBuffers<'a> = (&'a mut [f32], &'a mut [f32]);
+/// The frames held, those that were drawn, the sample rate and the bar lines among them.
+type RenderedWaveforms = (Range<u64>, Range<u64>, u32, Vec<u64>);
 
 pub(crate) struct EditSnapshot {
     /// The lanes of one frozen view. They share the capture's pages.
@@ -501,6 +503,7 @@ enum CaptureCommand {
     Resume,
     Clear,
     UndoClear,
+    #[cfg(test)]
     Snapshot {
         selection: Option<Range<u64>>,
         reply: mpsc::SyncSender<Option<Arc<[FrozenTrack]>>>,
@@ -534,7 +537,6 @@ struct SourceStatus {
     groups: Vec<Vec<LaneGroup>>,
     shown_groups: Vec<Option<String>>,
     effective_retention_seconds: Option<f64>,
-    history_budget_samples: usize,
     lanes: Vec<usize>,
 }
 
@@ -590,7 +592,6 @@ impl SourceStatus {
             shown_groups: state.current_shown_groups(),
             effective_retention_seconds: capture
                 .map(|capture| capture.effective_retention_seconds()),
-            history_budget_samples: state.history_budget_samples,
             lanes: state.active_lanes(),
         }
     }
@@ -631,6 +632,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
+    #[cfg(test)]
     pub(crate) fn new() -> io::Result<Self> {
         Self::create(None)
     }
@@ -660,7 +662,6 @@ impl Controller {
         }
         let mut session = CaptureSession::with_wake(wake);
         session.addons = addons.clone();
-        let history_budget_samples = session.history_budget_samples;
         let state = Arc::new(Mutex::new(session));
         let ui = Arc::new(UiLink {
             repaint: OnceLock::new(),
@@ -680,7 +681,6 @@ impl Controller {
             retain_silence: false,
             source_status: SourceStatus {
                 paused: true,
-                history_budget_samples,
                 ..SourceStatus::default()
             },
             state,
@@ -766,10 +766,6 @@ impl Controller {
         self.request(CaptureCommand::SetShownGroups(choices));
     }
 
-    pub(crate) fn shown_groups(&self) -> &SourceGroupChoices {
-        &self.shown_groups
-    }
-
     pub(crate) fn lane_groups(&self, lane: usize) -> &[LaneGroup] {
         self.source_status
             .groups
@@ -814,7 +810,6 @@ impl Controller {
 
     /// Returns the newest completed mask for the displayed generation. Freezing
     /// pages and building cold channel peaks both happen on the activity worker.
-    #[allow(dead_code)] // Used by the wide-lane row filter in the next UI wave.
     pub(crate) fn try_active_channels(&self, lane: usize) -> Option<u64> {
         if self.track_channels(lane)? <= 2 {
             return Some(0);
@@ -968,8 +963,7 @@ impl Controller {
         self.request_snapshots(selection).recv().ok().flatten()
     }
 
-    /// Asks the capture worker to pin the audio as it is now. Receiving its result
-    /// is optional and must be polled, rather than waited for, from the UI thread.
+    #[cfg(test)]
     pub(crate) fn request_snapshots(
         &self,
         selection: Option<Range<u64>>,
@@ -982,8 +976,9 @@ impl Controller {
         result
     }
 
-    /// Pins both audio lanes and the complete matching bar history in one
-    /// worker transaction, independently of the last visible waveform zoom.
+    /// Asks the capture worker to pin every lane and the complete matching bar history in one
+    /// transaction, independently of the last visible waveform zoom. The UI thread polls for
+    /// the result and does not wait for it.
     pub(crate) fn request_edit_snapshot(&self) -> mpsc::Receiver<Option<EditSnapshot>> {
         let (reply, result) = mpsc::sync_channel(1);
         let _ = self.commands.send(Request {
@@ -1006,10 +1001,6 @@ impl Controller {
 
     pub(crate) fn effective_retention_seconds(&self) -> Option<f64> {
         self.source_status.effective_retention_seconds
-    }
-
-    pub(crate) fn history_budget_samples(&self) -> usize {
-        self.source_status.history_budget_samples
     }
 
     /// `try_render_rows` for native channels only, as the tests ask for them.
@@ -1125,7 +1116,7 @@ impl Controller {
         views: &[(usize, WaveformView)],
         zoom: Option<Range<u64>>,
         traces: &mut [WaveformBuffers<'_>],
-    ) -> (Range<u64>, Range<u64>, u32, Vec<u64>) {
+    ) -> RenderedWaveforms {
         let state = lock(&self.state);
         Self::render_waveforms_from(&state, views, zoom, traces)
     }
@@ -1137,7 +1128,7 @@ impl Controller {
         views: &[(usize, WaveformView)],
         zoom: Option<Range<u64>>,
         traces: &mut [WaveformBuffers<'_>],
-    ) -> Option<(Range<u64>, Range<u64>, u32, Vec<u64>)> {
+    ) -> Option<RenderedWaveforms> {
         let state = try_lock(&self.state)?;
         Some(Self::render_waveforms_from(&state, views, zoom, traces))
     }
@@ -1147,7 +1138,7 @@ impl Controller {
         views: &[(usize, WaveformView)],
         zoom: Option<Range<u64>>,
         traces: &mut [WaveformBuffers<'_>],
-    ) -> (Range<u64>, Range<u64>, u32, Vec<u64>) {
+    ) -> RenderedWaveforms {
         let rate = state.shape.as_ref().map_or(COMMON_RATE, |shape| shape.0);
         let Some(capture) = state.capture.as_ref().map(SynchronizedCapture::capture) else {
             for (minimum, maximum) in traces {
@@ -1438,6 +1429,7 @@ impl CaptureSession {
                         CaptureCommand::Resume => state.resume(),
                         CaptureCommand::Clear => state.clear(),
                         CaptureCommand::UndoClear => state.undo_clear(),
+                        #[cfg(test)]
                         CaptureCommand::Snapshot { selection, reply } => {
                             state.poll();
                             let _ = reply.send(state.snapshots(selection));
@@ -3267,21 +3259,22 @@ mod tests {
         description.revision = 2;
         description.addons[0].sources[0].groups.as_mut().unwrap()[0].positioned = true;
         session.apply_addon_snapshot(Arc::new(description.clone()));
-        session.positions[0].audio_packet(1_000_000_000, 100, 1000, 1000, 0..100);
+        record_at(&mut session, 1_000_000);
         let mut message = AddonPositions {
             sequence: 1,
             addon_id: "test.addon".into(),
             source_id: "main".into(),
-            time: 1_010_000_000,
+            time: 1_100_000,
             channels: vec![ChannelPosition::new(2, -0.5, 0.5, 0.0)],
         };
         session.receive_positions(&message);
-        message.time = 2_010_000_000;
+        assert_eq!(session.positions[0].freeze().len(), 1);
+        message.time = 2_100_000;
         session.receive_positions(&message);
         description.revision = 3;
         description.addons[0].sources[0].groups.as_mut().unwrap()[0].channels[2] = "Renamed".into();
         session.apply_addon_snapshot(Arc::new(description.clone()));
-        session.positions[0].audio_packet(2_000_000_000, 100, 1000, 1000, 0..200);
+        record_at(&mut session, 2_000_000);
         assert_eq!(
             session.positions[0].freeze().len(),
             2,
@@ -3291,7 +3284,7 @@ mod tests {
         description.revision = 4;
         description.addons[0].sources[0].groups.as_mut().unwrap()[0].positioned = false;
         session.apply_addon_snapshot(Arc::new(description));
-        message.time = 2_020_000_000;
+        message.time = 2_150_000;
         session.receive_positions(&message);
         assert_eq!(session.positions[0].freeze().len(), 2);
         assert_eq!(frozen.len(), 2);
@@ -3306,18 +3299,23 @@ mod tests {
     #[test]
     fn a_clear_is_undone_with_all_that_belongs_to_the_audio() {
         let mut session = retained_addon_session();
-        session.positions[0].audio_packet(1_000_000_000, 10, 48_000, 48_000, 0..10);
+        let mut description = addon_fixture(AddonState::Running);
+        description.revision = 2;
+        description.addons[0].sources[0].groups.as_mut().unwrap()[0].positioned = true;
+        session.apply_addon_snapshot(Arc::new(description));
+        record_at(&mut session, 1_000_000);
         session.receive_positions(&AddonPositions {
             sequence: 1,
             addon_id: "test.addon".into(),
             source_id: "main".into(),
-            time: 1_000_000_000,
+            time: 1_100_000,
             channels: vec![backtracking_addon::protocol::ChannelPosition::new(
                 2, -0.5, 0.5, 0.0,
             )],
         });
         let (samples, positions) = (retained_samples(&session), session.positions[0].freeze());
         let (generation, held) = (session.generation, session.positions[0].freeze().len());
+        assert_eq!(held, 1);
 
         session.clear();
         assert_ne!(session.generation, generation);
@@ -3416,6 +3414,15 @@ mod tests {
             .push_native_interleaved_with_markers(0, &[0.5; 80], false, &[])
             .unwrap();
         session
+    }
+
+    /// Ten more frames of both lanes arrive, which start at `time`.
+    fn record_at(session: &mut CaptureSession, time: u64) {
+        let capture = session.capture.as_mut().unwrap();
+        capture
+            .push_native_interleaved_with_markers(time, &[0.5; 80], false, &[])
+            .unwrap();
+        session.drain(false);
     }
 
     fn retained_samples(session: &CaptureSession) -> [Vec<f32>; 2] {
@@ -3874,7 +3881,10 @@ mod tests {
             [a.clone(), c.clone()]
         );
         // Two lanes, B off, as version 0.2.1 stored them: one lane.
-        assert_eq!(compact_sources(vec![a.clone(), None]), [a.clone()]);
+        assert_eq!(
+            compact_sources(vec![a.clone(), None]),
+            std::slice::from_ref(&a)
+        );
         assert_eq!(
             compact_sources(vec![None, b.clone(), c.clone()]),
             [b.clone(), c]
@@ -4513,7 +4523,7 @@ mod tests {
             let mut capture =
                 SynchronizedCapture::new(10, 1, Some(1), DurationChoice::Seconds20).unwrap();
             capture
-                .push_native_interleaved_with_markers(0, &vec![0.25, -0.5].repeat(6), false, &[1])
+                .push_native_interleaved_with_markers(0, &[0.25, -0.5].repeat(6), false, &[1])
                 .unwrap();
             session.capture = Some(capture);
         }

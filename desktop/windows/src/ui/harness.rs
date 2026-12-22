@@ -1857,7 +1857,7 @@ mod tests {
                 Step::Key(bare(Key::F6)),
                 Step::Key(Binding::RightCtrlTap),
                 Step::Key(Binding::Chord {
-                    key: Key::KeyLeftOf1,
+                    key: Key::LeftOf1,
                     modifiers: Modifiers {
                         alt: true,
                         ..Modifiers::NONE

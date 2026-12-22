@@ -13,14 +13,14 @@ fn main() {
     };
     let (mut samples, mut markers) = (Vec::new(), Vec::new());
     while Instant::now() < until {
-        if let Some(p) = r.packet(&mut samples, &mut markers).unwrap() {
-            if samples.iter().any(|n| n.abs() > 0.001) {
-                println!(
-                    "{} Hz, {} frames, {} channels",
-                    p.sample_rate, p.frames, r.info.channels
-                );
-                return;
-            }
+        if let Some(p) = r.packet(&mut samples, &mut markers).unwrap()
+            && samples.iter().any(|n| n.abs() > 0.001)
+        {
+            println!(
+                "{} Hz, {} frames, {} channels",
+                p.sample_rate, p.frames, r.info.channels
+            );
+            return;
         }
         std::thread::sleep(Duration::from_millis(5));
     }

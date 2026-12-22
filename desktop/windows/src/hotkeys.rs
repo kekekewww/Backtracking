@@ -99,7 +99,7 @@ impl Action {
         match self {
             Self::SaveSnapshotGlobal => &[Binding::Chord {
                 modifiers: Modifiers::ALT,
-                key: Key::KeyLeftOf1,
+                key: Key::LeftOf1,
             }],
             Self::ToggleCapture => TOGGLE_CAPTURE,
             Self::Clear => CLEAR,
@@ -264,7 +264,7 @@ pub(crate) enum Key {
     Period = win::VK_OEM_PERIOD.0,
     Slash = win::VK_OEM_2.0,
     #[serde(rename = "key-left-of-1")]
-    KeyLeftOf1 = 0x100,
+    LeftOf1 = 0x100,
 }
 
 impl Key {
@@ -285,7 +285,7 @@ impl Key {
                     | Self::Comma
                     | Self::Period
                     | Self::Slash
-                    | Self::KeyLeftOf1
+                    | Self::LeftOf1
             )
     }
 }
@@ -319,7 +319,7 @@ impl fmt::Display for Key {
             Self::Comma => ",",
             Self::Period => ".",
             Self::Slash => "/",
-            Self::KeyLeftOf1 => "key left of 1",
+            Self::LeftOf1 => "key left of 1",
             key => {
                 let code = key as u16;
                 if (win::VK_F1.0..=win::VK_F24.0).contains(&code) {
@@ -418,7 +418,7 @@ impl Binding {
         let key = match key {
             // RegisterHotKey reserves F12 for the debugger.
             Key::F12 => return Err(BindingError::UnsupportedGlobalKey(key)),
-            Key::KeyLeftOf1 => GlobalKey::ScanCode(LEFT_OF_1_SCAN_CODE),
+            Key::LeftOf1 => GlobalKey::ScanCode(LEFT_OF_1_SCAN_CODE),
             _ => GlobalKey::VirtualKey(u32::from(key as u16)),
         };
         Ok(GlobalBinding {
@@ -758,7 +758,7 @@ mod tests {
     fn defaults_match_the_existing_shortcuts() {
         let model = Hotkeys::defaults();
         let expected: &[(Action, &[Binding])] = &[
-            (Action::SaveSnapshotGlobal, &[chord(ALT, Key::KeyLeftOf1)]),
+            (Action::SaveSnapshotGlobal, &[chord(ALT, Key::LeftOf1)]),
             (Action::ToggleCapture, &[bare(Key::Space)]),
             (Action::Clear, &[bare(Key::Delete)]),
             (Action::UndoClear, &[chord(CTRL, Key::Z)]),
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(model.find(Scope::Window, Modifiers::NONE, Key::O), None);
         assert_eq!(model.find(Scope::Global, CTRL, Key::O), None);
         assert_eq!(
-            model.find(Scope::Global, ALT, Key::KeyLeftOf1),
+            model.find(Scope::Global, ALT, Key::LeftOf1),
             Some(Action::SaveSnapshotGlobal)
         );
         assert_eq!(
@@ -852,7 +852,7 @@ mod tests {
             assert_eq!(model.check_binding(action, binding), Err(error));
             assert_eq!(model.set(action, &[binding]), Err(error));
         }
-        assert_eq!(model.bindings(action), &[chord(ALT, Key::KeyLeftOf1)]);
+        assert_eq!(model.bindings(action), &[chord(ALT, Key::LeftOf1)]);
         for modifiers in [
             CTRL,
             ALT,
@@ -878,7 +878,7 @@ mod tests {
             Key::Digit0,
             Key::Slash,
             Key::Equals,
-            Key::KeyLeftOf1,
+            Key::LeftOf1,
         ] {
             assert_eq!(
                 chord(ctrl_alt, key).to_win32(),
@@ -1317,7 +1317,7 @@ mod tests {
         let model = Hotkeys::from_json(document).unwrap();
         assert_eq!(
             model.bindings(Action::SaveSnapshotGlobal),
-            &[chord(ALT, Key::KeyLeftOf1)]
+            &[chord(ALT, Key::LeftOf1)]
         );
         assert_eq!(model.bindings(Action::CancelSelection), &[bare(Key::F6)]);
     }
@@ -1325,7 +1325,7 @@ mod tests {
     #[test]
     fn display_uses_english_modifiers_key_names_and_symbols() {
         for (binding, expected) in [
-            (chord(ALT, Key::KeyLeftOf1), "Alt + key left of 1"),
+            (chord(ALT, Key::LeftOf1), "Alt + key left of 1"),
             (
                 chord(
                     Modifiers {

@@ -5,8 +5,6 @@ pub(super) type RenderedRange = (Range<u64>, Range<u64>, u32, Vec<u64>, u64);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChannelWaveform {
     Native(usize),
-    // W3-A constructs these rows when the window displays a wide lane.
-    #[cfg_attr(not(test), allow(dead_code))]
     Pair(
         backtracking_core::waveform::PairGroup,
         backtracking_core::waveform::PairSide,

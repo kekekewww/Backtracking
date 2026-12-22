@@ -81,8 +81,11 @@ fn assert_matches_golden(actual: &str, golden: &str) {
     assert_eq!(actual.len(), golden.len(), "number of lines");
 }
 
+/// A name, the lowest and highest value of each column, and the frames that they show.
+type WaveformCase = (&'static str, Vec<f32>, Vec<f32>, Range<u64>);
+
 /// An overview, an overview with a gap, a sample path, a sample with no neighbour, and nothing.
-fn waveform_cases() -> Vec<(&'static str, Vec<f32>, Vec<f32>, Range<u64>)> {
+fn waveform_cases() -> Vec<WaveformCase> {
     vec![
         ("envelope", vec![-0.8, -0.2, -0.5], vec![0.4, 0.9, 0.6], 100..1_100),
         ("envelope_gap", vec![-0.4, -0.1, f32::NAN, -0.5, -0.2], vec![0.1, 0.5, f32::NAN, 0.2, 0.4], 0..100),
