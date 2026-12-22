@@ -41,9 +41,10 @@ impl Preview {
         Self::with_lane_positions(lanes, frames, model, force_mono, fades, positions)
     }
 
-    /// Like [`Preview::with_positions`] for 1 to [`crate::MAX_LANES`] lanes, mixed into one
-    /// stereo preview. `positions[i]`, where given, moves the objects of lane `i`; a lane past
-    /// the end of `positions` has none. Every lane must hold the selection at one sample rate.
+    /// Like [`Preview::with_positions`] for any number of lanes, mixed into one stereo preview.
+    /// One track can be in more than one of them, each with other channels of it.
+    /// `positions[i]`, where given, moves the objects of lane `i`; a lane past the end of
+    /// `positions` has none. Every lane must hold the selection at one sample rate.
     pub fn with_lane_positions(
         lanes: &[PreviewLane<'_>],
         frames: Range<u64>,
@@ -52,7 +53,7 @@ impl Preview {
         fades: Fades,
         positions: &[Option<&crate::FrozenPositionTrack>],
     ) -> Option<Self> {
-        if lanes.is_empty() || lanes.len() > crate::MAX_LANES {
+        if lanes.is_empty() {
             return None;
         }
         let mut sources = Vec::new();
@@ -170,7 +171,7 @@ impl WideLane {
             .is_some_and(|tracks| tracks.iter().any(|keys| !keys.is_empty()));
         let model = match model {
             Some(model) => Some(Arc::clone(model)),
-            None if has_positions => Some(Arc::new(HeadModel::new(lane.track.sample_rate()).ok()?)),
+            None if has_positions => Some(HeadModel::shared(lane.track.sample_rate()).ok()?),
             None => None,
         };
         let render = if let Some(model) = model {

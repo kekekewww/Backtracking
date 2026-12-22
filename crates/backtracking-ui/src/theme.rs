@@ -21,6 +21,16 @@ pub fn muted_accent(color: Color32) -> Color32 {
     Color32::from_rgb(color.r() / 3, color.g() / 3, color.b() / 3)
 }
 
+/// Marks what is chosen in the accent colour, in every window and every open list of `ctx`.
+pub fn apply_accent(ctx: &egui::Context, accent: Color32) {
+    ctx.global_style_mut(|style| {
+        style.visuals.selection.bg_fill = muted_accent(accent);
+        style.visuals.selection.stroke.color = Color32::WHITE;
+        style.visuals.widgets.active.bg_stroke.color = accent;
+        style.visuals.hyperlink_color = accent;
+    });
+}
+
 /// The colour of the selected part of the waveform: the complement of the accent, or white
 /// when no channel of the complement differs from the accent by at least `contrast`.
 pub fn selected_waveform_color(accent: Color32, contrast: u8) -> Color32 {
@@ -591,6 +601,27 @@ mod tests {
             ([255, 255, 255], [85, 85, 85]),
         ] {
             assert_eq!(muted_accent(accent_color(accent)), accent_color(muted));
+        }
+    }
+
+    #[test]
+    fn a_new_accent_reaches_the_lists_that_open_later() {
+        let ctx = egui::Context::default();
+        for accent in [[103, 231, 181], [255, 128, 0]].map(accent_color) {
+            apply_accent(&ctx, accent);
+            let mut fill = None;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::Popup::new(
+                    egui::Id::unique("list"),
+                    ui.ctx().clone(),
+                    ui.max_rect(),
+                    ui.layer_id(),
+                )
+                .open(true)
+                .show(|ui| fill = Some(ui.visuals().selection.bg_fill));
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(fill, Some(muted_accent(accent)));
         }
     }
 

@@ -84,7 +84,7 @@ You can try this in a browser, with nothing to install: [open the live demo](htt
 - **Plug-in to desktop.** Tick **Send to Backtracking desktop** in a plug-in instance and the desktop app lists that track as a source.
 - **More than one recorder.** **New capture window** opens extra desktop recorders, each with its own source.
 - **AI agents.** In the desktop apps, the [Backtracking Agent](addons/backtracking-agent/README.md) add-on lets Claude Code, Claude Desktop or another MCP client pause and start recording, select, save files and change sources, once you allow it on the **Add-ons** page.
-- **WAV the way you need it.** 44.1, 48 or 96 kHz, in 16-bit PCM, 24-bit PCM or 32-bit float. The default is 48 kHz, 32-bit float.
+- **WAV the way you need it.** 44.1 to 192 kHz, in 16-bit PCM, 24-bit PCM or 32-bit float. The default is 48 kHz, 32-bit float.
 - **Readable levels.** The live meter shows dBFS, VU or momentary LUFS, and the waveform can be merged or split into L/R.
 - **Color by frequency.** **Waveform color: By frequency** colors the waveform from its low to its high frequencies, red to blue by default, in colors you can change.
 - **Your look.** Accent color, border width, background transparency, and whether the app name, meters and capture status mark are shown.

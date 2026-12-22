@@ -11,6 +11,8 @@ mod positions_ffi;
 mod preview;
 mod preview_ffi;
 mod queue;
+pub mod rows;
+mod rows_ffi;
 mod sender;
 pub mod spatial;
 mod synchronized;

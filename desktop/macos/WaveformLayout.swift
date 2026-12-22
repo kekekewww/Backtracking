@@ -113,6 +113,9 @@ enum RowIdentity: Hashable, Sendable {
         }
     }
 
+    /// The row as the core counts it.
+    var core: BtRow { BtRow(lane: UInt32(lane), view: viewCode) }
+
     var isPair: Bool {
         if case .pair = self { return true }
         return false
@@ -176,19 +179,10 @@ struct ChannelActivityTracker: Equatable, Sendable {
 
     /// Returns the 0-based channel indices to display below the L/R pair.
     /// `activeMask == nil` means show all channels (hiding disabled or add-on/sender source).
-    /// When hiding is enabled and no channel other than FL/FR/L/R is active, returns `[]` so only
-    /// the L/R pair is displayed.
     static func shownChannels(width: Int, labels: [String], activeMask: UInt64?) -> [Int] {
-        guard let mask = activeMask else { return Array(0..<width) }
-        func isActive(_ ch: Int) -> Bool { ch < 64 && (mask & (1 << UInt64(ch))) != 0 }
-        func isFront(_ ch: Int) -> Bool {
-            guard labels.indices.contains(ch) else { return false }
-            let lbl = labels[ch]
-            return lbl == "FL" || lbl == "FR" || lbl == "L" || lbl == "R"
-        }
-        let hasNonFront = (0..<width).contains { isActive($0) && !isFront($0) }
-        guard hasNonFront else { return [] }
-        return (0..<width).filter(isActive)
+        guard let activeMask else { return Array(0..<width) }
+        let shown = labels.joined(separator: "\t").withCString { bt_channels_on_show($0, UInt32(width), activeMask) }
+        return (0..<min(width, 64)).filter { shown & (1 << UInt64($0)) != 0 }
     }
 }
 

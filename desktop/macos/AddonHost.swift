@@ -195,51 +195,6 @@ struct AddonSource: Codable, Equatable {
         guard let groups, !groups.isEmpty else { return [] }
         return groups.flatMap(\.channels)
     }
-
-    var hasPositionedGroup: Bool {
-        groups?.contains(where: \.positioned) ?? false
-    }
-
-    func channelRange(of groupID: String) -> Range<Int>? {
-        guard let groups else { return nil }
-        var offset = 0
-        for group in groups {
-            let end = offset + group.channels.count
-            if group.id == groupID {
-                return offset..<end
-            }
-            offset = end
-        }
-        return nil
-    }
-
-    var firstNonPositionedGroup: (group: AddonChannelGroup, range: Range<Int>)? {
-        guard let groups else { return nil }
-        var offset = 0
-        for group in groups {
-            let end = offset + group.channels.count
-            if !group.positioned {
-                return (group, offset..<end)
-            }
-            offset = end
-        }
-        return nil
-    }
-
-    func resolvedShownGroup(preferredID: String?) -> (group: AddonChannelGroup, range: Range<Int>)? {
-        guard let groups, !groups.isEmpty else { return nil }
-        if let preferredID {
-            var offset = 0
-            for group in groups {
-                let end = offset + group.channels.count
-                if group.id == preferredID {
-                    return (group, offset..<end)
-                }
-                offset = end
-            }
-        }
-        return (groups[0], 0..<groups[0].channels.count)
-    }
 }
 
 struct AddonChoiceOption: Codable, Equatable {

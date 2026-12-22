@@ -7,12 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use backtracking_addon::package;
-use backtracking_core::{ChannelRoute, Fades, PositionKey, TakeLabel, WavExportProfile};
+use backtracking_core::rows::{Clip, ClipLane, RowChoice};
+use backtracking_core::{ChannelRoute, Fades, PositionKey, WavExportProfile};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
 use crate::addons::{AddonHandle, AddonManager, AddonReply, AddonState};
-use crate::clip_export::{ExportOptions, RowExport, export_rows};
+use crate::clip_export;
 use crate::controller::{CaptureSource, Controller, EditSnapshot, SourceSettings};
 use crate::preferences::WideExportMode;
 
@@ -383,29 +384,30 @@ fn test_tone_child() {
         .expect("frozen snapshot includes the group on show");
     assert_eq!(group.channels, 0..6);
     assert_eq!(group.labels, ["L", "R", "C", "LFE", "Ls", "Rs"]);
-    let options = ExportOptions {
-        groups: vec![Some(group.clone()), None],
-        wide_mode: WideExportMode::MonoFiles,
-        addons: Some(handle.clone()),
-    };
     // The whole lane, as the window writes it: every channel and the pair.
-    let files = export_rows(
+    let clip = Clip {
+        lanes: vec![ClipLane {
+            lane: 0,
+            name: "",
+            track: &snapshot.snapshots[0],
+            route: ChannelRoute::Merged,
+            groups: &snapshot.groups[0],
+            shown: snapshot.shown_groups[0].as_deref(),
+            rows: Some(RowChoice::default()),
+            hides_silent: false,
+            positions: None,
+        }],
+        frames: visible.clone(),
+        fades: Fades::NONE,
+        force_mono: false,
+        pair_binaural: false,
+    };
+    let files = clip_export::write(
+        &clip,
         &root.join("exports"),
-        &snapshot.snapshots,
-        (visible.start - range.start) as usize..(visible.end - range.start) as usize,
-        Fades::NONE,
         WavExportProfile::default(),
-        &[ChannelRoute::Merged],
-        false,
-        &[TakeLabel::default()],
-        &options,
-        &[
-            RowExport {
-                pair: true,
-                ..RowExport::default()
-            },
-            RowExport::default(),
-        ],
+        WideExportMode::MonoFiles,
+        Some(&handle),
     )
     .unwrap()
     .paths;

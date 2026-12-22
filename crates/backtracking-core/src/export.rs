@@ -152,6 +152,9 @@ pub enum WavSampleFormat {
 }
 
 impl WavSampleFormat {
+    /// Every encoding, in the order the lists show them.
+    pub const ALL: [Self; 3] = [Self::Pcm16, Self::Pcm24, Self::Float32];
+
     pub const fn bits_per_sample(self) -> u16 {
         match self {
             Self::Pcm16 => 16,
@@ -194,7 +197,9 @@ pub struct WavExportProfile {
 }
 
 impl WavExportProfile {
-    pub const SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
+    /// Every rate a WAV file can have, in the order the lists show them. The desktop apps and
+    /// the plug-in all take theirs from here.
+    pub const SAMPLE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 }
 
 impl Default for WavExportProfile {
@@ -328,7 +333,7 @@ impl<'p> WavFile<'p> {
         if !WavExportProfile::SAMPLE_RATES.contains(&profile.sample_rate) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected an export rate of 44,100, 48,000 or 96,000 Hz",
+                "expected one of the export sample rates",
             ));
         }
 
@@ -640,9 +645,14 @@ impl TakeLabel {
         }
     }
 
-    /// Stems for successive attempts to claim the files of one take.
-    pub fn stems(&self, frames: usize, sample_rate: u32) -> impl Iterator<Item = String> + '_ {
-        let take = dated_take(clip_seconds(frames, sample_rate), None);
+    /// Stems for successive attempts to claim the files of one take, played at `tempo_bpm`.
+    pub fn stems(
+        &self,
+        frames: usize,
+        sample_rate: u32,
+        tempo_bpm: Option<f64>,
+    ) -> impl Iterator<Item = String> + '_ {
+        let take = dated_take(clip_seconds(frames, sample_rate), tempo_bpm);
         (1..=u32::MAX).map(move |attempt| self.file_stem(&take, attempt))
     }
 
@@ -2985,6 +2995,9 @@ mod tests {
             (48_000, 44_100),
             (96_000, 44_100),
             (44_100, 96_000),
+            (48_000, 88_200),
+            (44_100, 176_400),
+            (96_000, 192_000),
             (8_000, 48_000),
             (192_000, 44_100),
             (400_000, 44_100),
@@ -3068,11 +3081,21 @@ mod tests {
 
     #[test]
     fn a_converted_tone_stays_clean() {
-        for (source_rate, target_rate) in [(44_100, 48_000), (48_000, 44_100), (96_000, 44_100)] {
+        // Going far up leaves room for the tone's image above half the source rate, where nobody
+        // hears it.
+        for (source_rate, target_rate, limit) in [
+            (44_100, 48_000, -95.0),
+            (48_000, 44_100, -95.0),
+            (96_000, 44_100, -95.0),
+            (192_000, 176_400, -95.0),
+            (48_000, 88_200, -90.0),
+            (48_000, 96_000, -90.0),
+            (44_100, 192_000, -90.0),
+        ] {
             for hertz in [1_000.0, 5_000.0, 10_000.0, 15_000.0] {
                 let error = conversion_error(source_rate, target_rate, hertz);
                 assert!(
-                    error < -95.0,
+                    error < limit,
                     "{source_rate} Hz to {target_rate} Hz at {hertz} Hz: {error:.1} dB"
                 );
             }

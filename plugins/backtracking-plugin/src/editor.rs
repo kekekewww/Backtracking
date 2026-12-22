@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use backtracking_core::{
     AutoResumeDelay, ChannelRoute, DurationChoice, Fades, FrozenTrack, MeterReadings, Preview,
-    WavExportProfile, cleanup,
+    WavExportProfile, WavSampleFormat, cleanup,
     spatial::HeadModel,
     waveform,
     waveform::{PairSide, PreviewLane},
@@ -23,16 +23,16 @@ use backtracking_ui::stack::{self, LaneBox};
 use backtracking_ui::text::{Language, LanguageChoice, tr, tr_with};
 use backtracking_ui::{
     CENTER_LINE, FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, PLOT_BACKGROUND,
-    RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS,
-    WAV_SAMPLE_RATES, WHEEL_TURN, accent_color, auto_resume_label, cleanup_age_label,
-    configure_options_style,
+    RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WHEEL_TURN,
+    accent_color, apply_accent, auto_resume_label, cleanup_age_label, configure_options_style,
     dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
     icon_button, meter_number, muted_accent, next_step, options_choice, options_control_width,
     options_field, options_group_heading, options_heading_text, options_list,
     options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
     paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
     paint_waveform_trace, selected_waveform_color, short_history_note, status_led, status_line,
-    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_turns, wide_export_label,
+    trace_bin, waiting_text, wav_format_label, wav_rate_label, waveform_press, wheel_turns,
+    wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -244,8 +244,6 @@ pub struct CaptureUi {
     scroll_zones: Vec<Rect>,
     /// Whether the waveform is drawn alone, without its labels and margins' furniture.
     waveform_only: bool,
-    /// Made the first time a binaural preview needs it.
-    head_model: Option<Arc<HeadModel>>,
     /// The colors read for the rows on screen, while the waveform is colored by frequency.
     waveform_colors: WaveformColors,
     /// Keeps a Chinese, Japanese or Korean input method from swallowing Space and the other keys.
@@ -833,7 +831,11 @@ impl NiceEguiApp for CaptureUi {
         self.waveform_only = settings.show_waveform_only;
         let mut paused = self.session.is_paused();
         self.refresh_waveform(paused, settings.waveform_layout);
-        ui.visuals_mut().selection.bg_fill = muted_accent(accent_color(settings.accent));
+        let shown_accent = self.displayed_settings.as_ref().map(|shown| shown.accent);
+        if shown_accent != Some(settings.accent) {
+            apply_accent(ui.ctx(), accent_color(settings.accent));
+            ui.reset_style();
+        }
 
         if ui.input(|input| input.pointer.any_pressed()) {
             self.session.mark_interaction();
@@ -1075,7 +1077,6 @@ impl CaptureUi {
             wheel_sideways: false,
             scroll_zones: Vec::new(),
             waveform_only: false,
-            head_model: None,
             #[cfg(target_os = "windows")]
             input_method: win_ime::InputMethod::default(),
         }
@@ -1780,7 +1781,7 @@ impl CaptureUi {
         // Keep the Capture page's L/R render ready for a bus with a different layout.
         let binaural = editing.timeline.wide.is_some() && settings.pair_render.binaural();
         let model = if binaural {
-            let Some(model) = self.head_model(editing.timeline.sample_rate) else {
+            let Ok(model) = HeadModel::shared(editing.timeline.sample_rate) else {
                 self.message = tr("The selected audio is unavailable.").into();
                 return;
             };
@@ -2452,20 +2453,6 @@ impl CaptureUi {
                 .scroll_zones
                 .first()
                 .is_some_and(|track| track.contains(position))
-    }
-
-    /// The head model for a binaural preview at `rate`, made the first time it is needed.
-    fn head_model(&mut self, rate: u32) -> Option<Arc<HeadModel>> {
-        if let Some(model) = self
-            .head_model
-            .as_ref()
-            .filter(|model| model.sample_rate() == rate)
-        {
-            return Some(Arc::clone(model));
-        }
-        let model = Arc::new(HeadModel::new(rate).ok()?);
-        self.head_model = Some(Arc::clone(&model));
-        Some(model)
     }
 
     fn draw_reference_lines(
@@ -3498,9 +3485,9 @@ fn output_cleanup_options(ui: &mut egui::Ui, settings: &mut SessionSettings) {
 
 fn wav_format_controls(ui: &mut egui::Ui, profile: &mut WavExportProfile) {
     option_combo(ui, tr("WAV sample rate"), &mut profile.sample_rate,
-        WAV_SAMPLE_RATES.map(|(rate, label)| (rate, label.to_owned())));
+        WavExportProfile::SAMPLE_RATES.map(|rate| (rate, wav_rate_label(rate))));
     option_combo(ui, tr("WAV encoding"), &mut profile.sample_format,
-        WAV_SAMPLE_FORMATS.map(|format| (format, wav_format_label(format).to_owned())));
+        WavSampleFormat::ALL.map(|format| (format, wav_format_label(format).to_owned())));
 }
 
 fn capture_button(ui: &mut egui::Ui, paused: bool, enabled: bool) -> egui::Response {

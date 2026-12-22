@@ -514,7 +514,9 @@ impl Preferences {
         if let Some(names) = self.read(Key::SourceNames) {
             settings.source_names = SourceNames::parse(&names);
         }
-        if let Some(rate @ (44_100 | 48_000 | 96_000)) = self.read_number(Key::WavSampleRate) {
+        if let Some(rate) = self.read_number(Key::WavSampleRate)
+            && WavExportProfile::SAMPLE_RATES.contains(&rate)
+        {
             settings.wav_profile.sample_rate = rate;
         }
         settings.wav_profile.sample_format =
@@ -2095,6 +2097,22 @@ mod tests {
             })
         });
         assert_eq!(parse_sources(&serialize_sources(&sources)), Some(sources));
+    }
+
+    #[test]
+    fn a_wav_rate_is_kept_when_files_can_be_written_at_it() {
+        let preferences = workspace_preferences("wav-rate");
+        let loaded = |rate: &str| {
+            preferences.save(Key::WavSampleRate, rate).unwrap();
+            preferences.load().wav_profile.sample_rate
+        };
+        for rate in WavExportProfile::SAMPLE_RATES {
+            assert_eq!(loaded(&rate.to_string()), rate);
+        }
+        for other in ["50000", "0", "fast", ""] {
+            assert_eq!(loaded(other), 48_000, "{other}");
+        }
+        fs::remove_dir_all(preferences.directory.unwrap()).unwrap();
     }
 
     #[test]

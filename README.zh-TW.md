@@ -84,7 +84,7 @@
 - **插件送到桌面版** 在插件勾選 **傳送到 Backtracking 桌面版**，桌面版的來源清單就會列出該音軌。
 - **多個錄音器** 桌面版可用 **新增擷取視窗** 開啟額外的擷取視窗，各自選擇來源。
 - **AI 助理** 桌面版的 [Backtracking Agent](addons/backtracking-agent/README.md) 附加元件，在 **附加元件** 頁允許後，可讓 Claude Code、Claude Desktop 或其他 MCP 用戶端暫停與開始錄音、框選、存檔與變更來源。
-- **WAV 規格** 44.1、48 或 96 kHz，16-bit PCM、24-bit PCM 或 32-bit float。預設為 48 kHz、32-bit float。
+- **WAV 規格** 44.1 到 192 kHz，16-bit PCM、24-bit PCM 或 32-bit float。預設為 48 kHz、32-bit float。
 - **音量一目了然** 即時音量表可顯示 dBFS、VU 或瞬時 LUFS，波形可合併顯示或分成 L/R。
 - **依頻率上色** **波形顏色** 選 **依頻率** 時，依低頻到高頻為波形上色，預設由紅到藍，顏色可以自訂。
 - **外觀可調** 主題色、外框寬度、背景透明度，以及是否顯示程式名稱、音量表與擷取狀態標記。

@@ -31,8 +31,8 @@ pub use form::{
     remeasure_options_menu,
 };
 pub use options::{
-    WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, auto_resume_label, cleanup_age_label, combo_popup_height,
-    combo_row_height, history_label, short_history_note, wav_format_label, wide_export_label,
+    auto_resume_label, cleanup_age_label, combo_popup_height, combo_row_height, history_label,
+    short_history_note, wav_format_label, wav_rate_label, wide_export_label,
 };
 pub use selection::{
     FadeEnd, dragged_fades, fade_end_at, fade_waveform_bins, paint_fades, paint_playhead,
@@ -42,7 +42,7 @@ pub use spectrum::{Spectrum, SpectrumError, SpectrumPalette, SpectrumStop};
 pub use system_fonts::add_system_font_fallbacks;
 pub use theme::{
     CENTER_LINE, GRAPHIC_CONTRAST, Legibility, MARK_DISTANCE, MIN_ALPHA, PLOT_BACKGROUND,
-    RECORDING_DIM, RECORDING_LIT, TEXT_CONTRAST, Theme, accent_color, contrast_ratio,
+    RECORDING_DIM, RECORDING_LIT, TEXT_CONTRAST, Theme, accent_color, apply_accent, contrast_ratio,
     distinguishable, muted_accent, selected_waveform_color,
 };
 pub use timeline::{

@@ -154,7 +154,7 @@ impl Recorder {
         // shows nothing but that selection's frozen copy.
         let (history, rate) = match (&action, &self.editing) {
             (Action::ZoomNewest(_) | Action::View(_) | Action::ViewAll, Some(edit)) => {
-                (edit.frames(), edit.snapshots[0].sample_rate())
+                (edit.frames(), edit.audio.tracks[0].sample_rate())
             }
             (
                 Action::SelectBack { .. }
@@ -762,9 +762,9 @@ impl Recorder {
 
     /// Whether the save with `tag` is still queued or being written.
     fn save_in_flight(&self, tag: u64) -> bool {
-        let marked = |saves: &[super::SnapshotSpec]| saves.iter().any(|spec| spec.tag == Some(tag));
+        let marked = |saves: &[super::ClipSpec]| saves.iter().any(|spec| spec.tag == Some(tag));
         (self.snapshot_save_tag == Some(tag) && self.snapshot_save.is_some())
-            || self.pending_snapshot_saves.iter().any(|clip| clip.tag == Some(tag))
+            || self.pending_snapshot_saves.iter().any(|clip| clip.tag() == Some(tag))
             || self.pending_snapshot_reads.iter().any(|read| marked(&read.saves))
             || self.pending_edit_save_reads.iter().any(|read| marked(&read.saves))
             || self
@@ -987,12 +987,7 @@ fn saved_files(file: &ExportedWav) -> Vec<SavedFile> {
             SavedFile {
                 path: path.display().to_string(),
                 kind: if positions { "positions" } else { "wav" }.into(),
-                lane: file
-                    .lanes
-                    .get(index)
-                    .copied()
-                    .flatten()
-                    .map(|lane| lane_name(lane).into()),
+                lane: file.lanes.get(index).map(|&lane| lane_name(lane).into()),
                 channels: header.as_ref().map(|header| u32::from(header.channels)),
                 sample_rate: header.as_ref().map(|header| header.rate),
                 frames: header.as_ref().map(|header| header.frames),
@@ -1148,6 +1143,75 @@ mod tests {
             selected(&mut recorder, back(100.0, 50.0)),
             Err(codes::NO_AUDIO)
         );
+    }
+
+    #[test]
+    fn a_drag_out_waits_for_the_frozen_audio_and_writes_that_and_not_what_came_after() {
+        let folder = Folder::new();
+        let mut recorder = recorder();
+        recorder.output = folder.0.clone();
+        // The seconds of audio in the one file that the drag-out hands over.
+        let dragged = |recorder: &mut Recorder| {
+            let job = recorder.export.take().expect("files are being prepared");
+            let files = job.worker.join().unwrap().unwrap();
+            assert_eq!(files.paths.len(), 1);
+            let header = read_header(&files.paths[0]).unwrap();
+            assert_eq!((header.rate, header.channels), (RATE, 1));
+            header.frames as f32 / RATE as f32
+        };
+        hold(&recorder, 3);
+        recorder.history_frames = 0..3 * u64::from(RATE);
+        recorder.update_lanes();
+        // The live audio is not written while its own is not there yet.
+        recorder.start_export();
+        assert!(recorder.export_requested && recorder.export.is_none());
+        freeze(&mut recorder);
+        assert!(!recorder.export_requested);
+        assert_eq!(dragged(&mut recorder), 3.0);
+
+        // The frozen view stays open while more is recorded, and what it held rolls out.
+        hold(&recorder, 1);
+        recorder.start_export();
+        assert_eq!(dragged(&mut recorder), 3.0);
+        recorder.selection = Some(2 * u64::from(RATE)..5 * u64::from(RATE) / 2);
+        recorder.start_export();
+        assert_eq!(dragged(&mut recorder), 0.5);
+    }
+
+    #[test]
+    fn rows_of_two_lanes_play_without_the_lane_between_them() {
+        use super::super::clip::tests::frozen;
+        use super::super::{LaneKind, LanePlan, RowSource, WaveformView};
+        let mut recorder = recorder();
+        let level = |value: f32| {
+            backtracking_core::FrozenTrack::from_interleaved(RATE, 2, 0, &[value; 200]).unwrap()
+        };
+        let row = |lane| RowSource::View(lane, WaveformView::Merged);
+        recorder.editing = Some(FrozenEdit {
+            audio: frozen([level(0.1), level(0.4), level(0.2)], &[0, 1, 2]),
+            bars: Vec::new(),
+            retention_seconds: 600.0,
+            activity: Vec::new(),
+            activity_job: None,
+        });
+        recorder.lanes = (0..3)
+            .map(|lane| LanePlan {
+                lane,
+                kind: LaneKind::Views(vec![WaveformView::Merged]),
+            })
+            .collect();
+        recorder.separate_rows = true;
+        let mut heard = |lanes: &[usize]| {
+            recorder.choose_rows(lanes.iter().map(|&lane| row(lane)).collect());
+            let preview = recorder.selection_preview(0..100)?;
+            let mut first = 0.0;
+            preview.render_with(1, |_, [left, _]| first = left);
+            Some((first * 10.0).round() as u32)
+        };
+        assert_eq!(heard(&[0, 1]), Some(5));
+        assert_eq!(heard(&[0, 1, 2]), Some(7));
+        // A and C, and not B between them.
+        assert_eq!(heard(&[0, 2]), Some(3));
     }
 
     #[test]

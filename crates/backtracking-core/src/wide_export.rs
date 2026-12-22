@@ -68,8 +68,10 @@ fn invalid_selection() -> io::Error {
 
 enum Audio {
     Native,
+    /// Left and right weights, one pair for each index.
     Stereo(Vec<[f32; 2]>),
-    Binaural,
+    /// Where each index sounds from.
+    Binaural(Vec<BinauralSource>),
 }
 
 struct Output {
@@ -87,7 +89,6 @@ impl Output {
         frames: Range<usize>,
         fades: Fades,
         profile: WavExportProfile,
-        sources: &[BinauralSource],
         model: Option<&Arc<HeadModel>>,
     ) -> io::Result<()> {
         let width = self.indices.len();
@@ -97,14 +98,9 @@ impl Output {
             2
         };
         let first = track.frame_range().start + frames.start as u64;
-        let mut renderer = if matches!(self.audio, Audio::Binaural) {
-            let selected = self
-                .indices
-                .iter()
-                .map(|&i| sources[i].clone())
-                .collect::<Vec<_>>();
+        let mut renderer = if let Audio::Binaural(sources) = &self.audio {
             Some(
-                BinauralRenderer::new(model.unwrap().clone(), &selected, None, first)
+                BinauralRenderer::new(model.unwrap().clone(), sources, None, first)
                     .map_err(io::Error::other)?,
             )
         } else {
@@ -143,7 +139,7 @@ impl Output {
                     Audio::Stereo(weights) => {
                         spatial::fold_down(&group, weights, output).map_err(io::Error::other)
                     }
-                    Audio::Binaural => renderer
+                    Audio::Binaural(_) => renderer
                         .as_mut()
                         .unwrap()
                         .render(&group, output)
@@ -159,8 +155,8 @@ impl Output {
 /// the L/R pair uses the full track. Explicit native indices are written in stream order.
 ///
 /// Fades and the WAV profile apply to every output. A binaural pair and a full speaker-bed mix
-/// share one file. The result contains paths rooted at output. If writing fails, files created
-/// for the take are removed.
+/// share one file. A known tempo becomes part of the names, as in the other exports. The result
+/// contains paths rooted at output. If writing fails, files created for the take are removed.
 #[allow(clippy::too_many_arguments)]
 pub fn export_wide_track(
     output: &Path,
@@ -169,6 +165,7 @@ pub fn export_wide_track(
     fades: Fades,
     profile: WavExportProfile,
     label: &TakeLabel,
+    tempo_bpm: Option<f64>,
     shown: Option<&WideExportGroup<'_>>,
     mode: WideExportMode,
     rows: &WideRowExport<'_>,
@@ -189,25 +186,30 @@ pub fn export_wide_track(
     let mut labels = (1..=width)
         .map(|i| format!("Channel {i}"))
         .collect::<Vec<_>>();
-    let mut sources = vec![BinauralSource::Fixed(None); width];
+    // Where channels with these names sound from, which the keys of a channel say before its name.
+    let placed = |channels: Range<usize>, names: &[String]| {
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        channels
+            .zip(spatial::speaker_directions(&names))
+            .map(|(channel, direction)| {
+                let keys = rows
+                    .positions
+                    .map(|track| track.render_keys(channel, absolute.clone()));
+                match keys {
+                    Some(keys) if !keys.is_empty() => BinauralSource::Moving(keys),
+                    _ => BinauralSource::Fixed(direction),
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut sources = placed(0..width, &labels);
     for group in [bed, shown].into_iter().flatten() {
         let range = group.channels.clone();
         if range.is_empty() || range.end > width || range.len() != group.labels.len() {
             return Err(invalid_selection());
         }
         labels[range.clone()].clone_from_slice(group.labels);
-        let names = group.labels.iter().map(String::as_str).collect::<Vec<_>>();
-        for (i, direction) in range.zip(spatial::speaker_directions(&names)) {
-            sources[i] = BinauralSource::Fixed(direction);
-        }
-    }
-    if let Some(track) = rows.positions {
-        for (i, source) in sources.iter_mut().enumerate() {
-            let keys = track.render_keys(i, absolute.clone());
-            if !keys.is_empty() {
-                *source = BinauralSource::Moving(keys);
-            }
-        }
+        sources[range.clone()].clone_from_slice(&placed(range, group.labels));
     }
     let mut selected = rows
         .channels
@@ -243,7 +245,7 @@ pub fn export_wide_track(
             let mut suffix = TakeLabel::channel_suffix(i, &labels[i]);
             let audio = if binaural && !fallback {
                 suffix.push_str("_binaural");
-                Audio::Binaural
+                Audio::Binaural(vec![sources[i].clone()])
             } else {
                 Audio::Native
             };
@@ -267,12 +269,12 @@ pub fn export_wide_track(
         };
         jobs.push(Output {
             suffix: suffix.into(),
-            indices: mixed,
             audio: if binaural {
-                Audio::Binaural
+                Audio::Binaural(mixed.iter().map(|&i| sources[i].clone()).collect())
             } else {
                 Audio::Native
             },
+            indices: mixed,
         });
     }
     if rows.pair && !(rows.pair_binaural && whole_bed_mix) {
@@ -281,28 +283,27 @@ pub fn export_wide_track(
         } else {
             "-Stereo"
         };
-        let names = labels[range.clone()]
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        // By the names of its own group, whatever those of the group on show are.
+        let names = bed.map_or(&labels[..], |group| group.labels);
         jobs.push(Output {
             suffix: suffix.into(),
-            indices: range.collect(),
+            indices: range.clone().collect(),
             audio: if rows.pair_binaural {
-                Audio::Binaural
+                Audio::Binaural(placed(range, names))
             } else {
+                let names = names.iter().map(String::as_str).collect::<Vec<_>>();
                 Audio::Stereo(spatial::stereo_weights(&names))
             },
         });
     }
     let model = jobs
         .iter()
-        .any(|job| matches!(job.audio, Audio::Binaural))
-        .then(|| HeadModel::new(track.sample_rate()).map(Arc::new))
+        .any(|job| matches!(job.audio, Audio::Binaural(_)))
+        .then(|| HeadModel::shared(track.sample_rate()))
         .transpose()
         .map_err(io::Error::other)?;
     std::fs::create_dir_all(output)?;
-    for stem in label.stems(frames.len(), track.sample_rate()) {
+    for stem in label.stems(frames.len(), track.sample_rate(), tempo_bpm) {
         let paths = jobs
             .iter()
             .map(|job| output.join(format!("{stem}{}.wav", job.suffix)))
@@ -326,7 +327,6 @@ pub fn export_wide_track(
                                 frames.clone(),
                                 fades,
                                 profile,
-                                &sources,
                                 model.as_ref(),
                             )
                         }) {
@@ -645,6 +645,7 @@ mod tests {
             fades,
             profile,
             &TakeLabel::default(),
+            None,
             Some(&group),
             WideExportMode::BinauralMix,
             &WideRowExport {
@@ -677,6 +678,37 @@ mod tests {
     }
 
     #[test]
+    fn names_carry_the_lane_and_the_tempo() {
+        let folder = Folder::new();
+        let track = FrozenTrack::from_interleaved(48000, 3, 0, &[0.25; 3 * 4800]).unwrap();
+        let files = export_wide_track(
+            &folder.0,
+            &track,
+            0..4800,
+            Fades::NONE,
+            WavExportProfile::default(),
+            &TakeLabel::new("", Some(crate::Lane::B)),
+            Some(98.46),
+            None,
+            WideExportMode::Multichannel,
+            &WideRowExport {
+                pair: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(files.paths.len(), 2);
+        for (path, end) in files.paths.iter().zip(["", "-Stereo"]) {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.ends_with(&format!("_0.1s_98.5bpm-B{end}.wav")),
+                "{name}"
+            );
+            assert!(crate::is_export_file_name(name), "{name}");
+        }
+    }
+
+    #[test]
     fn unplaced_objects_are_plain_mono_in_both_binaural_modes() {
         let folder = Folder::new();
         let track =
@@ -695,6 +727,7 @@ mod tests {
                 Fades::NONE,
                 WavExportProfile::default(),
                 &TakeLabel::default(),
+                None,
                 Some(&group),
                 mode,
                 &WideRowExport::default(),
@@ -732,6 +765,7 @@ mod tests {
                 Fades::NONE,
                 WavExportProfile::default(),
                 &TakeLabel::default(),
+                None,
                 Some(&bed),
                 WideExportMode::BinauralMix,
                 &WideRowExport {
@@ -790,6 +824,7 @@ mod tests {
             Fades::NONE,
             WavExportProfile::default(),
             &TakeLabel::default(),
+            None,
             None,
             WideExportMode::BinauralFiles,
             &WideRowExport {

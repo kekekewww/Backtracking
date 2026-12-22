@@ -89,6 +89,7 @@ use std::time::{Duration, Instant};
 
 use backtracking_addon::protocol::TransportCommand;
 use backtracking_core::Lane;
+use backtracking_core::waveform::PairGroup;
 use eframe::egui;
 
 use super::commands::{Action as WindowAction, Ran};
@@ -1097,36 +1098,35 @@ impl Recorder {
         let Some(selection) = self.selection.clone() else {
             return "preview: no selection".into();
         };
-        let Some(edit) = self.editing.as_ref() else {
+        if self.editing.is_none() {
             return "preview: the selection is not frozen".into();
+        }
+        let format = self.clip_format();
+        let clip = self.selected_clip(selection.clone(), &format);
+        let Some((clip, heard)) = clip.and_then(|clip| {
+            let heard = clip.heard()?;
+            Some((clip, heard))
+        }) else {
+            return format!("preview: {}", super::selection_unavailable());
         };
-        let plan = super::preview_plan(
-            &edit.snapshots,
-            &edit.lanes,
-            &edit.groups,
-            &edit.shown_groups,
-            self.routes(),
-            self.selected_rows(),
-        );
-        let parts = match plan {
-            Ok(parts) => parts,
-            Err(error) => return format!("preview: {error}"),
-        };
-        let described: Vec<String> = parts
+        let described: Vec<String> = heard
             .iter()
             .map(|part| {
+                let lane = &clip.lanes[part.lane];
                 format!(
-                    "snapshot {} route {:?} group {:?} selected {:?} positions {}",
-                    part.index, part.route, part.channels, part.selected, part.positions
+                    "lane {} route {:?} group {:?} channels {:?} moves {}",
+                    super::lane_name(lane.lane),
+                    lane.route,
+                    part.group.as_ref().map(PairGroup::channels),
+                    part.channels,
+                    part.moves
                 )
             })
             .collect();
-        let prepared = match self.preview_of(&parts, selection.clone()) {
-            Ok(preview) => {
-                drop(preview);
-                "prepared, not played"
-            }
-            Err(error) => error,
+        let prepared = if clip.preview().is_some() {
+            "prepared, not played"
+        } else {
+            super::selection_unavailable()
         };
         format!(
             "preview of {}..{} ({:?}): {}; {prepared}",

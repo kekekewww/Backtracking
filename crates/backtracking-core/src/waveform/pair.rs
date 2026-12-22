@@ -21,7 +21,8 @@ impl PairGroup {
         })
     }
 
-    pub(crate) fn channels(&self) -> Range<usize> {
+    /// Its channels, counted from the first of the track.
+    pub fn channels(&self) -> Range<usize> {
         self.first..self.first + self.labels.len()
     }
 
