@@ -10,6 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use backtracking_ui::text::{tr, tr_with};
+use ed25519_dalek::VerifyingKey;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
@@ -20,9 +22,9 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 
-use crate::update_protocol::{MAX_ARTIFACT, MAX_MANIFEST, Manifest, stable_version};
+use crate::update_protocol::{MAX_ARTIFACT, MAX_MANIFEST, Manifest, Policy, stable_version};
 
-use super::{CURRENT, Download, dialog, key};
+use super::{Available, CURRENT, Download, POLICY, dialog, key};
 
 const APPLY: &str = "--backtracking-apply-update";
 const BOOT: &str = "--backtracking-updated";
@@ -35,6 +37,12 @@ const REQUEST: &str = "request.json";
 const HEALTHY: &str = "healthy";
 const COMMITTED: &str = "committed";
 const HELPER: &str = "helper.exe";
+const PACKAGE: &str = "download.exe";
+const MANIFEST: &str = "manifest.json";
+const SIGNATURE: &str = "manifest.sig";
+/// Where an update that was downloaded while Backtracking ran waits for its next start.
+const WAITING: &str = "waiting";
+const ABOUT: &str = "update.json";
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize)]
@@ -228,26 +236,87 @@ pub(super) fn helper_entry() -> Result<bool, String> {
     Ok(true)
 }
 
+fn new_transaction() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("txn-{}-{}-{}", process::id(), now.as_nanos(), next())
+}
+
+fn write_package(dir: &Path, download: &Download) -> Result<(), String> {
+    write_new(&dir.join(PACKAGE), &download.bytes)?;
+    write_new(&dir.join(MANIFEST), &download.update.manifest)?;
+    write_new(&dir.join(SIGNATURE), &download.update.signature)
+}
+
+/// Keeps `download` for the next start, in place of an update that waits already.
+pub(super) fn keep(download: &Download) -> Result<(), String> {
+    keep_in(&directory()?.join(WAITING), download)
+}
+
+fn keep_in(dir: &Path, download: &Download) -> Result<(), String> {
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(display)?;
+    }
+    fs::create_dir_all(dir).map_err(display)?;
+    write_package(dir, download)?;
+    let about = LastUpdate {
+        version: download.update.version.to_string(),
+        notes: download.update.notes.clone(),
+    };
+    // Last, so that a package that was cut short has none.
+    write_new(
+        &dir.join(ABOUT),
+        &serde_json::to_vec(&about).map_err(display)?,
+    )
+}
+
+/// The update an earlier run kept, when it is whole, signed and newer than this version. It
+/// leaves its place first, so one that cannot be installed is not tried at each start.
+pub(super) fn take_waiting() -> Option<Download> {
+    let root = directory().ok()?;
+    let dir = root.join(new_transaction());
+    fs::rename(root.join(WAITING), &dir).ok()?;
+    let waiting = key()
+        .zip(stable_version(CURRENT))
+        .and_then(|(key, current)| read_waiting(&dir, &key, &current).ok());
+    let _ = fs::remove_dir_all(&dir);
+    waiting
+}
+
+fn read_waiting(dir: &Path, key: &VerifyingKey, current: &Version) -> Result<Download, String> {
+    let about: LastUpdate =
+        serde_json::from_slice(&read_bounded(&dir.join(ABOUT), MAX_STATE)?).map_err(display)?;
+    let version = stable_version(&about.version)
+        .filter(|version| version > current)
+        .ok_or_else(|| tr("The update is not newer than this version."))?;
+    let manifest = read_bounded(&dir.join(MANIFEST), MAX_MANIFEST as u64)?;
+    let signature = read_bounded(&dir.join(SIGNATURE), 64)?;
+    let verified = Manifest::verify(key, &manifest, &signature, &version)?;
+    let bytes = read_bounded(&dir.join(PACKAGE), verified.size as u64)?;
+    verified.verify_artifact(&bytes)?;
+    Ok(Download {
+        update: Available {
+            version,
+            notes: about.notes,
+            manifest,
+            signature,
+            verified,
+        },
+        bytes,
+    })
+}
+
 pub(super) fn schedule(download: Download) -> Result<(), String> {
     let _lock = lock(false)?;
     let target = target_path()?;
     let root = directory()?;
     fs::create_dir_all(&root).map_err(display)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let dir = root.join(format!(
-        "txn-{}-{}-{}",
-        process::id(),
-        now.as_nanos(),
-        next()
-    ));
+    let dir = root.join(new_transaction());
     fs::create_dir(&dir).map_err(display)?;
-    let Download { update, bytes } = download;
     let result = (|| {
-        write_new(&dir.join("download.exe"), &bytes)?;
-        write_new(&dir.join("manifest.json"), &update.manifest)?;
-        write_new(&dir.join("manifest.sig"), &update.signature)?;
+        write_package(&dir, &download)?;
+        let update = download.update;
         let request = Request {
             target: target.clone(),
             parent_pid: process::id(),
@@ -313,10 +382,10 @@ fn apply(dir: &Path) -> Result<(), String> {
     }
     let parent = parent_process(&request)?;
     let key = key().ok_or_else(|| tr("This build does not have a trusted update signing key."))?;
-    let manifest = read_bounded(&dir.join("manifest.json"), MAX_MANIFEST as u64)?;
-    let signature = read_bounded(&dir.join("manifest.sig"), 64)?;
+    let manifest = read_bounded(&dir.join(MANIFEST), MAX_MANIFEST as u64)?;
+    let signature = read_bounded(&dir.join(SIGNATURE), 64)?;
     let manifest = Manifest::verify(&key, &manifest, &signature, &version)?;
-    let bytes = read_bounded(&dir.join("download.exe"), manifest.size as u64)?;
+    let bytes = read_bounded(&dir.join(PACKAGE), manifest.size as u64)?;
     manifest.verify_artifact(&bytes)?;
     write_new(&dir.join("attached"), b"")?;
     if unsafe { WaitForSingleObject(parent.0, 60_000) } != WAIT_OBJECT_0 {
@@ -324,7 +393,7 @@ fn apply(dir: &Path) -> Result<(), String> {
     }
 
     let result = replace_and_launch(dir, &request, &bytes);
-    let _ = fs::remove_file(dir.join("download.exe"));
+    let _ = fs::remove_file(dir.join(PACKAGE));
     match result {
         Ok(()) => {
             let _ = save_state(
@@ -478,6 +547,10 @@ pub(super) fn app_ready() {
         return;
     };
     if recovered {
+        // Not again at each start. Choosing an update mode makes it try once more.
+        let mut policy = state::<Policy>(POLICY).unwrap_or_default();
+        policy.failed = Some(request.version);
+        let _ = save_state(POLICY, &policy);
         let _ = thread::Builder::new()
             .name("update-notice".into())
             .spawn(move || {
@@ -557,6 +630,63 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    #[test]
+    fn a_kept_update_is_taken_at_the_next_start_only_when_it_is_whole_signed_and_newer() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+
+        let signing = SigningKey::from_bytes(&[0x5a; 32]);
+        let mut bytes = vec![0u8; 128];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x40;
+        bytes[0x40..0x46].copy_from_slice(b"PE\0\0\x64\x86");
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "version": "0.3.0",
+            "platform": crate::update_protocol::PLATFORM,
+            "artifact": crate::update_protocol::ARTIFACT,
+            "size": bytes.len(),
+            "sha256": format!("{:x}", Sha256::digest(&bytes)),
+        }))
+        .unwrap();
+        let signature = signing.sign(&manifest).to_bytes().to_vec();
+        let key = signing.verifying_key();
+        let version = Version::new(0, 3, 0);
+        let download = Download {
+            update: Available {
+                version: version.clone(),
+                notes: "What is new".into(),
+                verified: Manifest::verify(&key, &manifest, &signature, &version).unwrap(),
+                manifest,
+                signature,
+            },
+            bytes: bytes.clone(),
+        };
+        let folder = TestDirectory::new();
+        let dir = folder.0.join(WAITING);
+        let installed = Version::new(0, 2, 2);
+        let read = || read_waiting(&dir, &key, &installed);
+
+        keep_in(&dir, &download).unwrap();
+        let waiting = read().unwrap();
+        assert_eq!(waiting.update.version, version);
+        assert_eq!(waiting.update.notes, "What is new");
+        assert_eq!(waiting.bytes, bytes);
+        // The version that runs now, or a newer one, has no use for it.
+        assert!(read_waiting(&dir, &key, &version).is_err());
+        let other_key = SigningKey::from_bytes(&[0xa5; 32]).verifying_key();
+        assert!(read_waiting(&dir, &other_key, &installed).is_err());
+
+        // Another one takes the place of the first.
+        keep_in(&dir, &download).unwrap();
+        assert!(read().is_ok());
+        fs::remove_file(dir.join(ABOUT)).unwrap();
+        assert!(read().is_err(), "a download that was cut short");
+        keep_in(&dir, &download).unwrap();
+        bytes[127] ^= 1;
+        fs::write(dir.join(PACKAGE), &bytes).unwrap();
+        assert!(read().is_err(), "a package that was changed");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::preferences::{
 use crate::snapshot_hotkey::{self, SnapshotHotkey};
 use crate::startup;
 use crate::tray::{self, Tray};
-use crate::updater::UpdateOptions;
+use crate::updater::{UpdateOptions, UpdateStep};
 use crate::window_order;
 use backtracking_core::waveform::{PairGroup, PairSide, PreviewLane};
 use backtracking_core::{
@@ -358,6 +358,7 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
                     }
                 }
                 crate::updater::app_ready();
+                recorder.updates.look_at_start(&context.egui_ctx);
             }
             Ok(Box::new(recorder))
         }),
@@ -5110,7 +5111,8 @@ impl Recorder {
                             }
                             OptionsSection::Addons => self.addon_options(ui),
                             OptionsSection::Updates => {
-                                self.updates.show(ui).then_some(OptionsAction::Quit)
+                                self.updates.show(ui);
+                                None
                             }
                         })
                     })
@@ -8589,9 +8591,13 @@ impl eframe::App for Recorder {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.updates.poll() {
-            self.quit(ctx);
-            return;
+        match self.updates.poll() {
+            UpdateStep::Nothing => {}
+            UpdateStep::Say(message) => self.message = message,
+            UpdateStep::Quit => {
+                self.quit(ctx);
+                return;
+            }
         }
         self.update_tray(ctx, frame);
         self.poll_snapshot_hotkey();

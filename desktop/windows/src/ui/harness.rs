@@ -66,6 +66,9 @@
 //!   written, copies them into that folder and lists them in the log. The drag itself, which
 //!   Windows runs, is not done; the selection stays, so a `save=` after it writes the same
 //!   audio.
+//!   `update=<version>` goes through what a start does with a new release: the question, the
+//!   messages and the kept answer are the real ones, for a release that is made up. Nothing is
+//!   looked up, downloaded or installed.
 //!   `look=<add-on id|none>` chooses that add-on's look, or the window's own, as the
 //!   "Look from add-on" row on the Appearance page does, and keeps the choice.
 //!   `waveform-color=<single|frequency>` colours the waveform in one colour or by frequency, and
@@ -147,6 +150,8 @@ pub(super) enum Step {
     Bind(Action, Vec<Binding>),
     /// Presses these keys on the main window, or taps Right Ctrl.
     Key(Binding),
+    /// What a start does when this version is the newest release.
+    Update(semver::Version),
     /// The add-on whose look the window takes, or none.
     Look(Option<String>),
     /// How the waveform is coloured.
@@ -441,6 +446,9 @@ pub(super) fn parse_steps(text: &str) -> Result<Vec<Step>, String> {
                     Ok(Step::Bind(action, bindings))
                 }
                 "key" => Ok(Step::Key(hotkeys_page::parse_binding(value)?)),
+                "update" => semver::Version::parse(value.trim())
+                    .map(Step::Update)
+                    .map_err(|error| format!("{value} is not a version: {error}")),
                 "look" => match value.trim() {
                     "" => Err(format!("{step} needs an add-on id or none")),
                     "none" => Ok(Step::Look(None)),
@@ -983,6 +991,7 @@ impl Recorder {
                     harness.notes.push(note);
                 }
             }
+            Step::Update(version) => self.updates.try_out(ctx, version.clone()),
             Step::Look(choice) => {
                 self.choose_look(choice.clone());
                 ctx.request_repaint();
@@ -1518,6 +1527,15 @@ mod tests {
         // One filter byte, then the row: the Sub filter stores the second pixel as a difference.
         assert_eq!(rows.len(), 7);
         assert!(png.ends_with(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
+    }
+
+    #[test]
+    fn an_update_step_names_the_made_up_release() {
+        assert_eq!(
+            parse_steps("update=9.1.0").unwrap(),
+            [Step::Update(semver::Version::new(9, 1, 0))]
+        );
+        assert!(parse_steps("update=soon").is_err());
     }
 
     #[test]

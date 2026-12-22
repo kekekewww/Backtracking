@@ -49,7 +49,7 @@ fn main() {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{HSTRING, PCWSTR, w};
 
-    // Before anything that shows words: the update dialogs come ahead of the window.
+    // Before anything that shows words.
     startup::test_language()
         .unwrap_or_else(|| {
             preferences::Preferences::for_current_user()
@@ -77,7 +77,7 @@ fn main() {
             let Some(instance) = startup::Instance::acquire()? else {
                 return Ok(());
             };
-            if !test_instance && updater::install_before_start() {
+            if !test_instance && updater::install_waiting() {
                 return Ok(());
             }
             Some(instance)
