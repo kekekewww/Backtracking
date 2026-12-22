@@ -24,7 +24,8 @@ Start the copy's executable with the usual test variables:
 - `BACKTRACKING_TEST_DATA_DIR=<folder>` or `LOCALAPPDATA=<folder>`: an existing folder that is not
   one of the user's real data folders, and not inside one.
 - The optional `BACKTRACKING_TEST_*` variables for window size, position, language, synthetic
-  System format, screenshot and view script.
+  System format, screenshot and view script. Without a language (`BACKTRACKING_TEST_LANGUAGE=en` or
+  `zh-Hant`) the copy follows its own language setting, or else the system.
 
 A test copy started from a bundle whose identifier is still `com.backtracking.audio.capture` stops
 with exit code 2 and says to make a test copy. A copy started without `BACKTRACKING_TEST_INSTANCE`

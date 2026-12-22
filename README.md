@@ -89,6 +89,7 @@ You can try this in a browser, with nothing to install: [open the live demo](htt
 - **Color by frequency.** **Waveform color: By frequency** colors the waveform from its low to its high frequencies, red to blue by default, in colors you can change.
 - **Your look.** Accent color, border width, background transparency, and whether the app name, meters and capture status mark are shown.
 - **A tidy disk.** A snapshot is saved to one folder only. **Delete old drag-and-drop files**, Off by default, removes drag-and-drop WAVs after 10, 20, 30, 60 or 90 days.
+- **English and Traditional Chinese.** The windows follow the system's language, or the one you choose in **Options → Appearance**.
 - **Updates.** In the desktop apps, **Options → Updates** checks for new releases and installs the ones that come with signed update files.
 
 ## Download and install
