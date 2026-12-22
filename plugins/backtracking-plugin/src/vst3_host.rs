@@ -300,6 +300,11 @@ enum Step {
     /// The host puts the editor's window back to this size itself, as a host that keeps plug-in
     /// windows at the size they opened with. The editor cannot be resized by a host otherwise.
     Clamp(i32, i32),
+    /// Waits for the folder dialog, then takes the folder it opened at (`true`) or cancels it.
+    Dialog(bool),
+    /// Waits for the folder dialog and leaves it open while the host removes the plug-in and
+    /// unloads it. Only then is the dialog canceled. The last step.
+    LeaveDialog,
 }
 
 #[cfg(feature = "editor")]
@@ -371,6 +376,15 @@ fn steps(script: &str) -> std::collections::VecDeque<Step> {
             }
             "snapshot" => steps.push_back(Step::Snapshot),
             "saved" => steps.push_back(Step::Saved),
+            "dialog" if argument == "leave" => steps.push_back(Step::LeaveDialog),
+            "dialog" => steps.extend([
+                Step::Dialog(match argument {
+                    "ok" => true,
+                    "cancel" => false,
+                    _ => panic!("expected dialog:ok, dialog:cancel or dialog:leave"),
+                }),
+                Step::Wait(400),
+            ]),
             _ => panic!("unknown step {item}"),
         }
     }
@@ -494,6 +508,7 @@ fn editor_pictures_dll() {
     let hold =
         Duration::from_secs_f64(var("S3_4B_HOLD_SECONDS").map_or(0.0, |s| s.parse().unwrap()));
     let resizable = var("S3_4B_FRAME").as_deref() != Some("0");
+    let mut left_open = false;
     unsafe {
         let module = libloading::Library::new(path).unwrap();
         let factory = module
@@ -570,6 +585,7 @@ fn editor_pictures_dll() {
         let mut ready = start + hold;
         let mut silent_input = false;
         let mut settled = (0, 0, start);
+        let mut answer: Option<std::thread::JoinHandle<()>> = None;
         loop {
             for channel in &mut output {
                 channel.fill(f32::NAN);
@@ -628,6 +644,27 @@ fn editor_pictures_dll() {
                     Step::Size(width, height) => window.resize(*width, *height),
                     Step::Clamp(width, height) => window.clamp(*width, *height),
                     Step::Wait(ms) => ready = now + Duration::from_millis(*ms),
+                    Step::Dialog(accept) => {
+                        let accept = *accept;
+                        // The host keeps running meanwhile, as a DAW does.
+                        let working = answer.get_or_insert_with(|| {
+                            std::thread::spawn(move || editor_window::answer_dialog(accept))
+                        });
+                        if working.is_finished() {
+                            answer.take().unwrap().join().unwrap();
+                            println!("dialog {}", if accept { "accepted" } else { "canceled" });
+                        } else {
+                            ready = now + Duration::from_millis(50);
+                            script.push_front(step);
+                        }
+                    }
+                    Step::LeaveDialog => {
+                        left_open = editor_window::shown_dialog().is_some();
+                        if !left_open {
+                            ready = now + Duration::from_millis(50);
+                            script.push_front(step);
+                        }
+                    }
                     Step::Snapshot => {
                         if backtracking_core::request_sender_snapshot(ID).is_err() {
                             ready = now + Duration::from_millis(100);
@@ -660,15 +697,68 @@ fn editor_pictures_dll() {
         drop(window);
         assert_eq!(component.terminate(), kResultOk);
     }
+    if left_open {
+        editor_window::answer_dialog(false);
+        // The dialog's thread returns to the plug-in's code.
+        std::thread::sleep(Duration::from_millis(500));
+        println!("dialog canceled after the plug-in was removed");
+    }
 }
 
 #[cfg(feature = "editor")]
 mod editor_window {
     use super::*;
     use windows::{
-        Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+        Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::*,
+        },
         core::w,
     };
+
+    /// Waits for a dialog of this process, answers it as its own buttons do and waits for it to go.
+    pub(super) fn answer_dialog(accept: bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let pause = || {
+            assert!(Instant::now() < deadline, "the dialog did not come and go");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let dialog = loop {
+            if let Some(dialog) = shown_dialog() {
+                break dialog;
+            }
+            pause();
+        };
+        // It lists the folder it opens at before it takes an answer.
+        std::thread::sleep(Duration::from_secs(1));
+        let button = if accept { IDOK } else { IDCANCEL };
+        unsafe {
+            PostMessageW(
+                Some(dialog),
+                WM_COMMAND,
+                WPARAM(button.0 as usize),
+                LPARAM(0),
+            )
+            .unwrap();
+            while IsWindow(Some(dialog)).as_bool() {
+                pause();
+            }
+        }
+    }
+
+    pub(super) fn shown_dialog() -> Option<HWND> {
+        let mut dialog = None;
+        loop {
+            unsafe {
+                dialog = Some(FindWindowExW(None, dialog, w!("#32770"), None).ok()?);
+                let mut process = 0;
+                GetWindowThreadProcessId(dialog?, Some(&mut process));
+                if process == std::process::id() && IsWindowVisible(dialog?).as_bool() {
+                    return dialog;
+                }
+            }
+        }
+    }
 
     /// A host frame that resizes the editor when it asks, on the next pump, as hosts do.
     pub(super) struct Frame(std::sync::Mutex<Option<ViewRect>>);

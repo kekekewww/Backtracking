@@ -1,8 +1,8 @@
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -454,6 +454,9 @@ pub(crate) struct Session {
     writer_active: AtomicBool,
     dropped_frames: AtomicUsize,
     snapshot_result: Arc<Mutex<Option<SnapshotResult>>>,
+    /// Writes the snapshots a shortcut or the desktop app asks for, from the first one on. It
+    /// belongs to the session, so a new stream format does not wait for a save.
+    snapshot_writer: Mutex<Option<SnapshotWriter>>,
     /// Bits of the tempo the host last reported, or zero while it has reported none.
     host_tempo: AtomicU64,
     /// The running capture thread, so the editor can end its wait early. Never
@@ -461,9 +464,29 @@ pub(crate) struct Session {
     consumer_thread: Mutex<Option<thread::Thread>>,
     /// The selection the editor is playing. The audio callback mixes it into the output.
     pub(crate) preview: PreviewSlot,
+    /// Whether the editor's window is open. Unset in a session that has no editor.
+    editor_open: OnceLock<EditorOpen>,
 }
 
+type EditorOpen = Arc<dyn Fn() -> bool + Send + Sync>;
 type SnapshotResult = (u64, Range<u64>, Result<Vec<PathBuf>, String>);
+
+struct SnapshotWriter {
+    jobs: SyncSender<SnapshotJob>,
+    thread: JoinHandle<()>,
+}
+
+impl Drop for Session {
+    /// Waits for the snapshots still being written. The host may quit, or unload the plug-in's
+    /// code, once its last instance is gone.
+    fn drop(&mut self) {
+        let writer = self.snapshot_writer.get_mut().unwrap_or_else(|error| error.into_inner());
+        if let Some(SnapshotWriter { jobs, thread }) = writer.take() {
+            drop(jobs);
+            let _ = thread.join();
+        }
+    }
+}
 
 /// Previews hold the gate every Backtracking recorder on this computer reads, so that one
 /// recording System playback records silence instead. Tests use a gate of their own, so they
@@ -514,10 +537,66 @@ impl Session {
             writer_active: AtomicBool::new(false),
             dropped_frames: AtomicUsize::new(0),
             snapshot_result: Arc::new(Mutex::new(None)),
+            snapshot_writer: Mutex::new(None),
             host_tempo: AtomicU64::new(0),
             consumer_thread: Mutex::new(None),
             preview: preview_slot(),
+            editor_open: OnceLock::new(),
         }
+    }
+
+    /// Lets the session ask whether the editor's window is open.
+    pub(crate) fn set_editor_open(&self, open: EditorOpen) {
+        let _ = self.editor_open.set(open);
+    }
+
+    /// Whether the editor's window has closed. The host does not tell the editor when that happens.
+    fn editor_closed(&self) -> bool {
+        self.editor_open.get().is_some_and(|open| !open())
+    }
+
+    /// Stops a preview whose editor has closed, as nothing would show it or stop it.
+    fn stop_unseen_preview(&self) {
+        if self.preview.is_occupied() && self.editor_closed() {
+            self.preview.stop();
+        }
+    }
+
+    /// Hands a snapshot to the thread that writes them, which the first one starts.
+    fn queue_snapshot(&self, job: SnapshotJob) {
+        let (epoch, range) = (job.epoch, job.range.clone());
+        let mut writer = self.snapshot_writer.lock().unwrap_or_else(|error| error.into_inner());
+        let start = || {
+            let (jobs, incoming) = mpsc::sync_channel::<SnapshotJob>(2);
+            let result = self.snapshot_result.clone();
+            let thread = thread::Builder::new()
+                .name("backtracking-shortcut-save".to_owned())
+                .spawn(move || {
+                    for job in incoming {
+                        *result.lock().unwrap_or_else(|error| error.into_inner()) =
+                            Some(job.write());
+                    }
+                })?;
+            Ok(SnapshotWriter { jobs, thread })
+        };
+        if writer.is_none() {
+            match start() {
+                Ok(started) => *writer = Some(started),
+                Err(error) => return self.report_snapshot(epoch, range, error),
+            }
+        }
+        let Some(SnapshotWriter { jobs, .. }) = &*writer else { return };
+        if let Err(error) = jobs.try_send(job) {
+            self.report_snapshot(epoch, range, match error {
+                TrySendError::Full(_) => std::io::Error::other("others are still being saved"),
+                TrySendError::Disconnected(_) => std::io::Error::other("saving has stopped"),
+            });
+        }
+    }
+
+    fn report_snapshot(&self, epoch: u64, range: Range<u64>, error: std::io::Error) {
+        *self.snapshot_result.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some((epoch, range, Err(error.to_string())));
     }
 
     /// Ends the capture thread's wait so it acts on a command now. For the
@@ -1176,6 +1255,10 @@ impl Session {
         let mut state = self.lock();
         self.apply_capture_settings(&mut state);
         self.apply_editor_commands(&mut state);
+        // A folder dialog stays on screen when the editor closes. Capture resumes without it.
+        if state.gesture_active && self.editor_closed() {
+            state.gesture_active = false;
+        }
         self.pin_editing_material(&mut state);
         self.publish(&state);
         if state.paused
@@ -1436,6 +1519,7 @@ impl Worker {
                         || sender.queue.pending_packets() != 0;
                     let pending = worker_session.consume();
                     sender.update(&worker_session);
+                    worker_session.stop_unseen_preview();
                     // A preview that has played out is freed here, off the audio thread.
                     worker_session.preview.reap();
                     let had_work = arrived || pending || sender.pending_snapshots != 0;
@@ -1548,7 +1632,6 @@ struct SenderWorker {
     retry_at: Instant,
     queue: Arc<TimedAudioQueue>,
     active: Arc<AtomicBool>,
-    writer: Option<SyncSender<SnapshotJob>>,
     pending_snapshots: usize,
     pending_snapshot_epoch: Option<u64>,
     rate: u32,
@@ -1574,7 +1657,6 @@ impl SenderWorker {
             retry_at: Instant::now(),
             queue,
             active,
-            writer: None,
             pending_snapshots: 0,
             pending_snapshot_epoch: None,
             rate,
@@ -1664,7 +1746,7 @@ impl SenderWorker {
             self.add_snapshot_request(session.timeline_epoch());
         }
         if let Some(job) = self.take_ready_snapshot(session) {
-            self.queue_snapshot(session, job);
+            session.queue_snapshot(job);
         }
     }
 
@@ -1680,7 +1762,7 @@ impl SenderWorker {
         let requests = session.snapshot_requests.lock().unwrap_or_else(|error| error.into_inner());
         for epoch in requests.try_iter() {
             match session.try_snapshot(Some(epoch), true) {
-                SnapshotAttempt::Ready(job) => self.queue_snapshot(session, job),
+                SnapshotAttempt::Ready(job) => session.queue_snapshot(job),
                 SnapshotAttempt::Empty => {
                     *session.snapshot_result.lock().unwrap_or_else(|error| error.into_inner()) =
                         Some((epoch, 0..0, Err("No captured audio to save yet.".into())));
@@ -1702,35 +1784,6 @@ impl SenderWorker {
                 self.pending_snapshots -= 1;
                 Some(job)
             }
-        }
-    }
-
-    fn queue_snapshot(&mut self, session: &Session, job: SnapshotJob) {
-        let result = &session.snapshot_result;
-        let save_result = result.clone();
-        let write = || {
-            let (tx, rx) = mpsc::sync_channel::<SnapshotJob>(2);
-            thread::Builder::new()
-                .name("backtracking-shortcut-save".to_owned())
-                .spawn(move || {
-                    while let Ok(job) = rx.recv() {
-                        *save_result.lock().unwrap_or_else(|error| error.into_inner()) =
-                            Some(job.write());
-                    }
-                })?;
-            Ok::<_, std::io::Error>(tx)
-        };
-        let epoch = job.epoch;
-        let range = job.range.clone();
-        let queued = match &self.writer {
-            Some(writer) => writer.try_send(job).map_err(|error| error.to_string()),
-            None => write().map_err(|error| error.to_string()).and_then(|writer| {
-                self.writer.insert(writer).try_send(job).map_err(|error| error.to_string())
-            }),
-        };
-        if let Err(error) = queued {
-            *result.lock().unwrap_or_else(|error| error.into_inner()) =
-                Some((epoch, range, Err(error)));
         }
     }
 }
@@ -2577,6 +2630,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_left_behind_by_its_editor_does_not_keep_capture_paused() {
+        let session = Arc::new(Session::new(SettingsStore::default()));
+        let mut worker = Worker::new(session.clone(), 1_000, 1, 256).unwrap();
+        worker.stop_background_for_test();
+        let open = Arc::new(AtomicBool::new(true));
+        let showing = open.clone();
+        session.set_editor_open(Arc::new(move || showing.load(Ordering::Relaxed)));
+        session.pause();
+        session.set_gesture_active(true);
+        session.consume();
+        for (closed, paused) in [(false, true), (true, false)] {
+            open.store(!closed, Ordering::Relaxed);
+            session.lock().last_interaction = Instant::now() - Duration::from_secs(11);
+            session.consume();
+            assert_eq!(session.is_paused(), paused);
+        }
+    }
+
+    #[test]
     fn legacy_idle_resume_values_do_not_enable_immediate_resume() {
         let settings = SettingsStore::default();
         for value in ["0", "10", "20", "30"] {
@@ -2751,6 +2823,75 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(output).unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_snapshot_is_written_in_full_before_the_plugin_goes() {
+        let output = std::env::temp_dir().join(format!(
+            "backtracking-last-snapshot-test-{}", std::process::id(),
+        ));
+        let settings = SettingsStore::default();
+        settings.lock().saved_dir = output.clone();
+        let session = Arc::new(Session::new(settings));
+        let mut worker = Worker::new(session.clone(), 48_000, 1, 1_024).unwrap();
+        worker.stop_background_for_test();
+        for _ in 0..200 {
+            worker.push(&[&mut [0.25; 1_024]]);
+            session.consume();
+        }
+        // The host takes the plug-in away the moment the shortcut is pressed.
+        let job = session.snapshot_for_shortcut().unwrap();
+        session.queue_snapshot(job);
+        drop(worker);
+        assert_eq!(Arc::strong_count(&session), 1);
+        drop(session);
+
+        let saved: Vec<_> = std::fs::read_dir(&output).unwrap().map(|file| file.unwrap().path())
+            .collect();
+        let [path] = &saved[..] else { panic!("{saved:?}") };
+        let wav = std::fs::read(path).unwrap();
+        let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 4;
+        let length = u32::from_le_bytes(wav[data..data + 4].try_into().unwrap()) as usize;
+        assert_eq!((length, wav.len()), (200 * 1_024 * 4, data + 4 + length));
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn a_preview_stops_once_its_editor_has_closed() {
+        let session = Arc::new(Session::new(SettingsStore::default()));
+        let worker = Worker::new(session.clone(), 48_000, 1, 256).unwrap();
+        for _ in 0..100 {
+            worker.push(&[&mut [0.25; 256]]);
+        }
+        let open = Arc::new(AtomicBool::new(true));
+        let showing = open.clone();
+        session.set_editor_open(Arc::new(move || showing.load(Ordering::Relaxed)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let track = loop {
+            if let Some(job) = session.snapshot_for_shortcut().filter(|job| job.range.end > 9_600) {
+                break job.snapshots[0].clone();
+            }
+            assert!(Instant::now() < deadline, "the capture thread took no audio");
+            thread::sleep(Duration::from_millis(5));
+        };
+        let lane = backtracking_core::waveform::PreviewLane {
+            track: &track,
+            route: backtracking_core::ChannelRoute::Merged,
+            selected: None,
+            group: None,
+        };
+        session.preview.play(
+            backtracking_core::Preview::with_channels(&[lane], 0..9_600, None, false, Fades::NONE)
+                .unwrap(),
+        );
+        // The open editor's preview is left alone for many passes of the capture thread.
+        thread::sleep(Duration::from_millis(150));
+        assert!(session.preview.is_occupied());
+        open.store(false, Ordering::Relaxed);
+        while session.preview.is_occupied() {
+            assert!(Instant::now() < deadline, "the preview outlived its editor");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
