@@ -278,6 +278,21 @@ impl PositionTrack {
         }
     }
 
+    /// Moves what is known of channel `sources[c]` to channel `c`, as the audio of a lane that goes
+    /// on with other channels is (see [`crate::lanes`]).
+    pub fn place_channels(&mut self, sources: &[Option<usize>]) {
+        let mut placed = Self::with_memory_limit(self.memory_limit);
+        for (channel, source) in sources.iter().enumerate() {
+            let source = source.map(|source| self.channel_positions(source, 0..u64::MAX));
+            for key in source.into_iter().flatten() {
+                placed.insert(channel, key);
+            }
+        }
+        placed.overflow_pending |= self.overflow_pending;
+        placed.overflow_reported |= self.overflow_reported;
+        *self = placed;
+    }
+
     /// Clear positions and reset the once-per-history overflow notification.
     pub fn clear(&mut self) {
         if !self.is_empty() {

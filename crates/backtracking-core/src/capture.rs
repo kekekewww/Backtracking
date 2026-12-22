@@ -6,6 +6,8 @@ mod channel_cache_bench;
 #[cfg(test)]
 mod channel_cache_tests;
 #[cfg(test)]
+mod continue_tests;
+#[cfg(test)]
 mod push_bench;
 
 use std::collections::VecDeque;
@@ -957,6 +959,43 @@ impl Capture {
     /// The configured limit on retained interleaved audio samples.
     pub fn max_buffer_samples(&self) -> usize {
         self.max_buffer_samples
+    }
+
+    /// Goes on with the audio that `earlier` retains, for a capture whose lanes or channels are to
+    /// change. Channel `c` of this capture's frames continues channel `sources[c]` of the frames
+    /// of `earlier`, and is silent in the past where that is `None`.
+    ///
+    /// Frame positions and bar markers stay the same, so a frozen view or a selection made of
+    /// `earlier` still names the same audio. This capture must not have recorded anything yet, and
+    /// must run at the rate of `earlier`, which is left empty.
+    pub(crate) fn continue_from(
+        &mut self,
+        earlier: &mut Self,
+        sources: &[Option<usize>],
+    ) -> Result<(), CaptureError> {
+        if self.sample_rate != earlier.sample_rate {
+            return Err(CaptureError::InvalidSampleRate);
+        }
+        if sources.len() != self.channels
+            || sources
+                .iter()
+                .flatten()
+                .any(|&channel| channel >= earlier.channels)
+            || self.history.total_frames() != 0
+        {
+            return Err(CaptureError::InvalidChannelCount);
+        }
+        let result =
+            self.history
+                .continue_from(&mut earlier.history, sources, self.retention_frames);
+        if result.is_ok() {
+            self.bar_markers = std::mem::take(&mut earlier.bar_markers);
+            self.prune_bars();
+        }
+        self.revision = earlier.revision.wrapping_add(1);
+        earlier.clear();
+        self.smooth_next_join();
+        result
     }
 
     /// Drops retained audio and pre-roll. An armed capture waits for fresh signal.

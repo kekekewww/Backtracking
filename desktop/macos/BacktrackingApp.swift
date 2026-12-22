@@ -39,6 +39,7 @@ private let sourceNameLimit = 48
 private let sourceFileNameMaxEntries = 64
 private let sourceFileNamesKey = "sourceFileNames"
 private let sourceFileNameOrderKey = "sourceFileNameOrder"
+private let heardPlaybackKey = "heardPlaybackVersion"
 private let fullWaveformMinimumHeight: CGFloat = 46
 private let defaultAccentRGB: UInt32 = WaveformTheme.defaultAccentRGB
 
@@ -130,6 +131,18 @@ func verifyMacAddonSettingControls() throws {
 func verifyMacSelectWaitsForFreeze() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifySelectWaitsForFreeze()
+}
+
+@MainActor
+func verifyMacSelectTakesNewestAudio() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifySelectTakesNewestAudio()
+}
+
+@MainActor
+func verifyMacSourceChannelChange() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifySourceChannelChange()
 }
 
 @MainActor
@@ -1998,6 +2011,7 @@ private enum ExportFolder: Int {
 @MainActor
 private final class BacktrackingController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate,
     NSTextFieldDelegate {
+    private static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.1"
     private let independentWindow = CommandLine.arguments.contains(receiverWindowArgument)
     #if BACKTRACKING_CAPTURE_VERIFY
     private var testCopy = TestCopyConfig.current.isTestCopy
@@ -2241,6 +2255,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var notice: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !independentWindow, !testCopy, startupUpdater.installWaitingUpdate() {
+            NSApp.terminate(nil)
+            return
+        }
         if let saved = unsignedSetting("history"), timeChoices.contains(saved) {
             history = saved
         }
@@ -2311,13 +2329,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if let savedLook = defaults.string(forKey: "selectedLookAddon"), !savedLook.isEmpty {
             selectedLookAddonID = savedLook
         }
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.1"
         let addonRoot = TestCopyConfig.current.addonDataRoot.path
         try? FileManager.default.createDirectory(atPath: addonRoot, withIntermediateDirectories: true)
-        attach(addonHost: AddonHostClient(dataRoot: addonRoot, appVersion: appVersion, primary: !independentWindow))
+        attach(addonHost: AddonHostClient(dataRoot: addonRoot, appVersion: Self.appVersion, primary: !independentWindow))
         recomputeLook(refreshAppearanceTab: false)
-        if independentWindow || testCopy { beginCaptureAfterUpdate() }
-        else { startupUpdater.checkAtLaunch { [weak self] in self?.beginCaptureAfterUpdate() } }
+        if independentWindow || testCopy {
+            openAndRecord()
+        } else {
+            startupUpdater.notify = { [weak self] in self?.setNotice($0) }
+            startupUpdater.checkAtLaunch { [weak self] in self?.openAndRecord() }
+        }
     }
 
     #if BACKTRACKING_CAPTURE_VERIFY
@@ -2336,11 +2357,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         controller.loadCapturePreferences()
         guard controller.captureLanes == [CaptureLane(source: .system), CaptureLane(source: .microphone("fixture"), route: .left)],
               controller.meterModes == [.dbfs, .vu] else { throw CaptureError("Legacy A/B settings were lost") }
+        // The second one is of a version that knows other sources. The rest stay, with their meters.
         fixture.set([
-            ["source": "system", "route": 0], ["source": "mic:fixture", "route": 1],
-            ["source": "sender:abc", "route": 6]
+            ["source": "system", "route": 0], ["source": "later:thing", "route": 0],
+            ["source": "mic:fixture", "route": 1], ["source": "sender:abc", "route": 6]
         ], forKey: "captureLanes")
-        fixture.set([0, 1, 2], forKey: "meterModes")
+        fixture.set([0, 2, 1, 2], forKey: "meterModes")
         controller.loadCapturePreferences()
         let sources = controller.makeSourceTab()
         let appearance = controller.makeAppearanceTab()
@@ -3670,6 +3692,113 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
+    /// An add-on's `select` counts back from what is held now. The window's picture is behind that
+    /// while it is hidden, and an open selection keeps the copy that it was made of.
+    static func verifySelectTakesNewestAudio() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-newest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let lanes = [CaptureLane(source: .addon(addonID: "verify.newest", sourceID: "a"), route: .merged)]
+        let tap = try SystemAudioTap(history: 10, lanes: lanes)
+        controller.captureLanes = lanes
+        controller.tap = tap
+        defer { controller.tap = nil }
+        let samples = [Float](repeating: 0.25, count: 48_000 * 2)
+        func push(second: UInt64) -> Range<UInt64> {
+            _ = tap.withCaptureRead { core in
+                samples.withUnsafeBufferPointer {
+                    bt_tracks_push_interleaved(core, 0, $0.baseAddress, 48_000, second * 1_000_000_000, SystemAudioTap.timelineRate)
+                }
+            }
+            return tap.withCaptureSnapshot { bt_tracks_first_frame($0)..<bt_tracks_end_frame($0) }
+        }
+        let shown = push(second: 1)
+        let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
+        view.controller = controller
+        controller.waveform = view
+        defer { controller.waveform = nil }
+        view.verifyShow(rows: WaveformRow.layout(widths: [2], labels: [[]], stereo: false), laneWidths: [2], frames: shown)
+        for second in UInt64(2)...3 {
+            let held = push(second: second)
+            if case .failure(let refusal) = controller.runWindowAction(.selectBack(from: 0.5, to: 0.1)) {
+                throw CaptureError("select was refused: \(refusal.message)")
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while view.isPreparingMaterial, ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            let state = controller.buildControlState()
+            let wanted = (held.upperBound - 24_000)..<(held.upperBound - 4_800)
+            guard state.history.end_frame >= held.upperBound, state.selection?.start_frame == wanted.lowerBound,
+                  state.selection?.end_frame == wanted.upperBound, view.materialForExport(range: wanted) != nil else {
+                throw CaptureError("After second \(second), \(held) is held, and select took \(state.selection?.start_frame ?? 0)..<\(state.selection?.end_frame ?? 0) of a history that ends at \(state.history.end_frame)")
+            }
+        }
+    }
+
+    /// A source that comes back in other channels goes on in the audio that is held. The window
+    /// shows the channels that the lane has then, and a selection of the earlier rows ends.
+    /// Channels that the source has no more stay until the audio is cleared.
+    static func verifySourceChannelChange() throws {
+        SystemAudioTap.verifySystemFormat = "5.1:all"
+        defer { SystemAudioTap.verifySystemFormat = nil }
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-channels-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let lanes = [CaptureLane(source: .system, route: .allChannels),
+                     CaptureLane(source: .addon(addonID: "verify.channels", sourceID: "a"), route: .merged)]
+        let tap = try SystemAudioTap(history: 10, lanes: lanes)
+        controller.captureLanes = lanes
+        controller.tap = tap
+        let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        view.controller = controller
+        controller.waveform = view
+        defer {
+            controller.waveform = nil
+            try? tap.pause()
+            controller.tap = nil
+        }
+        func record() {
+            let end = tap.heldFrames.upperBound + 24_000
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while tap.heldFrames.upperBound < end, ProcessInfo.processInfo.systemUptime < deadline {
+                tap.pollCapture(synchronous: true)
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        /// The lane's channels, those of its source, and the ones that sound, the last channel first.
+        func state() -> String {
+            let sounding = tap.withCaptureRead { bt_tracks_active_channels($0, 0) }
+            return "\(tap.channelCount(for: 0) ?? 0) of \(tap.sourceChannelCount(for: 0) ?? 0) \(String(sounding, radix: 2))"
+        }
+        _ = try tap.resume()
+        record()
+        let first = tap.heldFrames
+        var seen = [state()]
+        for format in ["7.1:all", "2.0:all", "5.1:all"] {
+            view.applyProgrammaticSelection(tap.heldFrames)
+            SystemAudioTap.verifySystemFormat = format
+            controller.checkSources()
+            seen.append("\(format) \(state()) \(view.hasSelection ? "kept" : "ended")")
+            record()
+        }
+        let later = tap.heldFrames
+        let names = [tap.captureChannelNames[0]]
+        controller.clearCapture()
+        seen.append("clear \(tap.channelCount(for: 0) ?? 0)")
+        let allNames = names + [tap.captureChannelNames[0]]
+        let expected = ["6 of 6 111111", "7.1:all 8 of 8 11001111 ended", "2.0:all 8 of 2 11111111 kept",
+                        "5.1:all 8 of 6 11111111 kept", "clear 6"]
+        guard seen == expected, later.lowerBound == first.lowerBound, later.upperBound >= first.upperBound + 72_000,
+              allNames == [["FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs"], ["FL", "FR", "FC", "LFE", "Ls", "Rs"]] else {
+            throw CaptureError("A source with other channels: \(seen), from \(first) to \(later), named \(allNames)")
+        }
+    }
+
     /// An add-on source without audio shows Windows' short capture status, not the Sources page's sentence.
     static func verifyAddonCaptureStatus() throws {
         func addon(_ state: String, reason: String? = nil, sources: [AddonSource] = [], message: AddonNotice? = nil) -> AddonRecord {
@@ -4670,7 +4799,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
     #endif
 
-    private func beginCaptureAfterUpdate() {
+    private func openAndRecord() {
+        SystemAudioTap.hasHeardPlayback = defaults.string(forKey: heardPlaybackKey) == Self.appVersion
         loadCapturePreferences()
         configureMenu()
         configurePanel()
@@ -4696,20 +4826,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func loadCapturePreferences() {
         let saved = defaults.array(forKey: "captureLanes") as? [[String: Any]] ?? []
-        let loaded: [CaptureLane] = saved.prefix(maximumCaptureLanes).compactMap { item in
+        let modes = defaults.array(forKey: "meterModes") ?? []
+        // A source that this version cannot read, such as one of a later version, does not take the
+        // others with it.
+        var loaded: [(lane: CaptureLane, meter: MeterMode)] = []
+        for (index, item) in saved.prefix(maximumCaptureLanes).enumerated() {
             guard let key = item["source"] as? String, let source = CaptureSource(key: key),
                   let number = item["route"] as? NSNumber, let raw = UInt32(exactly: number.doubleValue),
-                  let route = CaptureRoute(rawValue: raw) else { return nil }
-            return CaptureLane(source: source, route: route)
+                  let route = CaptureRoute(rawValue: raw) else { continue }
+            let mode = modes.indices.contains(index)
+                ? (modes[index] as? NSNumber).flatMap { UInt32(exactly: $0.doubleValue) }.flatMap(MeterMode.init(rawValue:)) : nil
+            loaded.append((CaptureLane(source: source, route: route), mode ?? .dbfs))
         }
-        if !loaded.isEmpty, loaded.count == saved.count {
-            captureLanes = loaded
-            let modes = defaults.array(forKey: "meterModes") ?? []
-            meterModes = captureLanes.indices.map { index in
-                guard modes.indices.contains(index), let number = modes[index] as? NSNumber,
-                      let raw = UInt32(exactly: number.doubleValue) else { return .dbfs }
-                return MeterMode(rawValue: raw) ?? .dbfs
-            }
+        if !loaded.isEmpty {
+            captureLanes = loaded.map { $0.lane }
+            meterModes = loaded.map { $0.meter }
         } else {
             let defaultRoute: CaptureRoute = (testCopy && TestCopyConfig.current.syntheticSystemFormat != nil
                 && defaults.object(forKey: "captureRouteA") == nil) ? .allChannels : .merged
@@ -4907,6 +5038,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         menu.addItem(quitItem(shortcut: "q"))
         item.submenu = menu
         bar.addItem(item)
+        // The bar is never seen, but text fields take these keys from it.
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        bar.addItem(editItem)
         NSApp.mainMenu = bar
     }
 
@@ -6146,7 +6288,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         for (index, lane) in captureLanes.enumerated() {
             refreshSourcePopup(sourcePopups[index], choices: choices, scanning: false)
             let route = routePopups[index]
-            let wideSender = lane.source.isSenderBacked && (tap?.channelCount(for: index) ?? 0) > 2
+            let wideSender = tap?.isWideSender(lane: index) == true
             route.isEnabled = !editing && !wideSender
             route.selectItem(withTag: Int((wideSender ? CaptureRoute.merged : lane.route).rawValue))
             for item in route.itemArray {
@@ -6307,15 +6449,18 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     private func canConfigure(_ lane: CaptureLane, at index: Int) -> Bool {
-        var widths = captureLanes.enumerated().map { current, lane in
-            tap?.channelCount(for: current) ?? SystemAudioTap.estimatedWidth(for: lane)
+        // Another set of sources starts a new history, in which each lane has the channels that its
+        // source has now. A source that cannot start keeps one channel.
+        var widths = captureLanes.enumerated().map { current, lane -> UInt32 in
+            guard let tap, let width = tap.sourceChannelCount(for: current) else {
+                return SystemAudioTap.estimatedWidth(for: lane)
+            }
+            return tap.laneCannotStart(current) ? 1 : width
         }
         let width = SystemAudioTap.estimatedWidth(for: lane)
         if widths.indices.contains(index) { widths[index] = width }
         else { widths.append(width) }
         let count = widths.reduce(0, +)
-        // A source that cannot start keeps one channel (its width here is 1), so the count and the
-        // Sources page's note agree.
         let kept = (0..<captureLanes.count).filter { $0 != index && tap?.laneCannotStart($0) == true }.count
         guard count <= 64 else {
             setNotice(localizedBilingual(SystemAudioTap.addRefusal(lane: index, total: count, kept: UInt32(kept))))
@@ -6367,6 +6512,37 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 rememberSourceNames()
             } catch { captureError = error.localizedDescription }
         }
+        if !multipleRows { separateLanes = false }
+        waveform?.separateLanes = separateLanes
+        refreshWaveform()
+        refreshSourceOptions()
+        updateStatus()
+    }
+
+    /// Looks for sources that came, went or changed.
+    private func checkSources() {
+        guard let tap else { return }
+        if SystemAudioTap.hasHeardPlayback, defaults.string(forKey: heardPlaybackKey) != Self.appVersion {
+            defaults.set(Self.appVersion, forKey: heardPlaybackKey)
+        }
+        let held = !tap.heldFrames.isEmpty
+        switch tap.refreshSources() {
+        case .unchanged: break
+        case .channels: showChangedChannels()
+        case .restart:
+            reconnectConfiguredSources()
+            if held {
+                self.tap?.noteStartedOver()
+                updateStatus()
+            }
+        }
+    }
+
+    /// The lanes show other channels, in which their history goes on. A selection was made of the
+    /// rows that were there, and ends with them.
+    private func showChangedChannels() {
+        editing = false
+        waveform?.resetTimeline()
         if !multipleRows { separateLanes = false }
         waveform?.separateLanes = separateLanes
         refreshWaveform()
@@ -7796,15 +7972,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     }
 
     @objc private func clearCapture() {
-        guard !editing, let core = tap?.core else { return }
+        guard !editing, let tap else { return }
         registerClick()
-        bt_tracks_clear(core)
-        tap?.clearPositionTracks()
+        tap.clear()
         selectionByAddon = nil
-        waveform?.resetTimeline()
-        refreshWaveform()
         notice = nil
-        updateStatus()
+        showChangedChannels()
     }
 
     @objc private func cancelWaveformSelection() {
@@ -7841,11 +8014,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 rememberSourceNames()
             }
             requestMicrophonePermissionIfNeeded()
-            try tap?.resume()
+            let changed = try tap?.resume() == .channels
             if clearingSelection { waveform?.clearSelection() }
             paused = false
             captureError = nil
             notice = nil
+            if changed { showChangedChannels() }
         } catch {
             // The callback gate is still closed after a failed start. Let the user retry.
             paused = true
@@ -7877,7 +8051,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let now = ProcessInfo.processInfo.systemUptime
         if !paused, now - lastSourceCheck >= 1 {
             lastSourceCheck = now
-            if tap?.refreshSources() == true { reconnectConfiguredSources() }
+            checkSources()
         }
         if optionsVisible, now - lastSnapshotTargetCheck >= 1 {
             lastSnapshotTargetCheck = now
@@ -7892,14 +8066,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             cleanOutputFolder()
         }
         if let tap, !paused {
-            if panelVisible {
-                refreshWaveform()
-                tap.pollCapture()
-            } else if optionsVisible {
-                tap.pollCapture()
-            } else if addonHost != nil {
-                tap.pollCapture()
-            }
+            if panelVisible { refreshWaveform() }
+            // Recording goes on behind a hidden window.
+            tap.pollCapture()
         }
         if shouldAutoResume(now: ProcessInfo.processInfo.systemUptime) {
             registerClick()
@@ -8436,9 +8605,27 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         lastHarnessDragFiles.removeAll()
     }
 
+    /// Selects frames that are held. The frozen copy of an open selection stays when it has them,
+    /// and otherwise a new one is made (Windows `Recorder::select_held`).
+    private func selectHeld(_ range: Range<UInt64>) {
+        waveform?.releaseMaterial(without: range)
+        beginEditing(retainMaterial: true)
+        waveform?.applyProgrammaticSelection(range)
+        endEditing(allowImmediateResume: false)
+    }
+
     func runWindowAction(_ action: TestWindowAction) -> Result<String?, TestActionRefusal> {
         let rate = Double(max(1, waveform?.currentSampleRate ?? UInt32(SystemAudioTap.timelineRate)))
-        let history = waveform?.currentRetainedFrames ?? (0..<0)
+        // Selections and views are made from the audio held now. What the window drew last can be
+        // behind, as it draws nothing while it is hidden. While a selection is open, the window
+        // shows nothing but that selection's frozen copy (Windows `Recorder::run_action`).
+        let held = tap?.heldFrames ?? (0..<0)
+        let frozen = waveform?.materialForExport(range: nil)?.span
+        let history: Range<UInt64>
+        switch action {
+        case .zoomNewest, .view, .viewAll: history = frozen ?? held
+        default: history = held
+        }
         func toFrames(_ seconds: Double) -> UInt64 { UInt64((seconds * rate).rounded()) }
         switch action {
         case .selectBack, .selectFrames, .zoomNewest, .view:
@@ -8460,22 +8647,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case .selectBack(let from, let to):
             let hi = max(from, to), lo = min(from, to)
             let start = max(history.lowerBound, history.upperBound - min(history.upperBound, toFrames(hi)))
-            let end = max(start + 1, history.upperBound - min(history.upperBound, toFrames(lo)))
-            let clampedEnd = min(history.upperBound, end)
-            guard start < clampedEnd else {
-                return .failure(TestActionRefusal(code: "no_audio", message: "no audio yet"))
+            let end = history.upperBound - min(history.upperBound, toFrames(lo))
+            guard start < end else {
+                return .failure(TestActionRefusal(code: "no_audio", message: "no audio is held from that long ago"))
             }
-            beginEditing(retainMaterial: true)
-            waveform?.applyProgrammaticSelection(start..<clampedEnd)
-            endEditing(allowImmediateResume: false)
+            selectHeld(start..<end)
             return .success(nil)
         case .selectFrames(let range):
-            guard range.lowerBound >= history.lowerBound, range.upperBound <= history.upperBound, !range.isEmpty else {
+            guard !range.isEmpty, range.clamped(to: history) == range || waveform?.materialForExport(range: range) != nil else {
                 return .failure(TestActionRefusal(code: "not_found", message: "frames \(range.lowerBound)..\(range.upperBound) are not all in the audio held, \(history.lowerBound)..\(history.upperBound)"))
             }
-            beginEditing(retainMaterial: true)
-            waveform?.applyProgrammaticSelection(range)
-            endEditing(allowImmediateResume: false)
+            selectHeld(range)
             return .success(nil)
         case .clearSelection:
             _ = waveform?.cancelSelection()
@@ -8912,9 +9094,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         if sourcesChanged {
             cachedSourceChoices = nil
-            if !paused, captureLanes.contains(where: { $0.source.isAddon }) {
-                if tap?.refreshSources() == true { reconnectConfiguredSources() }
-            }
+            if !paused, captureLanes.contains(where: { $0.source.isAddon }) { checkSources() }
             refreshWaveform()
         }
         // Pages not on show are rebuilt when they are next shown.
@@ -9934,7 +10114,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             return (views, true)
         }
 
-        let channels = tap?.channelCount(for: laneIndex) ?? UInt32(source.allChannelLabels.count)
+        let channels = tap?.sourceChannelCount(for: laneIndex) ?? UInt32(source.allChannelLabels.count)
         let isWide = channels > 2
 
         // Format picker.
@@ -10230,7 +10410,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func buildControlState() -> AddonControlState {
         let rate = waveform?.currentSampleRate ?? UInt32(SystemAudioTap.timelineRate)
         let rateD = Double(max(1, rate))
-        let historyRange = waveform?.currentRetainedFrames ?? (0..<0)
+        // What is held now, which the picture of an open selection or a hidden window is behind.
+        let historyRange = tap?.heldFrames ?? (0..<0)
         let viewRange = waveform?.currentVisibleFrames ?? historyRange
         let historySpan = AddonFrameSpan(
             start_frame: historyRange.lowerBound,
@@ -10721,6 +10902,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     private var pointerArea: NSTrackingArea?
     private var mouseDownEvent: NSEvent?
     private var dragRequested = false
+    /// The drag has nothing to drop, and the window says why.
+    private var dragFailed = false
     private var pendingDragWrite: DispatchWorkItem?
     private var dragging = false
     private var readyFiles: [URL] = []
@@ -10985,7 +11168,6 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     var isFrequencyBusy: Bool { frequencyReading }
     var hasPendingDragWrite: Bool { pendingDragWrite != nil }
     var currentSampleRate: UInt32 { sampleRate }
-    var currentRetainedFrames: Range<UInt64> { retainedFrames }
     var currentVisibleFrames: Range<UInt64> { visibleFrames }
     var isPointerGestureCurrentlyActive: Bool { isPointerGestureActive }
     var isPreviewPlaying: Bool {
@@ -11375,6 +11557,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             self.materialPending = false
             guard let material else {
                 self.controller?.onEditMaterialUnavailable()
+                self.dragFailed = true
                 self.controller?.setNotice("No audio available for this selection.")
                 return
             }
@@ -11528,6 +11711,15 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         revision = nil
         discardPreparedFile()
         needsDisplay = true
+    }
+
+    /// Lets go of a frozen copy that does not have `range`, so that the next one is made of what is
+    /// held now. The chosen rows stay.
+    func releaseMaterial(without range: Range<UInt64>) {
+        guard hasEditingMaterial, materialForExport(range: range) == nil else { return }
+        let chosen = (selectionAnchorRow, selectionCursorRow, rememberedRows, wholeLanes)
+        clearSelection()
+        (selectionAnchorRow, selectionCursorRow, rememberedRows, wholeLanes) = chosen
     }
 
     func resetTimeline() {
@@ -12062,7 +12254,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             if pointerIsInApp(at: window.convertPoint(toScreen: current)) {
                 if dragRequested {
                     discardPreparedFile()
-                    controller?.setNotice(nil)
+                    if !dragFailed { controller?.setNotice(nil) }
                 }
                 return
             }
@@ -12108,7 +12300,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             }
         } else if !dragging && dragRequested {
             discardPreparedFile()
-            controller?.setNotice(nil)
+            // The reason that there is nothing to drop stays to be read.
+            if !dragFailed { controller?.setNotice(nil) }
         }
         mouseDownEvent = nil
         updateWaveformCursor()
@@ -12142,14 +12335,17 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
 
     private func prepareDrag() {
         dragRequested = true
+        dragFailed = false
         if materialPending { return }
         guard let controller, let job = controller.frozenExport(range: selectionForSaving()) else {
+            dragFailed = true
             controller?.setNotice("No audio captured yet.")
             return
         }
         let version = exportVersion
         let range = selectionForSaving() ?? job.span
         guard range.lowerBound >= job.span.lowerBound, range.upperBound <= job.span.upperBound, !range.isEmpty else {
+            dragFailed = true
             controller.setNotice("The selected audio is unavailable.")
             return
         }
@@ -12174,7 +12370,9 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 self.controller?.setNotice(nil)
                 return false
             }
-            if !urls.isEmpty {
+            if urls.isEmpty {
+                self.dragFailed = true
+            } else {
                 self.pendingDragMarker = (range, rows, ticket, exportRate, sourceRate)
                 self.beginFileDrag(urls, event: event)
             }

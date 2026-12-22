@@ -1008,6 +1008,9 @@ final class LanePositionBuffer {
     private var track: OpaquePointer?
     private var pending: [(timeNs: UInt64, channels: [AddonChannelPosition])] = []
     private static let maxPendingEvents = 4096
+    /// For each channel of the lane, the channel of its source that fills it, or `UInt32.max` for
+    /// none. Nil while the lane has the channels of its source.
+    var places: [UInt32]?
 
     init() {
         track = bt_positions_new()
@@ -1020,11 +1023,28 @@ final class LanePositionBuffer {
     }
 
     func enqueue(timeNs: UInt64, channels: [AddonChannelPosition]) {
+        let channels = places.map { Self.placed(channels, in: $0) } ?? channels
         guard !channels.isEmpty else { return }
         if pending.count >= Self.maxPendingEvents {
             pending.removeFirst(pending.count - Self.maxPendingEvents + 1)
         }
         pending.append((timeNs: timeNs, channels: channels))
+    }
+
+    /// Moves what is known of channel `sources[c]` to channel `c`, as the audio of a lane that goes
+    /// on in other channels is.
+    func move(_ sources: [UInt32]) {
+        guard let track else { return }
+        sources.withUnsafeBufferPointer { bt_positions_place(track, $0.baseAddress, UInt($0.count)) }
+        pending = pending.map { (timeNs: $0.timeNs, channels: Self.placed($0.channels, in: sources)) }
+    }
+
+    private static func placed(_ channels: [AddonChannelPosition], in places: [UInt32]) -> [AddonChannelPosition] {
+        places.enumerated().flatMap { place, source in
+            channels.filter { $0.channel == source }.map {
+                AddonChannelPosition(channel: UInt32(place), x: $0.x, y: $0.y, z: $0.z, size: $0.size, gain: $0.gain)
+            }
+        }
     }
 
     /// Resolves pending events against the lane's frame clock.

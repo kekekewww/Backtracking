@@ -880,6 +880,70 @@ impl History {
         }
     }
 
+    /// Takes over what `earlier` retains, at the same positions, up to `retained_frames` of it.
+    /// Channel `c` of each frame goes on from channel `sources[c]` of `earlier`, or is silent
+    /// where that is `None`. This history must be empty. `earlier` is left empty, and lets go of
+    /// its pages on the way, so that the audio is not held twice. After a failure both are empty
+    /// and stand at the end of `earlier`.
+    pub(super) fn continue_from(
+        &mut self,
+        earlier: &mut Self,
+        sources: &[Option<usize>],
+        retained_frames: usize,
+    ) -> Result<(), CaptureError> {
+        debug_assert_eq!(sources.len(), self.layout.channels);
+        earlier.truncate_to(retained_frames);
+        let retained = earlier.frame_range();
+        self.recycle_all();
+        (self.start, self.end) = (retained.start, retained.start);
+        let channels = earlier.layout.channels;
+        let mut result = Ok(());
+        while result.is_ok() {
+            let sealed = earlier.sealed.pop_front();
+            let Some(page) = sealed.or_else(|| earlier.open.take().map(Arc::new)) else {
+                break;
+            };
+            let frames = page.overlap(&retained, channels);
+            result = self.append_mapped(page.samples(frames, channels), channels, sources);
+        }
+        if result.is_err() {
+            self.recycle_all();
+            (self.start, self.end) = (retained.end, retained.end);
+        }
+        earlier.clear();
+        result
+    }
+
+    /// Appends whole frames of `channels` samples; see [`Self::continue_from`] for `sources`.
+    fn append_mapped(
+        &mut self,
+        mut samples: &[f32],
+        channels: usize,
+        sources: &[Option<usize>],
+    ) -> Result<(), CaptureError> {
+        let layout = self.layout;
+        while !samples.is_empty() {
+            self.ensure_append_capacity()?;
+            let page = self.open.as_mut().expect("capacity was reserved");
+            let previous = page.frames(layout.channels);
+            let count = (layout.page_frames - previous).min(samples.len() / channels);
+            let (now, rest) = samples.split_at(count * channels);
+            for frame in now.chunks_exact(channels) {
+                page.samples.extend(
+                    sources
+                        .iter()
+                        .map(|source| source.map_or(0.0, |channel| frame[channel])),
+                );
+            }
+            for block in previous / PEAK_FRAMES..(previous + count) / PEAK_FRAMES {
+                page.push_summary(block, layout);
+            }
+            self.end += count as u64;
+            samples = rest;
+        }
+        Ok(())
+    }
+
     fn recycle_all(&mut self) {
         for page in self.sealed.drain(..) {
             Self::recycle(&mut self.free, page);

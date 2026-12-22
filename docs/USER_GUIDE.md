@@ -47,7 +47,8 @@ macOS 桌面版可使用滑鼠右鍵或觸控板的次要點擊開啟選單。`C
 - 每次打開來源下拉選單都會更新清單。Windows 會列出仍有播放串流的 App，包含串流已暫停的情況。macOS 會列出 Core Audio 辨識到有播放輸出的 App。找不到要選的 App 時，先讓它播放一段音訊，再重新打開選單。麥克風來源會列出系統目前可用的輸入裝置。
 - 可同時啟用 A 和 B。桌面版的 **Source B** 預設為 **Off**，選擇來源後即啟用。兩路各自選擇來源與 Left、Right、Center、Mid、Side 或 Merged。Merged 沿用來源的單聲道或雙聲道輸出。Center 需要來源提供原生中央聲道。
 - Windows 的 A／B 選用同一來源時，會以裝置的原始取樣率保留兩路音訊，例如 System Side／System Mid。若 WAV 設定使用不同取樣率，會在匯出整段選取時才轉換。暫停後重新開始錄音時，會平滑前後片段的接縫。
-- 在 Windows 換用取樣率不同、聲道數相同的裝置時，已保留的音訊不會清除，新音訊會轉換成原本的取樣率，直到清除歷史或更換來源。例外是原本低於 44.1 kHz、新裝置較高的情況，例如從藍牙耳機的麥克風換成一般麥克風：錄音會從頭開始，以免新音訊的音質受限。
+- 來源的聲道改變時，例如插上單聲道的耳機麥克風，或附加元件開啟另一個檔案，已保留的音訊不會清除。目前的列放得下新來源的所有聲道時，該來源沿用這些列，直到舊音訊移出歷史或清除歷史；放不下時改為顯示新來源的聲道，舊音訊留在名稱相同的聲道。聲道對應不起來時，只有該來源的歷史重新開始，**Sources** 頁會註明。
+- 在 Windows 換用取樣率不同的裝置時，已保留的音訊同樣不會清除，新音訊會轉換成原本的取樣率，直到清除歷史或更換來源。例外是原本低於 44.1 kHz、新裝置較高的情況，例如從藍牙耳機的麥克風換成一般麥克風：錄音會從頭開始，以免新音訊的音質受限。
 - 單一來源可顯示合併波形或上下兩列 L／R。啟用 A／B 時，上列顯示 A、下列顯示 B，各占波形區的一半，並各自顯示音量。
 - 完成框選或保存整段時，旗標標記範圍頭尾。`Shift` 加左鍵拖曳可直接吸附框選；Windows 的 `Ctrl`／macOS 的 `Option` 保留自由框選，也可再加 `Shift` 吸附。目標依附近可見旗標、已畫小節線、已畫秒數線的順序，同類選最近位置；拖動中的端點不吸附自己。只吸附目前畫出的目標；全透明時參考線隱藏，旗標仍可見、可操作。
 - 框選、調整旗標、縮放或平移會固定原編輯素材與視野，背景照常擷取。即時歷史循環覆寫或縮短保留時間，不會改變固定選區的原始取樣；A／B 共用起訖。完成或取消編輯後回到即時視野，手動 Pause 狀態獨立。
@@ -340,7 +341,7 @@ Windows 和 macOS 桌面版在變更後會自動保存保留時間、自動續�
 
 | 狀況 | 檢查方式 |
 | --- | --- |
-| 播放有聲音，但波形沒有更新 | 先確認是固定的編輯視野還是背景擷取已暫停；取消編輯可回到即時視野，手動暫停可用 **Play** 恢復。Windows 確認來源使用預設播放裝置。macOS 確認系統音訊錄製權限。插件確認音軌正在播放或監聽，且 Backtracking 的插入點收得到訊號。 |
+| 播放有聲音，但波形沒有更新 | 先確認是固定的編輯視野還是背景擷取已暫停；取消編輯可回到即時視野，手動暫停可用 **Play** 恢復。Windows 確認來源使用預設播放裝置。macOS 確認系統音訊錄製權限：沒有權限時擷取照常開始，但只收到無聲的訊號，約 10 秒後狀態列和 **Sources** 頁會提醒。插件確認音軌正在播放或監聽，且 Backtracking 的插入點收得到訊號。 |
 | Windows 切換喇叭或耳機後無法擷取 | 確認新的裝置已是系統預設播放裝置，再按 **Play** 重新連線。 |
 | DAW 掃描不到插件 | 確認已複製完整 `.vst3` 或 `.clap`，架構與 DAW 相容，且檔案位於 DAW 會掃描的資料夾。依下方步驟重新掃描。 |
 | DAW 拒絕拖放 | 拖出視窗後保持按住滑鼠，等 WAV 準備完成，再放到可接受音訊檔的時間軸或 Playlist。也可從 Options 選擇 **Save snapshot**，再從保存資料夾手動匯入。 |
@@ -393,7 +394,8 @@ The settings menu offers five background transparency levels. Choose 0%, 25%, 50
 - The source list updates each time you open the drop-down. Windows lists apps with an open playback stream, including paused streams. macOS lists apps that Core Audio identifies as playback sources. If an app is missing, play some audio in it and reopen the list. Microphone entries come from the input devices the system currently makes available.
 - Enable A and B to capture two routes. In the desktop apps, **Source B** is **Off** until you choose a source for it. For each, choose a source and Left, Right, Center, Mid, Side, or Merged. Merged uses the source's mono or stereo output format. Center requires a native center channel.
 - On Windows, A/B routes from the same source, such as System Side and System Mid, use the device's native sample rate. Export converts the whole selection if the WAV rate differs. Capture also smooths the splice when you resume after a pause.
-- When Windows switches to a device with another sample rate and the same number of channels, the audio held stays, and new audio is converted to the rate of the old until you clear the history or change a source. The exception is a rate below 44.1 kHz when the new device has a higher one, for example after a Bluetooth headset's microphone: capture then starts over, so that the old rate does not limit the new audio.
+- When a source comes back with other channels, for example after you plug in a headset with a mono microphone or an add-on opens another file, the audio held stays. While the rows shown have a place for every channel of the source, it keeps those rows until the older audio has left the history or you clear it. Otherwise the rows change to its new channels, and the older audio stays in the channels of the same name. If the channels cannot be matched, only that source starts over, and the **Sources** page says so.
+- When Windows switches to a device with another sample rate, the audio held stays too, and new audio is converted to the rate of the old until you clear the history or change a source. The exception is a rate below 44.1 kHz when the new device has a higher one, for example after a Bluetooth headset's microphone: capture then starts over, so that the old rate does not limit the new audio.
 - For one source, choose a merged waveform or two L/R rows. With A/B enabled, A and B each use half the waveform area and have independent meters.
 - Flags mark range boundaries. `Shift`-drag directly creates a snapped selection; `Ctrl` on Windows / `Option` on macOS keeps free selection, with optional Shift for snapping. Targets prioritize visible flags, then painted bars, then painted seconds; the moving handle excludes itself. Only painted targets are eligible. Fully transparent backgrounds hide guides but retain interactive flags.
 - Selecting, adjusting flags, zooming, or panning fixes the original editing material/view while background capture continues. The selected samples and aligned A/B boundaries survive live rollover or a shorter history limit. Finishing/canceling returns to live view without changing manual Pause.
@@ -684,7 +686,7 @@ For **VST3 and CLAP**, the DAW project stores each plug-in instance's history le
 
 | Symptom | What to check |
 | --- | --- |
-| Audio plays but the waveform stays still | Distinguish a fixed editing view from paused capture: cancel editing to return live, or use **Play** after manual Pause. On Windows, verify the default playback source. On macOS, check audio permission. In a DAW, check playback/monitoring and the signal at the insert. |
+| Audio plays but the waveform stays still | Distinguish a fixed editing view from paused capture: cancel editing to return live, or use **Play** after manual Pause. On Windows, verify the default playback source. On macOS, check the audio permission: without it, capture starts but gets only silence, and the status line and the **Sources** page say so after about 10 seconds. In a DAW, check playback/monitoring and the signal at the insert. |
 | Capture stops after switching Windows playback devices | Set the new device as the default playback device, then press **Play** to reconnect. |
 | The plug-in does not appear in the DAW | Verify that the entire `.vst3` or `.clap` is in a scanned folder and that its architecture matches the DAW. Rescan using the steps below. |
 | The DAW refuses the drop | Drag outside the window, keep the mouse button held while the WAV prepares, and release on an audio timeline or Playlist. You can also choose **Save snapshot** in Options and import the WAV from the saved snapshots folder. |

@@ -183,6 +183,11 @@ uint32_t bt_tracks_push_interleaved(const BtTracks *core, uint32_t lane, const f
 uint32_t bt_tracks_push_planar_stereo(const BtTracks *core, uint32_t lane, const float *left,
                                       const float *right, uint32_t frames, uint64_t timestamp_ns,
                                       double source_rate);
+// As bt_tracks_push_interleaved, for a producer that was made for a lane of this many channels.
+// Its packets are left out once bt_tracks_continue has given the lane a source with others.
+uint32_t bt_tracks_push_packet(const BtTracks *core, uint32_t lane, uint32_t channels,
+                               const float *data, uint32_t frames, uint64_t timestamp_ns,
+                               double source_rate);
 void bt_tracks_poll(const BtTracks *core);
 void bt_tracks_pause(const BtTracks *core);
 void bt_tracks_resume(const BtTracks *core);
@@ -197,11 +202,37 @@ uint64_t bt_tracks_waveform(const BtTracks *core, uint32_t lane, uint32_t view,
                             float *minimum, float *maximum, uint32_t bins);
 uint64_t bt_tracks_first_frame(const BtTracks *core);
 uint64_t bt_tracks_end_frame(const BtTracks *core);
+// The channels a lane has in the history, which bt_tracks_continue can make others than those
+// its packets have.
 uint32_t bt_tracks_channels(const BtTracks *core, uint32_t lane);
+// The channels that the packets of a lane have.
+uint32_t bt_tracks_source_channels(const BtTracks *core, uint32_t lane);
 // Create 1 to 64 lanes with at most 64 channels total.
 BtTracks *bt_tracks_new_lanes(double rate, const uint32_t *widths, size_t count,
                              uint32_t history_secs, uint64_t physical_memory);
 char *bt_lane_letter(uint32_t index);
+
+// Lets the history go on after sources came back with other channels. A lane takes packets with
+// the channels of its source from then on; stop the producer or detach the Sender it had first,
+// and give it the new one after this. The other lanes record on.
+//
+// held names the channels each lane has in the history, and now those its source has: a line for
+// each lane, its channels parted by tabs, each led by its group and a unit separator (0x1f) if it
+// is in one. An empty line in held is a lane that holds nothing yet. One in now is a lane that
+// cannot record, which keeps what it holds.
+//
+// Returns the channels of all lanes together, or 0 when nothing can go on, which leaves the lanes
+// as they are. keeps, one entry per lane, then says whether the lane has the channels it had, and
+// not those of its source. places and moved, 64 entries each, go through the channels of one lane
+// after the other: places has the channel of the source that fills each, and moved the one the lane
+// had that goes on in it, or UINT32_MAX for none.
+uint32_t bt_tracks_continue(const BtTracks *core, const char *held, const char *now,
+                            uint32_t *keeps, uint32_t *places, uint32_t *moved);
+// Whether a lane has channels left that nothing it holds needs any more, which bt_tracks_continue
+// gives up.
+int32_t bt_tracks_has_outlived_channels(const BtTracks *core);
+// Gives the channels of a lane's source other names, a line as in now, while the source goes on.
+void bt_tracks_rename_source(const BtTracks *core, uint32_t lane, const char *now);
 
 // Share immutable pages with a renderer or exporter. Release with bt_frozen_free.
 // View 0/1/2 is merged/left/right, 3 + channel index is native, and 67/68 is the wide L/R pair.
