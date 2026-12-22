@@ -1,5 +1,7 @@
 //! The reduced SADIE II D1 bank. See the root third-party notices for its provenance.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::{Direction, RenderError};
 
 const SOURCE_RATE: u32 = 48_000;
@@ -27,6 +29,22 @@ pub struct HeadModel {
 }
 
 impl HeadModel {
+    /// The model for `sample_rate`, prepared the first time it is asked for. It is kept from
+    /// then on, since a recording is played and written many times at its one rate.
+    pub fn shared(sample_rate: u32) -> Result<Arc<Self>, RenderError> {
+        static PREPARED: Mutex<Vec<Arc<HeadModel>>> = Mutex::new(Vec::new());
+        let mut prepared = PREPARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(model) = prepared
+            .iter()
+            .find(|model| model.sample_rate == sample_rate)
+        {
+            return Ok(Arc::clone(model));
+        }
+        let model = Arc::new(Self::new(sample_rate)?);
+        prepared.push(Arc::clone(&model));
+        Ok(model)
+    }
+
     /// Prepares the reduced SADIE II D1 model for a rate from 8,000 through 384,000 Hz.
     pub fn new(sample_rate: u32) -> Result<Self, RenderError> {
         if !(8_000..=384_000).contains(&sample_rate) {
@@ -167,6 +185,16 @@ fn resampling_plan(sample_rate: u32, taps: usize) -> Vec<Vec<(usize, f64)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_model_is_prepared_once_for_each_rate() {
+        let first = HeadModel::shared(48_000).unwrap();
+        let other = HeadModel::shared(44_100).unwrap();
+        assert_eq!((first.sample_rate, other.sample_rate), (48_000, 44_100));
+        assert!(Arc::ptr_eq(&first, &HeadModel::shared(48_000).unwrap()));
+        assert!(Arc::ptr_eq(&other, &HeadModel::shared(44_100).unwrap()));
+        assert!(HeadModel::shared(0).is_err());
+    }
 
     fn response(model: &HeadModel, azimuth: f32, elevation: f32) -> (Vec<f32>, Vec<f32>) {
         let mut left = vec![0.0; model.taps()];

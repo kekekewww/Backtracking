@@ -170,7 +170,7 @@ impl WideLane {
             .is_some_and(|tracks| tracks.iter().any(|keys| !keys.is_empty()));
         let model = match model {
             Some(model) => Some(Arc::clone(model)),
-            None if has_positions => Some(Arc::new(HeadModel::new(lane.track.sample_rate()).ok()?)),
+            None if has_positions => Some(HeadModel::shared(lane.track.sample_rate()).ok()?),
             None => None,
         };
         let render = if let Some(model) = model {

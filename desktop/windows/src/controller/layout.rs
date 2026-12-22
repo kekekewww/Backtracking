@@ -1,19 +1,9 @@
 use std::collections::HashSet;
-use std::ops::Range;
 
 use backtracking_addon::protocol::Source;
+use backtracking_core::rows::LaneGroup;
 use backtracking_core::{DEFAULT_MAX_BUFFER_SAMPLES, Lane, MeterReadings};
 use backtracking_ui::text::{tr, tr_with};
-
-/// A contiguous group in the lane's captured channel order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LaneGroup {
-    pub(crate) id: String,
-    pub(crate) label: String,
-    pub(crate) channels: Range<usize>,
-    pub(crate) labels: Vec<String>,
-    pub(crate) positioned: bool,
-}
 
 pub(crate) fn lane_groups(
     source: Option<&Source>,
@@ -21,11 +11,11 @@ pub(crate) fn lane_groups(
 ) -> Result<Vec<LaneGroup>, String> {
     combined_channels(channels, None)?;
     let Some(source) = source else {
-        return Ok(vec![numbered_group("", "", channels)]);
+        return Ok(vec![LaneGroup::numbered("", "", channels)]);
     };
     source.validate().map_err(|error| error.to_string())?;
     let Some(groups) = &source.groups else {
-        return Ok(vec![numbered_group("channels", "Channels", channels)]);
+        return Ok(vec![LaneGroup::numbered("channels", "Channels", channels)]);
     };
     let declared: usize = groups.iter().map(|group| group.channels.len()).sum();
     if declared != channels {
@@ -57,18 +47,6 @@ pub(crate) fn lane_groups(
             Ok(result)
         })
         .collect()
-}
-
-fn numbered_group(id: &str, label: &str, channels: usize) -> LaneGroup {
-    LaneGroup {
-        id: id.into(),
-        label: label.into(),
-        positioned: false,
-        channels: 0..channels,
-        labels: (1..=channels)
-            .map(|channel| format!("Channel {channel}"))
-            .collect(),
-    }
 }
 
 /// Retained audio receives one eighth of RAM, between 256 MiB and 2 GiB.

@@ -685,7 +685,7 @@ impl Recorder {
             |request| match editing {
                 Some(edit) => Some(
                     (0..lane_count)
-                        .map(|lane| edit.track(lane).cloned())
+                        .map(|lane| edit.audio.track(lane).cloned())
                         .collect(),
                 ),
                 None => controller

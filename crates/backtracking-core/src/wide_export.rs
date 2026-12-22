@@ -298,7 +298,7 @@ pub fn export_wide_track(
     let model = jobs
         .iter()
         .any(|job| matches!(job.audio, Audio::Binaural))
-        .then(|| HeadModel::new(track.sample_rate()).map(Arc::new))
+        .then(|| HeadModel::shared(track.sample_rate()))
         .transpose()
         .map_err(io::Error::other)?;
     std::fs::create_dir_all(output)?;

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use backtracking_core::lanes::LaneChannel;
+pub(crate) use backtracking_core::rows::LaneGroup;
 use backtracking_core::{
     CaptureError, CaptureState, ChannelRoute, ChannelRouting, DurationChoice, FrozenTrack,
     FrozenPositionTrack,
@@ -30,7 +31,7 @@ mod waveform;
 #[cfg(test)]
 mod waveform_tests;
 use configure::lane_channels;
-pub(crate) use layout::{LaneGroup, LaneMeterReadings, lane_fits};
+pub(crate) use layout::{LaneMeterReadings, lane_fits};
 use layout::{lane_groups, lane_meter_readings, machine_history_budget_samples};
 pub(crate) use waveform::ChannelWaveform;
 use waveform::ChannelWaveforms;
@@ -481,7 +482,6 @@ pub(crate) struct EditSnapshot {
     /// The lanes of one frozen view. They share the capture's pages.
     pub(crate) snapshots: Arc<[FrozenTrack]>,
     /// Position history by logical lane, shared with this view until live writes diverge.
-    #[allow(dead_code)] // Export and moving-source rendering consume this in the next wave.
     pub(crate) positions: Vec<FrozenPositionTrack>,
     pub(crate) bar_markers: Vec<u64>,
     pub(crate) generation: u64,

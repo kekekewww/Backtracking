@@ -7,7 +7,6 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::clip_export::{self, ExportOptions};
 use crate::context_menu::{self, WindowCommand};
 use crate::controller::{
     CaptureSource, ChannelWaveform, Controller, EditSnapshot, LaneGroup, LaneMeterReadings,
@@ -27,13 +26,13 @@ use crate::startup;
 use crate::tray::{self, Tray};
 use crate::updater::{UpdateOptions, UpdateStep};
 use crate::window_order;
-use backtracking_core::waveform::{PairGroup, PairSide, PreviewLane};
+use backtracking_core::rows::{self, Clip};
+use backtracking_core::waveform::{PairGroup, PairSide};
 use backtracking_core::{
     AutoResumeDelay, ChannelRoute, DurationChoice, Fades, FrozenTrack, Lane, MAX_LANES, Preview,
     SOURCE_NAME_LIMIT, TakeLabel, WavExportProfile, WaveformView, cleanup, file_name_source,
     waveform,
 };
-use backtracking_core::{FrozenPositionTrack, spatial::HeadModel};
 use backtracking_ui::stack::{self, LaneBox};
 use backtracking_ui::text::LanguageChoice;
 use backtracking_ui::{
@@ -71,6 +70,7 @@ use winit::{
 
 mod addon_sources;
 mod addons_page;
+mod clip;
 mod commands;
 mod flag_keys;
 mod harness;
@@ -83,6 +83,7 @@ mod text;
 
 use addon_sources::AddonSources;
 use addons_page::{AddonsPage, PageRequest};
+use clip::{ClipFormat, ClipSpec, ExportedWav, FrozenLanes, WavClip, spawn_wav_write};
 use commands::Refusal;
 use hotkeys_page::HotkeysPage;
 use look::AddonLook;
@@ -570,8 +571,6 @@ struct Recorder {
     /// What each logical lane knows of its active channels, while capture runs; one for
     /// every lane there can be.
     activity: Vec<ChannelActivity>,
-    /// Head models for binaural preview, one per sample rate, made once and kept.
-    head_models: Vec<Arc<HeadModel>>,
     /// The names the user gave sources for their files.
     source_names: SourceNames,
     last_interaction: Instant,
@@ -1204,60 +1203,6 @@ impl LanePlan {
     }
 }
 
-/// The group a lane wider than two channels shows: the chosen one, else the first, else all
-/// of its channels, numbered.
-fn group_on_show(
-    groups: &[LaneGroup],
-    shown: Option<&str>,
-    channels: usize,
-) -> (LaneGroup, Vec<(String, String)>) {
-    let group = shown
-        .and_then(|id| groups.iter().find(|group| group.id == id))
-        .or_else(|| groups.first())
-        .filter(|group| !group.channels.is_empty() && group.channels.end <= channels)
-        .cloned()
-        .unwrap_or_else(|| numbered_group(channels));
-    let choices = groups
-        .iter()
-        .map(|group| (group.id.clone(), group.label.clone()))
-        .collect();
-    (group, choices)
-}
-
-/// Every channel of a lane, numbered from 1, for a lane whose groups do not fit it.
-fn numbered_group(channels: usize) -> LaneGroup {
-    LaneGroup {
-        id: String::new(),
-        positioned: false,
-        label: String::new(),
-        channels: 0..channels,
-        labels: (1..=channels).map(|channel| channel.to_string()).collect(),
-    }
-}
-
-/// The add-on declares whether this group supplies object positions.
-fn is_objects(group: &LaneGroup) -> bool {
-    group.positioned
-}
-
-/// The group the pair of a lane is made from: its first group that is not the objects, or
-/// every channel of the lane, numbered, when it has none that fits.
-fn channels_group(groups: &[LaneGroup], channels: usize) -> LaneGroup {
-    groups
-        .iter()
-        .find(|group| {
-            !is_objects(group) && !group.channels.is_empty() && group.channels.end <= channels
-        })
-        .cloned()
-        .unwrap_or_else(|| numbered_group(channels))
-}
-
-/// The pair of a lane, made from its Channels group; `None` when the group is too wide.
-fn pair_group(groups: &[LaneGroup], channels: usize) -> Option<PairGroup> {
-    let group = channels_group(groups, channels);
-    PairGroup::new(group.channels.start, &group.labels)
-}
-
 /// How often a lane that hides silent rows asks which of its channels are active.
 const ACTIVITY_INTERVAL: Duration = Duration::from_millis(250);
 /// A channel's row goes only once this many answers in a row have found it silent.
@@ -1301,49 +1246,22 @@ impl ChannelActivity {
     }
 }
 
-/// The channels of `group` that get a row: every one when `active` is `None`, else only the
-/// active ones, and none at all while no channel but the front left and right is active, which
-/// the pair already shows.
-fn shown_channels(group: &LaneGroup, active: Option<u64>) -> Vec<usize> {
-    let all = group.channels.clone();
-    let Some(active) = active else {
-        return all.collect();
-    };
-    let is_active = |channel: usize| channel < 64 && active & (1 << channel) != 0;
-    let front = |channel: usize| {
-        group
-            .labels
-            .get(channel - group.channels.start)
-            .is_some_and(|label| ["FL", "FR", "L", "R"].contains(&label.as_str()))
-    };
-    if !all
-        .clone()
-        .any(|channel| is_active(channel) && !front(channel))
-    {
-        return Vec::new();
-    }
-    all.filter(|&channel| is_active(channel)).collect()
-}
-
 /// Works out, off the window's thread, which channels of the lanes in `hiding` (by logical
-/// lane) are active in frozen `snapshots`.
+/// lane) are active in frozen `audio`.
 fn frozen_activity(
-    snapshots: &Arc<[FrozenTrack]>,
-    lanes: &[usize],
+    audio: &FrozenLanes,
     hiding: Vec<bool>,
 ) -> Option<JoinHandle<Vec<Option<u64>>>> {
     if !hiding.contains(&true) {
         return None;
     }
-    let snapshots = Arc::clone(snapshots);
-    let lanes = lanes.to_vec();
+    let audio = audio.clone();
     thread::Builder::new()
         .name("backtracking-frozen-activity".into())
         .spawn(move || {
             (0..hiding.len())
                 .map(|lane| {
-                    let index = lanes.iter().position(|&held| held == lane)?;
-                    let track = snapshots.get(index).filter(|_| hiding[lane])?;
+                    let track = audio.track(lane).filter(|_| hiding[lane])?;
                     Some(if track.channels() > 2 {
                         track.active_channels()
                     } else {
@@ -1508,66 +1426,6 @@ fn row_drag(
     row_at_height(lanes, boxes, offset).map(RowDrag::To)
 }
 
-/// The rows a choice of rows names, by logical lane: what a selection writes and plays.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ChosenRows {
-    /// The one lane the rows lie in, or `None` when they lie in more than one.
-    lane: Option<usize>,
-    /// By logical lane, up to the last lane the rows lie in: the lane-native channels of the
-    /// channel rows chosen, in order, or `None` for the whole lane. Empty when only the pair
-    /// is chosen. A lane past the end has no rows chosen.
-    native: Vec<Option<Vec<usize>>>,
-    /// By logical lane, up to the last lane the rows lie in: whether the pair (either of its
-    /// rows) is chosen.
-    pair: Vec<bool>,
-}
-
-/// What `rows` name, or `None` when no rows are named, which means every row.
-fn chosen_rows(rows: &[RowSource]) -> Option<ChosenRows> {
-    let count = rows.iter().map(|row| row.lane() + 1).max()?;
-    let lanes: Vec<usize> = (0..count)
-        .filter(|&lane| rows.iter().any(|row| row.lane() == lane))
-        .collect();
-    let lane = match lanes.as_slice() {
-        [lane] => Some(*lane),
-        _ => None,
-    };
-    let in_lane = |lane: usize| rows.iter().filter(move |row| row.lane() == lane);
-    let pair = (0..count)
-        .map(|lane| in_lane(lane).any(|row| matches!(row, RowSource::Pair(..))))
-        .collect();
-    let native: Vec<Option<Vec<usize>>> = (0..count)
-        .map(|lane| {
-            in_lane(lane).next()?;
-            let mut channels = Vec::new();
-            for row in in_lane(lane) {
-                match *row {
-                    RowSource::View(_, WaveformView::Left) => channels.push(0),
-                    RowSource::View(_, WaveformView::Right) => channels.push(1),
-                    // A merged row is the whole lane.
-                    RowSource::View(..) => return None,
-                    RowSource::Channel(_, channel) => channels.push(channel),
-                    RowSource::Pair(..) => {}
-                }
-            }
-            channels.sort_unstable();
-            channels.dedup();
-            Some(channels)
-        })
-        .collect();
-    Some(ChosenRows { lane, native, pair })
-}
-
-impl ChosenRows {
-    /// What these rows choose of logical lane `lane`.
-    fn lane_choice(&self, lane: usize) -> RowChoice {
-        RowChoice {
-            channels: self.native.get(lane).cloned().flatten(),
-            pair: self.pair.get(lane).copied().unwrap_or(false),
-        }
-    }
-}
-
 /// By logical lane, up to the last lane `lanes` draw: whether `rows` hold every row `lanes`
 /// draw of that lane. Such a lane is written whole, as it is when rows are not separate.
 fn lanes_chosen_whole(lanes: &[LanePlan], rows: &[RowSource]) -> Vec<bool> {
@@ -1657,85 +1515,6 @@ fn carry_rows(
             .filter(|row| new.iter().all(|plan| plan.lane != row.lane())),
     );
     carried
-}
-
-/// What the export call writes of one wide or narrow snapshot, worked out on the export
-/// worker. `groups` are all the lane's groups frozen with the audio, `shown` the group on show
-/// when the clip was made, and `active` the lane's active channels in the frozen audio when the
-/// lane hides silent rows and is written whole.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct LaneWrite {
-    /// Lane-native channels written, or `None` for every channel of `shown`.
-    channels: Option<Vec<usize>>,
-    pair: bool,
-    /// The group the written channels are named by, and whose objects may move.
-    shown: Option<LaneGroup>,
-    /// The lane's Channels group, which the pair is made from.
-    bed: Option<LaneGroup>,
-}
-
-fn lane_write(
-    width: usize,
-    choice: &RowChoice,
-    groups: &[LaneGroup],
-    shown: Option<&LaneGroup>,
-    active: Option<u64>,
-) -> LaneWrite {
-    if width <= 2 {
-        // One side of a stereo lane is written on its own; anything else is the whole lane.
-        return LaneWrite {
-            channels: choice
-                .channels
-                .clone()
-                .filter(|channels| channels.len() == 1 && width == 2),
-            ..LaneWrite::default()
-        };
-    }
-    let fits = |group: &&LaneGroup| !group.channels.is_empty() && group.channels.end <= width;
-    let bed = groups
-        .iter()
-        .filter(fits)
-        .find(|group| !is_objects(group))
-        .cloned();
-    let (channels, pair, shown) = match &choice.channels {
-        None => {
-            let shown = shown.cloned();
-            // A lane that hides silent rows writes what it shows: its active channels, or none
-            // but the pair while nothing beyond the front left and right has sound.
-            let channels = active.map(|active| {
-                let group = shown
-                    .clone()
-                    .or_else(|| bed.clone())
-                    .unwrap_or_else(|| numbered_group(width));
-                shown_channels(&group, Some(active))
-            });
-            (channels, true, shown)
-        }
-        Some(native) => {
-            // The rows are named by their own group, whatever is on show now: the objects
-            // when any row is an object, else the group that holds them.
-            let holding = |objects: bool| {
-                groups.iter().filter(fits).find(|group| {
-                    is_objects(group) == objects
-                        && native
-                            .iter()
-                            .any(|channel| group.channels.contains(channel))
-                })
-            };
-            let named = holding(true).or_else(|| holding(false)).or(shown).cloned();
-            (Some(native.clone()), choice.pair, named)
-        }
-    };
-    // A lane of objects only makes its pair from every channel, numbered, as its rows show.
-    let bed = bed.or_else(|| {
-        (pair && shown.as_ref().is_some_and(is_objects)).then(|| numbered_group(width))
-    });
-    LaneWrite {
-        channels,
-        pair,
-        shown,
-        bed,
-    }
 }
 
 /// The least width of the plot, and height of a lane, that take the compact transport.
@@ -1855,19 +1634,11 @@ fn meter_value(mode: MeterMode, readings: LaneMeterReadings) -> Option<f32> {
 }
 
 struct FrozenEdit {
-    snapshots: Arc<[FrozenTrack]>,
-    lanes: Vec<usize>,
+    audio: FrozenLanes,
     bars: Vec<u64>,
     /// The audio that fills the plot's width: the history setting or, when wide lanes leave
     /// room for less, what memory holds.
     retention_seconds: f32,
-    export_options: ExportOptions,
-    /// Channel groups frozen with the audio, by logical lane: every group, not only the one on
-    /// show.
-    groups: Vec<Vec<LaneGroup>>,
-    shown_groups: Vec<Option<String>>,
-    /// Position tracks frozen with the audio, by logical lane.
-    positions: Vec<FrozenPositionTrack>,
     /// Which channels of each logical lane are active in the frozen audio, once known. A lane
     /// past the end is not known.
     activity: Vec<Option<u64>>,
@@ -1876,19 +1647,8 @@ struct FrozenEdit {
 }
 
 impl FrozenEdit {
-    /// The rows `rows` choose, by snapshot (physical order): the lane-native channels of the
-    /// channel rows and whether the pair is chosen. No rows choose every row of every lane.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn row_choice(&self, rows: &[RowSource]) -> Vec<RowChoice> {
-        let chosen = chosen_rows(rows);
-        self.lanes
-            .iter()
-            .map(|&lane| {
-                chosen
-                    .as_ref()
-                    .map_or_else(RowChoice::default, |chosen| chosen.lane_choice(lane))
-            })
-            .collect()
+    fn frames(&self) -> Range<u64> {
+        self.audio.frames()
     }
 
     /// Collects the frozen activity once it is worked out. True while it is still coming.
@@ -1904,25 +1664,13 @@ impl FrozenEdit {
         self.activity_job.is_some()
     }
 
-    fn track(&self, lane: usize) -> Option<&FrozenTrack> {
-        self.lanes
-            .iter()
-            .position(|&logical| logical == lane)
-            .and_then(|index| self.snapshots.get(index))
-    }
-
-    fn frames(&self) -> Range<u64> {
-        self.snapshots
-            .first()
-            .map_or(0..0, FrozenTrack::frame_range)
-    }
 }
 
 struct EditRequest {
     result: mpsc::Receiver<Option<EditSnapshot>>,
     generation: u64,
     retention_seconds: f32,
-    saves: Vec<SnapshotSpec>,
+    saves: Vec<ClipSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1942,60 +1690,7 @@ struct EditPreviewJob {
 
 struct SnapshotRead {
     result: mpsc::Receiver<Option<EditSnapshot>>,
-    saves: Vec<SnapshotSpec>,
-}
-
-struct SnapshotSpec {
-    selection: Option<Range<u64>>,
-    fades: Fades,
-    output: PathBuf,
-    format: ClipFormat,
-    flags: Option<FlagUpdate>,
-    export_options: ExportOptions,
-    /// The rows saved, or none for every row.
-    rows: Vec<RowSource>,
-    /// By logical lane: `rows` hold every row the window drew of it, so it is saved whole.
-    /// A lane past the end is not.
-    whole: Vec<bool>,
-    /// Marks a save an add-on asked for, so its reply can list the files (`commands`).
-    tag: Option<u64>,
-}
-
-/// How a clip's files are written: their format, each lane's channels and source name, and
-/// which lanes are saved. Routes, names and `lane` count logical lanes, 0 for A, 1 for B and
-/// so on; routes hold one for every lane, and a lane past the end of names or `hide_silent` has
-/// no name and shows its silent rows.
-#[derive(Clone, Debug, PartialEq)]
-struct ClipFormat {
-    profile: WavExportProfile,
-    routes: Vec<ChannelRoute>,
-    force_mono: bool,
-    /// What each lane's source is called in its file name.
-    names: Vec<String>,
-    /// One lane of a recording of several, or `None` for every lane.
-    lane: Option<usize>,
-    /// The L/R pair of a wide lane is written binaural rather than as the stereo fold-down.
-    pair_binaural: bool,
-    /// By logical lane: the lane hides its silent rows, so written whole it writes only the
-    /// channels active in its frozen audio, and the pair.
-    hide_silent: Vec<bool>,
-}
-
-impl ClipFormat {
-    /// Every lane, with no source names.
-    #[cfg(test)]
-    fn unnamed(routes: impl Into<Vec<ChannelRoute>>, force_mono: bool) -> Self {
-        let routes = routes.into();
-        Self {
-            profile: WavExportProfile::default(),
-            names: vec![String::new(); routes.len()],
-            hide_silent: vec![false; routes.len()],
-            routes,
-            force_mono,
-            lane: None,
-            pair_binaural: false,
-        }
-    }
+    saves: Vec<ClipSpec>,
 }
 
 type RetiredValue = Box<dyn std::any::Any + Send>;
@@ -2036,74 +1731,6 @@ impl Drop for UiRetirement {
             let _ = worker.join();
         }
     }
-}
-
-impl SnapshotSpec {
-    fn frozen_clip(mut self, snapshot: &EditSnapshot) -> Option<WavClip> {
-        self.export_options.groups = snapshot_groups(snapshot);
-        self.clip(
-            Arc::clone(&snapshot.snapshots),
-            &snapshot.lanes,
-            &snapshot.groups,
-        )
-        .map(|clip| clip.with_positions(&snapshot.positions))
-    }
-
-    /// `groups` are the channel groups frozen with the audio, by logical lane.
-    fn clip(
-        mut self,
-        snapshots: Arc<[FrozenTrack]>,
-        lanes: &[usize],
-        groups: &[Vec<LaneGroup>],
-    ) -> Option<WavClip> {
-        if lanes.len() != snapshots.len() || lanes.iter().any(|&lane| lane >= MAX_LANES) {
-            return None;
-        }
-        if let Some(flags) = &mut self.flags {
-            flags.frames = snapshots.first()?.frame_range();
-        }
-        WavClip::new(
-            snapshots,
-            lanes,
-            self.selection.as_ref(),
-            self.fades,
-            self.output,
-            self.format,
-            self.flags,
-        )
-        .and_then(|mut clip| {
-            clip.export_options = self.export_options;
-            clip.tag = self.tag;
-            clip.with_rows(&self.rows, groups)
-        })
-        .map(|clip| clip.whole_lanes(&self.whole))
-    }
-}
-
-/// By physical lane (snapshot order): the route of the logical lane each one holds.
-fn physical_routes(routes: &[ChannelRoute], lanes: &[usize]) -> Vec<ChannelRoute> {
-    lanes
-        .iter()
-        .map(|&lane| routes.get(lane).copied().unwrap_or(ChannelRoute::Merged))
-        .collect()
-}
-
-/// By physical lane (snapshot order): the group on show of the logical lane each one holds.
-fn snapshot_groups(snapshot: &EditSnapshot) -> Vec<Option<crate::controller::LaneGroup>> {
-    snapshot
-        .lanes
-        .iter()
-        .map(|&lane| {
-            let groups = snapshot.groups.get(lane)?;
-            snapshot
-                .shown_groups
-                .get(lane)
-                .and_then(Option::as_ref)
-                .and_then(|id| groups.iter().find(|group| &group.id == id))
-                .or_else(|| groups.first())
-                .cloned()
-        })
-        .collect()
 }
 
 fn edit_preview(
@@ -2163,20 +1790,6 @@ struct FlagUpdate {
     /// By logical lane: whether `rows` held every row of that lane when the flags were left.
     /// A lane past the end did not.
     whole: Vec<bool>,
-}
-
-fn snapshot_source(
-    editing: Option<&Arc<[FrozenTrack]>>,
-    pending: bool,
-    live: impl FnOnce() -> Option<Arc<[FrozenTrack]>>,
-) -> Option<Arc<[FrozenTrack]>> {
-    if let Some(editing) = editing {
-        Some(Arc::clone(editing))
-    } else if pending {
-        None
-    } else {
-        live()
-    }
 }
 
 fn edit_snapshot_matches(snapshot: &EditSnapshot, generation: u64) -> bool {
@@ -2358,364 +1971,6 @@ struct ExportJob {
     worker: JoinHandle<io::Result<ExportedWav>>,
 }
 
-struct WavClip {
-    snapshots: Arc<[FrozenTrack]>,
-    /// The logical lane, 0 for A, 1 for B and so on, of each snapshot.
-    lanes: Vec<usize>,
-    frames: Range<usize>,
-    fades: Fades,
-    output: PathBuf,
-    format: ClipFormat,
-    flags: Option<FlagUpdate>,
-    /// `groups` holds, by snapshot, the group on show when the clip was made.
-    export_options: ExportOptions,
-    /// By snapshot: every channel group frozen with the audio, not only the one on show.
-    groups: Vec<Vec<LaneGroup>>,
-    /// By snapshot: the rows chosen, as lane-native channels and the pair.
-    rows: Vec<RowChoice>,
-    /// The logical lanes the chosen rows lie in, when rows were chosen in more than one: only
-    /// these are written. `None` writes every lane (or the one in `format.lane`).
-    only: Option<Vec<usize>>,
-    /// By snapshot: the position tracks frozen with the audio, when the clip was made from a
-    /// frozen view.
-    positions: Vec<Option<FrozenPositionTrack>>,
-    /// The save an add-on asked for, from `SnapshotSpec::tag`.
-    tag: Option<u64>,
-}
-
-/// The rows of one lane a clip writes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct RowChoice {
-    /// Lane-native channels of the channel rows chosen, in order; `None` for the whole lane.
-    channels: Option<Vec<usize>>,
-    /// Whether either pair row is chosen.
-    pair: bool,
-}
-
-impl WavClip {
-    fn new(
-        snapshots: Arc<[FrozenTrack]>,
-        lanes: &[usize],
-        selection: Option<&Range<u64>>,
-        fades: Fades,
-        output: PathBuf,
-        format: ClipFormat,
-        flags: Option<FlagUpdate>,
-    ) -> Option<Self> {
-        if snapshots.len() > format.routes.len()
-            || lanes.len() != snapshots.len()
-            || lanes.iter().any(|&lane| lane >= format.routes.len())
-            || format.lane.is_some_and(|lane| !lanes.contains(&lane))
-        {
-            return None;
-        }
-        let visible = snapshots.first()?.frame_range();
-        let selected = selection.cloned().unwrap_or_else(|| visible.clone());
-        if selected.is_empty() || selected.start < visible.start || selected.end > visible.end {
-            return None;
-        }
-        let start = usize::try_from(selected.start - visible.start).ok()?;
-        let end = usize::try_from(selected.end - visible.start).ok()?;
-        let count = snapshots.len();
-        Some(Self {
-            snapshots,
-            lanes: lanes.to_vec(),
-            frames: start..end,
-            fades,
-            output,
-            format,
-            flags,
-            export_options: ExportOptions::default(),
-            groups: vec![Vec::new(); count],
-            rows: vec![RowChoice::default(); count],
-            only: None,
-            positions: vec![None; count],
-            tag: None,
-        })
-    }
-
-    /// Hands the clip the position tracks frozen with its audio, by logical lane.
-    fn with_positions(mut self, positions: &[FrozenPositionTrack]) -> Self {
-        self.positions = self
-            .lanes
-            .iter()
-            .map(|&lane| positions.get(lane).cloned())
-            .collect();
-        self
-    }
-
-    /// Writes only `rows`, or every row when there are none: only the lanes they lie in, and
-    /// of a lane only the channels of its rows. `groups` are the channel groups frozen with
-    /// the audio, by logical lane; the rows' own group names their files, even when another
-    /// group is on show now.
-    fn with_rows(mut self, rows: &[RowSource], groups: &[Vec<LaneGroup>]) -> Option<Self> {
-        self.groups = self
-            .lanes
-            .iter()
-            .map(|&lane| groups.get(lane).cloned().unwrap_or_default())
-            .collect();
-        let Some(chosen) = chosen_rows(rows) else {
-            return Some(self);
-        };
-        if let Some(lane) = chosen.lane {
-            if !self.lanes.contains(&lane) {
-                return None;
-            }
-            self.format.lane = Some(lane);
-        } else {
-            // Rows in some lanes of many: the lanes without a chosen row are left out, as a
-            // lane is when the rows lie in one other lane.
-            let mut only: Vec<usize> = rows.iter().map(|row| row.lane()).collect();
-            only.sort_unstable();
-            only.dedup();
-            if only.iter().any(|lane| !self.lanes.contains(lane)) {
-                return None;
-            }
-            self.only = Some(only);
-        }
-        for (index, &lane) in self.lanes.iter().enumerate() {
-            let choice = chosen.lane_choice(lane);
-            let track = self.snapshots.get(index)?;
-            if choice
-                .channels
-                .as_ref()
-                .is_some_and(|channels| channels.iter().any(|&channel| channel >= track.channels()))
-            {
-                return None;
-            }
-            self.rows[index] = choice;
-        }
-        Some(self)
-    }
-
-    /// Writes the lanes in `whole` (by logical lane) whole: their rows were every row drawn.
-    fn whole_lanes(mut self, whole: &[bool]) -> Self {
-        for (index, &lane) in self.lanes.iter().enumerate() {
-            if whole.get(lane).copied().unwrap_or(false) {
-                self.rows[index] = RowChoice::default();
-            }
-        }
-        self
-    }
-
-    /// What snapshot `index` writes. Runs on the export worker: a lane that hides silent rows
-    /// and is written whole asks its frozen audio which channels are active.
-    fn lane_write(&self, index: usize) -> LaneWrite {
-        let Some(track) = self.snapshots.get(index) else {
-            return LaneWrite::default();
-        };
-        let default = RowChoice::default();
-        let choice = self.rows.get(index).unwrap_or(&default);
-        let active = (track.channels() > 2
-            && choice.channels.is_none()
-            && self
-                .lanes
-                .get(index)
-                .is_some_and(|&lane| self.format.hide_silent.get(lane) == Some(&true)))
-        .then(|| track.active_channels());
-        lane_write(
-            track.channels(),
-            choice,
-            self.groups.get(index).map_or(&[], Vec::as_slice),
-            self.export_options
-                .groups
-                .get(index)
-                .and_then(Option::as_ref),
-            active,
-        )
-    }
-
-    /// The snapshots written: every one, or the one of the lane saved on its own.
-    /// The snapshots written, in order: the one lane chosen, the lanes the chosen rows lie in,
-    /// or every lane.
-    fn saved(&self) -> Vec<usize> {
-        let one = self
-            .format
-            .lane
-            .and_then(|lane| self.lanes.iter().position(|&held| held == lane));
-        if let Some(index) = one {
-            return vec![index];
-        }
-        (0..self.snapshots.len())
-            .filter(|&index| {
-                self.only
-                    .as_ref()
-                    .is_none_or(|only| only.contains(&self.lanes[index]))
-            })
-            .collect()
-    }
-
-    fn write(self, keep: bool) -> io::Result<ExportedWav> {
-        let format = &self.format;
-        let saved = self.saved();
-        // Every file of a recording of several lanes carries its lane's letter. A lane saved
-        // on its own keeps it, so its file still says which lane it was.
-        let labels: Vec<_> = saved
-            .iter()
-            .map(|&index| self.lanes[index])
-            .map(|lane| {
-                let letter = (self.snapshots.len() >= 2)
-                    .then(|| Lane::from_index(lane))
-                    .flatten();
-                TakeLabel::new(format.names.get(lane).map_or("", String::as_str), letter)
-            })
-            .collect();
-        let routes = physical_routes(&format.routes, &self.lanes);
-        // Everything is held by snapshot, so it moves along with the snapshots written: a
-        // B-only save hands B's rows, groups and positions over in the first place.
-        let writes: Vec<LaneWrite> = saved.iter().map(|&index| self.lane_write(index)).collect();
-        let mut options = self.export_options.clone();
-        options.groups = writes.iter().map(|write| write.shown.clone()).collect();
-        let rows: Vec<clip_export::RowExport<'_>> = writes
-            .iter()
-            .zip(saved.iter().copied())
-            .map(|(write, index)| clip_export::RowExport {
-                channels: write.channels.clone(),
-                pair: write.pair,
-                pair_binaural: format.pair_binaural,
-                bed: write.bed.as_ref(),
-                positions: self.positions.get(index).and_then(Option::as_ref),
-            })
-            .collect();
-        // Frozen tracks share the capture's pages, so the copies are cheap.
-        let snapshots: Vec<FrozenTrack> = saved
-            .iter()
-            .map(|&index| self.snapshots[index].clone())
-            .collect();
-        let routes: Vec<ChannelRoute> = saved.iter().map(|&index| routes[index]).collect();
-        let written = clip_export::export_rows(
-            &self.output,
-            &snapshots,
-            self.frames.clone(),
-            self.fades,
-            format.profile,
-            &routes,
-            format.force_mono,
-            &labels,
-            &options,
-            &rows,
-        )?;
-        let lanes = written
-            .tracks
-            .iter()
-            .map(|track| track.and_then(|track| saved.get(track)).map(|&index| self.lanes[index]))
-            .collect();
-        let mut result = ExportedWav {
-            paths: written.paths,
-            objects_in_mono: written.objects_in_mono,
-            keep,
-            flags: self.flags,
-            lanes,
-        };
-        if !keep {
-            for path in &mut result.paths {
-                *path = dunce::canonicalize(&path)?;
-            }
-        }
-        Ok(result)
-    }
-}
-
-struct ExportedWav {
-    /// Every file written, the positions file included.
-    paths: Vec<PathBuf>,
-    /// Objects without positions had to be written in mono.
-    objects_in_mono: bool,
-    keep: bool,
-    flags: Option<FlagUpdate>,
-    /// By path: the logical lane whose audio it holds, when that is known.
-    lanes: Vec<Option<usize>>,
-}
-
-type WavPayload = Arc<std::sync::Mutex<Option<WavClip>>>;
-
-fn wav_job(
-    clip: WavClip,
-    keep: bool,
-) -> (
-    WavPayload,
-    impl FnOnce() -> io::Result<ExportedWav> + Send + 'static,
-) {
-    // The caller keeps a recovery reference until spawning succeeds. If the OS
-    // rejects a new thread, dropping its closure cannot free the large audio on UI.
-    let payload = Arc::new(std::sync::Mutex::new(Some(clip)));
-    let work = Arc::clone(&payload);
-    (payload, move || {
-        let clip = work
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .expect("one WAV writer owns the payload");
-        clip.write(keep)
-    })
-}
-
-// The error hands the clip back so it is dropped off this thread; it is rare and short-lived.
-#[allow(clippy::result_large_err)]
-fn spawn_wav_write(
-    name: &str,
-    clip: WavClip,
-    keep: bool,
-) -> Result<JoinHandle<io::Result<ExportedWav>>, (io::Error, WavClip)> {
-    let (payload, job) = wav_job(clip, keep);
-    match thread::Builder::new().name(name.into()).spawn(job) {
-        Ok(worker) => Ok(worker),
-        Err(error) => {
-            let clip = payload
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take()
-                .expect("an unstarted WAV job still owns its payload");
-            Err((error, clip))
-        }
-    }
-}
-
-impl ExportedWav {
-    /// The status line after the files were saved: by the Save command (`snapshot`) or a
-    /// drag. It counts the WAV files and the positions files apart, and says once when
-    /// objects without positions were written in mono.
-    fn saved_message(&self, language: Language, snapshot: bool) -> String {
-        let positions = self
-            .paths
-            .iter()
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-            })
-            .count();
-        let files = match self.paths.as_slice() {
-            [file] => file.display().to_string(),
-            [first, ..] => language.files_in(
-                self.paths.len() - positions,
-                positions,
-                &first.parent().unwrap_or(first).display().to_string(),
-            ),
-            [] => String::new(),
-        };
-        let saved = language.saved(snapshot, &files);
-        if self.objects_in_mono {
-            language.tr_with(
-                "Objects without positions were written in mono. {saved}",
-                &[("saved", &saved)],
-            )
-        } else {
-            saved
-        }
-    }
-}
-
-impl Drop for ExportedWav {
-    fn drop(&mut self) {
-        // Native file drags need a readable path, which must remain stable after acceptance.
-        if !self.keep {
-            for path in &self.paths {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
 impl Recorder {
     fn new(
         mut controller: Controller,
@@ -2833,7 +2088,6 @@ impl Recorder {
             pair_render: settings.pair_render,
             hide_silent: settings.hide_silent_channels,
             activity: vec![ChannelActivity::default(); MAX_LANES],
-            head_models: Vec::new(),
             source_names: settings.source_names,
             last_interaction: Instant::now(),
             recording_started: None,
@@ -3227,7 +2481,8 @@ impl Recorder {
             }
             RowSource::View(lane, _) => lane_name(lane).into(),
             RowSource::Channel(lane, channel) => {
-                let edit_groups = self.editing.as_ref().and_then(|edit| edit.groups.get(lane));
+                let edit = self.editing.as_ref();
+                let edit_groups = edit.and_then(|edit| edit.audio.groups.get(lane));
                 let groups =
                     edit_groups.map_or_else(|| self.controller.lane_groups(lane), Vec::as_slice);
                 let shown = self.lanes.iter().find_map(|plan| match &plan.kind {
@@ -3252,14 +2507,6 @@ impl Recorder {
     /// channel's name starts with its lane's letter.
     fn rows_name(&self, rows: &[RowSource]) -> String {
         rows_label(rows, self.dual_source(), |row| self.row_name(row))
-    }
-
-    fn current_snapshots(&self) -> Option<Arc<[FrozenTrack]>> {
-        snapshot_source(
-            self.editing.as_ref().map(|edit| &edit.snapshots),
-            self.edit_request.is_some(),
-            || None,
-        )
     }
 
     fn retire<T: Send + 'static>(&mut self, value: T) {
@@ -3336,7 +2583,7 @@ impl Recorder {
             return;
         };
         let request = self.edit_request.take().expect("edit request was observed");
-        let Some(snapshot) =
+        let Some(mut snapshot) =
             snapshots.and_then(|snapshot| self.accept_edit_snapshot(snapshot, request.generation))
         else {
             self.selection = None;
@@ -3345,27 +2592,20 @@ impl Recorder {
             self.message = tr("No audio available for this selection.").into();
             return;
         };
-        let export_options = ExportOptions {
-            groups: snapshot_groups(&snapshot),
-            wide_mode: self.wide_export,
-            addons: self.controller.addons().cloned(),
-        };
+        let bars = std::mem::take(&mut snapshot.bar_markers);
+        let audio = FrozenLanes::from(snapshot);
         for save in request.saves {
-            if let Some(clip) = save.frozen_clip(&snapshot) {
+            if let Some(clip) = save.of(audio.clone()) {
                 self.pending_snapshot_saves.push_back(clip);
             }
         }
-        let groups = snapshot.groups;
-        let shown_groups = snapshot.shown_groups;
-        let snapshots = snapshot.snapshots;
         let activity_job = frozen_activity(
-            &snapshots,
-            &snapshot.lanes,
+            &audio,
             (0..self.lane_count())
                 .map(|lane| self.hides_silent_rows(lane))
                 .collect(),
         );
-        let frames = snapshots[0].frame_range();
+        let frames = audio.frames();
         if let Some(selection) = &mut self.selection {
             selection.start = selection.start.clamp(frames.start, frames.end);
             selection.end = selection.end.clamp(selection.start, frames.end);
@@ -3375,14 +2615,9 @@ impl Recorder {
             *cursor = (*cursor).clamp(frames.start, frames.end);
         }
         self.editing = Some(FrozenEdit {
-            snapshots,
-            lanes: snapshot.lanes,
-            bars: snapshot.bar_markers,
+            audio,
+            bars,
             retention_seconds: request.retention_seconds,
-            export_options,
-            groups,
-            shown_groups,
-            positions: snapshot.positions,
             activity: Vec::new(),
             activity_job,
         });
@@ -3529,7 +2764,7 @@ impl Recorder {
             return;
         };
         self.message.clear();
-        let Some(edit) = self.editing.as_ref() else {
+        let Some(preview) = self.selection_preview(selection) else {
             self.message = if self.edit_request.is_some() {
                 preparing_selection()
             } else {
@@ -3538,23 +2773,6 @@ impl Recorder {
             .into();
             return;
         };
-        // Selected rows play the lanes they lie in, and of those only their own channels.
-        let plan = preview_plan(
-            &edit.snapshots,
-            &edit.lanes,
-            &edit.groups,
-            &edit.shown_groups,
-            self.routes(),
-            self.selected_rows(),
-        );
-        let preview = plan.and_then(|parts| self.preview_of(&parts, selection));
-        let preview = match preview {
-            Ok(preview) => preview,
-            Err(reason) => {
-                self.message = reason.into();
-                return;
-            }
-        };
         let repaint = ctx.clone();
         match PreviewPlayer::start(preview, Arc::new(move || repaint.request_repaint())) {
             Ok(player) => self.preview = Some(player),
@@ -3562,95 +2780,22 @@ impl Recorder {
         }
     }
 
-    /// The preview of `parts` of the frozen view over `frames`. Mono and stereo lanes played
-    /// whole take the preview they always did; anything else takes the one that renders the
-    /// pair and plays chosen channels and moving objects as the export writes them.
-    fn preview_of(
-        &mut self,
-        parts: &[PreviewPart],
+    /// The rows that the selection covers, over `frames` of the frozen view.
+    fn selected_clip<'a>(
+        &'a self,
         frames: Range<u64>,
-    ) -> Result<Preview, &'static str> {
-        let edit = self.editing.as_ref().ok_or_else(selection_unavailable)?;
-        let (first, last) = match (parts.first(), parts.last()) {
-            (Some(first), Some(last)) => (first.index, last.index),
-            _ => return Err(selection_unavailable()),
-        };
-        if parts
-            .iter()
-            .all(|part| part.group.is_none() && part.selected.is_none())
-        {
-            let tracks = edit
-                .snapshots
-                .get(first..=last)
-                .ok_or_else(selection_unavailable)?;
-            let routes: Vec<_> = parts.iter().map(|part| part.route).collect();
-            return Preview::new(tracks, frames, &routes, self.wav_force_mono, self.fades)
-                .ok_or_else(selection_unavailable);
-        }
-        let positions: Vec<Option<&FrozenPositionTrack>> = parts
-            .iter()
-            .map(|part| {
-                let lane = *edit.lanes.get(part.index)?;
-                part.positions.then(|| edit.positions.get(lane)).flatten()
-            })
-            .collect();
-        // A binaural pair, or objects that move, need the head model of the lane's rate.
-        let binaural = self.pair_render.binaural();
-        let rate = parts.iter().find_map(|part| {
-            let track = edit.snapshots.get(part.index)?;
-            let moving = positions
-                .iter()
-                .zip(parts)
-                .filter(|(_, other)| other.index == part.index)
-                .any(|(positions, part)| {
-                    positions.is_some_and(|positions| moves_in(part, positions, &frames))
-                });
-            (part.group.is_some() && (binaural || moving)).then(|| track.sample_rate())
-        });
-        let snapshots = Arc::clone(&edit.snapshots);
-        let positions: Vec<Option<FrozenPositionTrack>> =
-            positions.into_iter().map(|track| track.cloned()).collect();
-        let model = match rate {
-            Some(rate) => Some(self.head_model(rate).ok_or_else(selection_unavailable)?),
-            None => None,
-        };
-        let lanes: Vec<PreviewLane<'_>> = parts
-            .iter()
-            .map(|part| {
-                Some(PreviewLane {
-                    track: snapshots.get(part.index)?,
-                    route: part.route,
-                    group: part.group.as_ref(),
-                    selected: part.selected.as_deref(),
-                })
-            })
-            .collect::<Option<_>>()
-            .ok_or_else(selection_unavailable)?;
-        let positions: Vec<Option<&FrozenPositionTrack>> =
-            positions.iter().map(Option::as_ref).collect();
-        Preview::with_lane_positions(
-            &lanes,
-            frames,
-            model,
-            self.wav_force_mono,
-            self.fades,
-            &positions,
-        )
-        .ok_or_else(selection_unavailable)
+        format: &'a ClipFormat,
+    ) -> Option<Clip<'a>> {
+        let rows = self.selected_rows().unwrap_or_default();
+        self.editing
+            .as_ref()?
+            .audio
+            .clip(rows, &self.selection_whole, frames, self.fades, format)
     }
 
-    /// The head model for binaural preview at `rate`, made the first time it is needed.
-    fn head_model(&mut self, rate: u32) -> Option<Arc<HeadModel>> {
-        if let Some(model) = self
-            .head_models
-            .iter()
-            .find(|model| model.sample_rate() == rate)
-        {
-            return Some(Arc::clone(model));
-        }
-        let model = Arc::new(HeadModel::new(rate).ok()?);
-        self.head_models.push(Arc::clone(&model));
-        Some(model)
+    /// What Space plays of the frozen view over `frames`.
+    fn selection_preview(&self, frames: Range<u64>) -> Option<Preview> {
+        self.selected_clip(frames, &self.clip_format())?.preview()
     }
 
     fn stop_preview(&mut self) {
@@ -4031,7 +3176,7 @@ impl Recorder {
             // pointer geometry until this preview is actually ready.
             let edit = self.editing.as_ref().expect("material remains available");
             self.history_frames = edit.frames();
-            self.sample_rate = edit.snapshots[0].sample_rate();
+            self.sample_rate = edit.audio.tracks[0].sample_rate();
             self.bar_markers.clone_from(&edit.bars);
             self.peaks = peaks;
             self.peak_rows.clone_from(&key.rows);
@@ -4060,19 +3205,9 @@ impl Recorder {
         if self.edit_preview_key.as_ref() == Some(&key) {
             return;
         }
-        let snapshots = Arc::clone(
-            &self
-                .editing
-                .as_ref()
-                .expect("material remains available")
-                .snapshots,
-        );
-        let lanes = self
-            .editing
-            .as_ref()
-            .expect("material remains available")
-            .lanes
-            .clone();
+        let edit = self.editing.as_ref().expect("material remains available");
+        let snapshots = Arc::clone(&edit.audio.tracks);
+        let lanes = edit.audio.lanes.clone();
         let render_key = key.clone();
         match thread::Builder::new()
             .name("backtracking-selection-peaks".into())
@@ -4106,14 +3241,14 @@ impl Recorder {
         (0..self.lane_count())
             .map(|lane| {
                 let channels = edit
-                    .and_then(|edit| edit.track(lane))
+                    .and_then(|edit| edit.audio.track(lane))
                     .map(FrozenTrack::channels)
                     .or_else(|| self.controller.track_channels(lane));
                 if let Some(channels) = channels.filter(|&channels| channels > 2) {
                     let (groups, shown) = match edit {
                         Some(edit) => (
-                            edit.groups.get(lane).map_or(&[][..], Vec::as_slice),
-                            edit.shown_groups.get(lane).and_then(Option::as_deref),
+                            edit.audio.groups.get(lane).map_or(&[][..], Vec::as_slice),
+                            edit.audio.shown_groups.get(lane).and_then(Option::as_deref),
                         ),
                         None => (
                             self.controller.lane_groups(lane),
@@ -4122,9 +3257,9 @@ impl Recorder {
                                 .map(|group| group.id.as_str()),
                         ),
                     };
-                    let pair = pair_group(groups, channels);
-                    let (group, groups) = group_on_show(groups, shown, channels);
-                    let shown = shown_channels(&group, self.active_channels(lane));
+                    let pair = rows::group_of_pair(groups, channels).pair();
+                    let group = rows::group_on_show(groups, shown, channels).into_owned();
+                    let shown = group.visible_channels(self.active_channels(lane));
                     return LanePlan {
                         lane,
                         kind: LaneKind::Stack {
@@ -4136,7 +3271,10 @@ impl Recorder {
                             pair,
                             group,
                             shown,
-                            groups,
+                            groups: groups
+                                .iter()
+                                .map(|group| (group.id.clone(), group.label.clone()))
+                                .collect(),
                         },
                     };
                 }
@@ -4204,10 +3342,10 @@ impl Recorder {
                 && (0..hiding.len()).any(|lane| {
                     hiding[lane]
                         && edit.activity.get(lane).copied().flatten().is_none()
-                        && edit.lanes.contains(&lane)
+                        && edit.audio.lanes.contains(&lane)
                 })
             {
-                edit.activity_job = frozen_activity(&edit.snapshots, &edit.lanes, hiding);
+                edit.activity_job = frozen_activity(&edit.audio, hiding);
             }
             return;
         }
@@ -4372,16 +3510,10 @@ impl Recorder {
     /// drag-out exports the group the user sees.
     fn show_group(&mut self, lane: usize, id: &str) -> Result<(), String> {
         if let Some(edit) = &mut self.editing
-            && let Some(group) = edit
-                .groups
-                .get(lane)
-                .and_then(|groups| groups.iter().find(|group| group.id == id))
+            && let Some(groups) = edit.audio.groups.get(lane)
+            && groups.iter().any(|group| group.id == id)
         {
-            let group = group.clone();
-            edit.shown_groups[lane] = Some(id.to_owned());
-            if let Some(index) = edit.lanes.iter().position(|&logical| logical == lane) {
-                edit.export_options.groups[index] = Some(group);
-            }
+            edit.audio.shown_groups[lane] = Some(id.to_owned());
         }
         let result = self.controller.select_group(lane, id);
         if let Some(slot) = self.lane_first_row.get_mut(lane) {
@@ -6592,41 +5724,34 @@ impl Recorder {
         self.controller.poll();
         self.sync_generation();
         let has_selection = self.selection.is_some();
-        let rows: Vec<RowSource> = self
+        // Separate rows save the selection's own rows, and every row without a selection.
+        let rows = self
             .selected_rows()
             .filter(|_| has_selection)
-            .map(<[RowSource]>::to_vec)
-            .unwrap_or_default();
-        // A lane the selection held whole when it was made is saved whole.
-        let whole = if rows.is_empty() {
-            Vec::new()
-        } else {
-            self.selection_whole.clone()
-        };
-        let spec = SnapshotSpec {
-            whole,
+            .unwrap_or_default()
+            .to_vec();
+        let spec = ClipSpec {
             selection: self.selection.clone(),
             fades: if has_selection {
                 self.fades
             } else {
                 Fades::NONE
             },
-            output,
-            format: self.clip_format(None),
-            flags: (!has_selection).then(|| self.flag_update(0..0, Vec::new(), Vec::new())),
-            export_options: self.export_options(),
-            // Separate rows save the selection's own rows, and every row without a selection.
             rows,
+            // A lane the selection held whole when it was made is saved whole.
+            whole: self.selection_whole.clone(),
+            format: self.clip_format(),
+            output,
+            addons: self.controller.addons().cloned(),
+            flags: (!has_selection).then(|| self.flag_update(0..0, Vec::new(), Vec::new())),
             tag,
         };
         if let Some(edit) = &self.editing {
-            if let Some(clip) = spec.clip(Arc::clone(&edit.snapshots), &edit.lanes, &edit.groups) {
-                self.pending_snapshot_saves
-                    .push_back(clip.with_positions(&edit.positions));
-            } else {
+            let Some(clip) = spec.of(edit.audio.clone()) else {
                 self.message = selection_unavailable().into();
                 return false;
-            }
+            };
+            self.pending_snapshot_saves.push_back(clip);
         } else if let Some(request) = &mut self.edit_request {
             request.saves.push(spec);
             self.message = tr("Preparing snapshot…").into();
@@ -6644,94 +5769,54 @@ impl Recorder {
         true
     }
 
-    fn export_options(&self) -> ExportOptions {
-        let mut options = self.editing.as_ref().map_or_else(
-            || ExportOptions {
-                groups: self
-                    .controller
-                    .active_lanes()
-                    .iter()
-                    .map(|&lane| self.controller.shown_group(lane).cloned())
-                    .collect(),
-                wide_mode: self.wide_export,
-                addons: self.controller.addons().cloned(),
-            },
-            |edit| edit.export_options.clone(),
-        );
-        options.wide_mode = self.wide_export;
-        options
-    }
-
-    fn wav_clip(&mut self, snapshots: Arc<[FrozenTrack]>, output: PathBuf) -> Option<WavClip> {
+    /// What a drag-out writes: the selection, or everything frozen when there is none.
+    fn drag_clip(&mut self) -> Option<WavClip> {
+        let audio = self.editing.as_ref()?.audio.clone();
+        let selection = self.selection.clone();
         // Separate rows drag out the selection's own rows, or without one the row the drag
         // started in.
         let rows = clip_rows(
             &self.lanes,
             self.rows_separate(),
-            self.selection
+            selection
                 .is_some()
                 .then_some(self.selection_rows.as_slice()),
             self.drag_row,
         );
         // A lane the selection held whole when it was made is dragged out whole; without a
         // selection, the row the drag took is the lane whole when it is all the lane shows.
-        let whole = if self.selection.is_some() {
+        let whole = if selection.is_some() {
             self.selection_whole.clone()
         } else {
             lanes_chosen_whole(&self.lanes, &rows)
         };
-        let flags = if self.selection.is_none() {
-            Some(self.flag_update(
-                snapshots.first()?.frame_range(),
-                rows.clone(),
-                whole.clone(),
-            ))
-        } else {
-            None
-        };
-        let lanes = self.editing.as_ref().map_or_else(
-            || self.controller.active_lanes(),
-            |edit| edit.lanes.as_slice(),
-        );
-        let groups = self.editing.as_ref().map_or_else(
-            || {
-                (0..self.lane_count())
-                    .map(|lane| self.controller.lane_groups(lane).to_vec())
-                    .collect()
-            },
-            |edit| edit.groups.clone(),
-        );
-        WavClip::new(
-            snapshots,
-            lanes,
-            self.selection.as_ref(),
-            if self.selection.is_some() {
+        let flags = selection
+            .is_none()
+            .then(|| self.flag_update(audio.frames(), rows.clone(), whole.clone()));
+        ClipSpec {
+            fades: if selection.is_some() {
                 self.fades
             } else {
                 Fades::NONE
             },
-            output,
-            self.clip_format(None),
+            selection,
+            rows,
+            whole,
+            format: self.clip_format(),
+            output: self.output.clone(),
+            addons: self.controller.addons().cloned(),
             flags,
-        )
-        .and_then(|mut clip| {
-            clip.export_options = self.export_options();
-            clip.with_rows(&rows, &groups)
-        })
-        .map(|clip| clip.whole_lanes(&whole))
-        .map(|clip| match &self.editing {
-            Some(edit) if Arc::ptr_eq(&edit.snapshots, &clip.snapshots) => {
-                clip.with_positions(&edit.positions)
-            }
-            _ => clip,
-        })
+            tag: None,
+        }
+        .of(audio)
     }
 
-    /// How a clip of the current recording is written. `lane` saves only that one of the lanes.
-    fn clip_format(&self, lane: Option<usize>) -> ClipFormat {
+    /// How a clip of the current recording sounds and is written.
+    fn clip_format(&self) -> ClipFormat {
         let sources = self.controller.sources();
         ClipFormat {
             profile: self.wav_profile,
+            wide_mode: self.wide_export,
             routes: self.routes(),
             force_mono: self.wav_force_mono,
             names: sources
@@ -6742,7 +5827,6 @@ impl Recorder {
                     })
                 })
                 .collect(),
-            lane,
             pair_binaural: self.pair_render.binaural(),
             hide_silent: (0..sources.len())
                 .map(|lane| self.hides_silent_rows(lane))
@@ -6764,15 +5848,17 @@ impl Recorder {
     }
 
     /// Queues the files of `saves` that `snapshot` has the audio for.
-    fn save_frozen(&mut self, saves: Vec<SnapshotSpec>, snapshot: &EditSnapshot) {
+    fn save_frozen(&mut self, saves: Vec<ClipSpec>, snapshot: EditSnapshot) {
+        let audio = FrozenLanes::from(snapshot);
         for spec in saves {
             let tag = spec.tag;
-            if let Some(clip) = spec.frozen_clip(snapshot) {
+            if let Some(clip) = spec.of(audio.clone()) {
                 self.pending_snapshot_saves.push_back(clip);
             } else {
                 self.nothing_to_save(tag, selection_unavailable());
             }
         }
+        self.retire(audio);
     }
 
     fn nothing_to_save(&mut self, tag: Option<u64>, message: &str) {
@@ -6797,8 +5883,7 @@ impl Recorder {
             if let Some(snapshot) =
                 result.and_then(|snapshot| self.accept_edit_snapshot(snapshot, read.generation))
             {
-                self.save_frozen(read.saves, &snapshot);
-                self.retire(snapshot);
+                self.save_frozen(read.saves, snapshot);
             } else {
                 let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
                 let changed = tr("The capture source changed before this selection was ready.");
@@ -6817,8 +5902,7 @@ impl Recorder {
             };
             let read = self.pending_snapshot_reads.remove(index);
             if let Some(snapshot) = result {
-                self.save_frozen(read.saves, &snapshot);
-                self.retire(snapshot);
+                self.save_frozen(read.saves, snapshot);
             } else {
                 for spec in read.saves {
                     self.nothing_to_save(spec.tag, tr("No audio captured yet."));
@@ -6864,7 +5948,7 @@ impl Recorder {
             }
         }
         if let Some(clip) = self.pending_snapshot_saves.pop_front() {
-            let tag = clip.tag;
+            let tag = clip.tag();
             match spawn_wav_write("backtracking-snapshot", clip, true) {
                 Ok(worker) => {
                     self.snapshot_save = Some(worker);
@@ -6889,11 +5973,7 @@ impl Recorder {
             return;
         }
         self.export_requested = false;
-        let output = self.output.clone();
-        let Some(wav) = self
-            .current_snapshots()
-            .and_then(|snapshot| self.wav_clip(snapshot, output))
-        else {
+        let Some(wav) = self.drag_clip() else {
             self.message = tr("No audio captured yet.").into();
             return;
         };
@@ -9107,20 +8187,18 @@ impl Drop for Recorder {
             if let Ok(Some(snapshot)) = read.result.recv()
                 && edit_snapshot_matches(&snapshot, read.generation)
             {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    }
-                }
+                let audio = FrozenLanes::from(snapshot);
+                let clips = read.saves.into_iter();
+                self.pending_snapshot_saves
+                    .extend(clips.filter_map(|spec| spec.of(audio.clone())));
             }
         }
         for read in self.pending_snapshot_reads.drain(..) {
             if let Ok(Some(snapshot)) = read.result.recv() {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    }
-                }
+                let audio = FrozenLanes::from(snapshot);
+                let clips = read.saves.into_iter();
+                self.pending_snapshot_saves
+                    .extend(clips.filter_map(|spec| spec.of(audio.clone())));
             }
         }
         if let Some(job) = self.export.take() {
@@ -9147,135 +8225,6 @@ fn selection_unavailable() -> &'static str {
 
 fn settings_not_saved(error: &io::Error) -> String {
     tr_with("Could not save settings: {error}", &[("error", error)])
-}
-
-/// One lane that Space plays.
-#[derive(Clone, Debug, PartialEq)]
-struct PreviewPart {
-    /// The lane's frozen snapshot, by its index.
-    index: usize,
-    route: ChannelRoute,
-    /// The group heard of a lane wider than stereo; `None` for a mono or stereo lane.
-    group: Option<PairGroup>,
-    /// The lane-native channels of `group`; empty for a mono or stereo lane.
-    channels: Range<usize>,
-    /// The lane-native channels heard; `None` for the whole group, or the whole narrow lane.
-    selected: Option<Vec<usize>>,
-    /// Whether the lane's frozen positions go with it, so objects move as they do on export.
-    positions: bool,
-}
-
-/// What Space plays of a frozen selection, lane by lane in snapshot order. `rows` are the rows
-/// chosen while rows are separate; `None` plays every lane whole. A mono or stereo lane plays
-/// as it always did, or one side of a split stereo lane alone. A wide lane plays the pair
-/// render of its rows: the whole Channels group for the pair, or for the whole lane while the
-/// Channels group is on show; the chosen channels of one group, with positions when they are
-/// objects; the whole group on show of a lane chosen whole. `groups` and `shown` are frozen
-/// with the audio, by logical lane.
-fn preview_plan(
-    snapshots: &[FrozenTrack],
-    lanes: &[usize],
-    groups: &[Vec<LaneGroup>],
-    shown: &[Option<String>],
-    routes: impl AsRef<[ChannelRoute]>,
-    rows: Option<&[RowSource]>,
-) -> Result<Vec<PreviewPart>, &'static str> {
-    if lanes.len() != snapshots.len() || lanes.iter().any(|&lane| lane >= MAX_LANES) {
-        return Err(selection_unavailable());
-    }
-    let routes = physical_routes(routes.as_ref(), lanes);
-    let chosen = rows.and_then(chosen_rows);
-    let mut parts = Vec::new();
-    for (index, (track, &lane)) in snapshots.iter().zip(lanes).enumerate() {
-        let lane_rows: Option<Vec<RowSource>> = rows.map(|rows| {
-            rows.iter()
-                .copied()
-                .filter(|row| row.lane() == lane)
-                .collect()
-        });
-        if lane_rows.as_ref().is_some_and(Vec::is_empty) {
-            continue;
-        }
-        let channels = track.channels();
-        let choice = chosen
-            .as_ref()
-            .map_or_else(RowChoice::default, |chosen| chosen.lane_choice(lane));
-        let (native, pair) = (choice.channels, choice.pair);
-        let route = routes[index];
-        if channels <= 2 {
-            // Both sides, or a merged row, play the lane as it always played.
-            let selected = native.filter(|native| native.len() == 1 && channels == 2);
-            parts.push(PreviewPart {
-                index,
-                route,
-                group: None,
-                channels: 0..0,
-                selected,
-                positions: false,
-            });
-            continue;
-        }
-        let lane_groups = groups.get(lane).map_or(&[][..], Vec::as_slice);
-        let shown = shown.get(lane).and_then(Option::as_deref);
-        let whole = |group: LaneGroup| -> Result<PreviewPart, &'static str> {
-            Ok(PreviewPart {
-                index,
-                route,
-                group: Some(
-                    PairGroup::new(group.channels.start, &group.labels)
-                        .ok_or_else(selection_unavailable)?,
-                ),
-                positions: is_objects(&group),
-                channels: group.channels,
-                selected: None,
-            })
-        };
-        let part = match native {
-            // The lane chosen whole plays the group on show; the pair plays its Channels group.
-            None if !pair => whole(group_on_show(lane_groups, shown, channels).0)?,
-            Some(native) if !pair && !native.is_empty() => {
-                let group = lane_groups
-                    .iter()
-                    .filter(|group| group.channels.end <= channels)
-                    .find(|group| {
-                        native
-                            .iter()
-                            .all(|channel| group.channels.contains(channel))
-                    })
-                    .cloned()
-                    .or_else(|| lane_groups.is_empty().then(|| numbered_group(channels)));
-                match group {
-                    Some(group) => PreviewPart {
-                        selected: Some(native),
-                        ..whole(group)?
-                    },
-                    // Rows of two groups at once play the pair.
-                    None => whole(channels_group(lane_groups, channels))?,
-                }
-            }
-            _ => whole(channels_group(lane_groups, channels))?,
-        };
-        parts.push(part);
-    }
-    if parts.is_empty() {
-        return Err(selection_unavailable());
-    }
-    Ok(parts)
-}
-
-/// Whether `positions` move any of the channels `part` plays within `frames`, which makes its
-/// render binaural whatever the pair preference is.
-fn moves_in(part: &PreviewPart, positions: &FrozenPositionTrack, frames: &Range<u64>) -> bool {
-    if !part.positions {
-        return false;
-    }
-    let heard: Vec<usize> = match &part.selected {
-        Some(selected) => selected.clone(),
-        None => part.channels.clone().collect(),
-    };
-    heard
-        .into_iter()
-        .any(|channel| !positions.render_keys(channel, frames.clone()).is_empty())
 }
 
 /// What `source` is called in file names: the name the user gave it, or its own name when
@@ -9526,10 +8475,10 @@ fn drag_bounds(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
+    use super::clip::tests::{everything, frozen, numbered, write_rows, written_names};
     use super::*;
     use crate::hotkeys::{BindingError, ReservedShortcut};
+    use crate::preferences::WideExportMode;
 
     #[test]
     fn every_row_maps_a_point_to_the_same_time() {
@@ -9784,46 +8733,6 @@ mod tests {
                 .iter()
                 .all(|path| path.points.first().unwrap().x == audio.left()
                     && path.points.last().unwrap().x == audio.right())
-        );
-    }
-
-    #[test]
-    fn editing_snapshot_remains_the_source_after_live_audio_has_rolled_out() {
-        let retained: Arc<[FrozenTrack]> =
-            vec![FrozenTrack::from_interleaved(48_000, 1, 100, &[0.1, 0.2, 0.3, 0.4]).unwrap()]
-                .into();
-        let newer: Arc<[FrozenTrack]> =
-            vec![FrozenTrack::from_interleaved(48_000, 1, 500, &[0.9; 4]).unwrap()].into();
-        let source = snapshot_source(Some(&retained), false, || Some(newer)).unwrap();
-        assert!(Arc::ptr_eq(&source, &retained));
-        let clip = WavClip::new(
-            source,
-            &[0],
-            Some(&(101..103)),
-            Fades::NONE,
-            PathBuf::new(),
-            ClipFormat::unnamed([ChannelRoute::Merged; 2], false),
-            None,
-        )
-        .unwrap();
-        assert_eq!(clip.frames, 1..3);
-        assert_eq!(
-            clip.snapshots[0].snapshot().frames(clip.frames.clone()),
-            Some(&[0.2, 0.3][..])
-        );
-    }
-
-    #[test]
-    fn pending_edit_never_exports_a_different_live_snapshot() {
-        let mut live_was_read = false;
-        let source = snapshot_source(None, true, || {
-            live_was_read = true;
-            None
-        });
-        assert!(source.is_none());
-        assert!(
-            !live_was_read,
-            "An unfinished edit must wait for its own retained material"
         );
     }
 
@@ -10651,22 +9560,16 @@ mod tests {
         }
         let retirement = UiRetirement::new().unwrap();
         let caller = thread::current().id();
-        let snapshots: Arc<[FrozenTrack]> =
-            vec![FrozenTrack::from_interleaved(48000, 1, 1, &[0.1; 4]).unwrap()].into();
-        let first = Arc::downgrade(&snapshots);
+        let audio = frozen([numbered(1)], &[0]);
+        let first = Arc::downgrade(&audio.tracks);
         let (observed, drops) = mpsc::channel();
         assert!(
             retirement
                 .retire(ObservedDrop {
                     _value: FrozenEdit {
-                        snapshots,
-                        lanes: vec![0],
+                        audio,
                         bars: vec![1],
                         retention_seconds: 600.0,
-                        export_options: ExportOptions::default(),
-                        groups: Default::default(),
-                        shown_groups: Default::default(),
-                        positions: no_positions(),
                         activity: vec![None; 2],
                         activity_job: None,
                     },
@@ -10697,32 +9600,6 @@ mod tests {
             second.upgrade().is_none(),
             "Discarding an unread reply must release its last audio reference on cleanup"
         );
-    }
-
-    #[test]
-    fn an_unstarted_wav_job_keeps_its_audio_available_for_background_retirement() {
-        let snapshots: Arc<[FrozenTrack]> =
-            vec![FrozenTrack::from_interleaved(48000, 1, 1, &[0.1; 4]).unwrap()].into();
-        let weak = Arc::downgrade(&snapshots);
-        let clip = WavClip::new(
-            snapshots,
-            &[0],
-            None,
-            Fades::NONE,
-            PathBuf::new(),
-            ClipFormat::unnamed([ChannelRoute::Merged; 2], false),
-            None,
-        )
-        .unwrap();
-        let (payload, job) = wav_job(clip, false);
-        drop(job); // Thread creation failure drops the closure before it starts.
-        let retained = payload.lock().unwrap().take().unwrap();
-        drop(payload);
-        assert!(weak.upgrade().is_some());
-        let retirement = UiRetirement::new().unwrap();
-        assert!(retirement.retire(retained).is_ok());
-        drop(retirement);
-        assert!(weak.upgrade().is_none());
     }
 
     #[test]
@@ -10961,207 +9838,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dual_drag_exports_selected_routes_and_cleans_up_canceled_files() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-dual-drag-{}-{nonce}",
-            std::process::id()
-        ));
-        let snapshots: Arc<[FrozenTrack]> = vec![
-            FrozenTrack::from_interleaved(48_000, 1, 10, &[0.0, 0.5, 1.0]).unwrap(),
-            FrozenTrack::from_interleaved(48_000, 1, 10, &[0.0, -0.5, -1.0]).unwrap(),
-        ]
-        .into();
-        let prepare = |force_mono| {
-            WavClip::new(
-                snapshots.clone(),
-                &[0, 1],
-                Some(&(11..12)),
-                Fades::NONE,
-                folder.clone(),
-                ClipFormat::unnamed([ChannelRoute::Left, ChannelRoute::Side], force_mono),
-                None,
-            )
-            .unwrap()
-            .write(false)
-            .unwrap()
-        };
-        let assert_samples = |paths: &[PathBuf], expected: [&[f32]; 2]| {
-            assert_eq!(paths.len(), 2);
-            for (path, samples) in paths.iter().zip(expected) {
-                let wav = std::fs::read(path).unwrap();
-                let channels = u16::from_le_bytes(wav[22..24].try_into().unwrap());
-                assert_eq!(usize::from(channels), samples.len());
-                let expected: Vec<_> = samples
-                    .iter()
-                    .flat_map(|sample| sample.to_le_bytes())
-                    .collect();
-                assert_eq!(&wav[wav.len() - expected.len()..], expected);
-            }
-        };
-
-        let rejected = prepare(false);
-        assert_samples(&rejected.paths, [&[0.5, 0.0], &[-0.5, 0.5]]);
-        let rejected_paths = rejected.paths.clone();
-        drop(rejected);
-        assert!(rejected_paths.iter().all(|path| !path.exists()));
-
-        let mut accepted = prepare(true);
-        assert_samples(&accepted.paths, [&[0.5], &[-0.5]]);
-        let accepted_paths = accepted.paths.clone();
-        accepted.keep = true;
-        drop(accepted);
-        assert!(accepted_paths.iter().all(|path| path.is_file()));
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn snapshot_export_keeps_the_group_labels_frozen_with_its_audio() {
-        use crate::controller::LaneGroup;
-
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-frozen-group-{}-{nonce}",
-            std::process::id()
-        ));
-        let snapshot = EditSnapshot {
-            snapshots: vec![
-                FrozenTrack::from_interleaved(48_000, 6, 100, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
-                    .unwrap(),
-            ]
-            .into(),
-            generation: 1,
-            lanes: vec![1],
-            bar_markers: Vec::new(),
-            groups: vec![
-                Vec::new(),
-                vec![
-                    LaneGroup {
-                        id: "bed".into(),
-                        positioned: false,
-                        label: "Bed".into(),
-                        channels: 0..2,
-                        labels: vec!["L".into(), "R".into()],
-                    },
-                    LaneGroup {
-                        id: "objects".into(),
-                        positioned: true,
-                        label: "Objects".into(),
-                        channels: 2..6,
-                        labels: vec![
-                            "Object 1".into(),
-                            "Object 2".into(),
-                            "Object 3".into(),
-                            "Object 4".into(),
-                        ],
-                    },
-                ],
-            ],
-            shown_groups: vec![None, Some("objects".into())],
-            positions: (0..2)
-                .map(|_| backtracking_core::PositionTrack::new().freeze())
-                .collect(),
-        };
-        let spec = SnapshotSpec {
-            selection: None,
-            fades: Fades::NONE,
-            output: folder.clone(),
-            format: ClipFormat::unnamed([ChannelRoute::Merged; 2], false),
-            flags: None,
-            export_options: ExportOptions::default(),
-            rows: Vec::new(),
-            whole: vec![false; 2],
-            tag: Some(7),
-        };
-        let clip = spec.frozen_clip(&snapshot).unwrap();
-        assert_eq!(clip.tag, Some(7));
-        drop(snapshot);
-        let files = clip.write(false).unwrap();
-        // A control save's reply names each file's lane.
-        assert_eq!(files.lanes.len(), files.paths.len());
-        assert!(files.lanes.iter().all(Option::is_some), "{:?}", files.lanes);
-        // The objects on show, which have no positions and so are written in mono and say so,
-        // then the pair, made from the bed frozen with them.
-        assert_eq!(files.paths.len(), 5);
-        assert!(files.objects_in_mono);
-        assert!(
-            files.paths[4].to_string_lossy().ends_with("-Stereo.wav"),
-            "{:?}",
-            files.paths
-        );
-        for (index, path) in files.paths[..4].iter().enumerate() {
-            assert!(
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .contains(&format!("Object {}", index + 1))
-            );
-            let wav = std::fs::read(path).unwrap();
-            assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
-            let sample = f32::from_le_bytes(wav[wav.len() - 4..].try_into().unwrap());
-            assert!((sample - [0.3, 0.4, 0.5, 0.6][index]).abs() < 0.000001);
-        }
-        drop(files);
-        std::fs::remove_dir(folder).unwrap();
-    }
-
-    #[test]
-    fn snapshot_export_uses_lane_b_route_when_lane_a_is_unavailable() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-lane-b-route-{}-{nonce}",
-            std::process::id()
-        ));
-        let snapshot = EditSnapshot {
-            snapshots: vec![FrozenTrack::from_interleaved(48_000, 1, 100, &[0.5]).unwrap()].into(),
-            generation: 1,
-            lanes: vec![1],
-            bar_markers: Vec::new(),
-            groups: vec![Vec::new(), Vec::new()],
-            shown_groups: vec![None, None],
-            positions: (0..2)
-                .map(|_| backtracking_core::PositionTrack::new().freeze())
-                .collect(),
-        };
-        let spec = SnapshotSpec {
-            selection: None,
-            fades: Fades::NONE,
-            output: folder.clone(),
-            format: ClipFormat::unnamed([ChannelRoute::Left, ChannelRoute::Right], false),
-            flags: None,
-            export_options: ExportOptions::default(),
-            rows: Vec::new(),
-            whole: vec![false; 2],
-            tag: None,
-        };
-        let files = spec.frozen_clip(&snapshot).unwrap().write(false).unwrap();
-        assert_eq!(files.paths.len(), 1);
-        // The one file holds lane B's audio.
-        assert_eq!(files.lanes, [Some(1)]);
-        let wav = std::fs::read(&files.paths[0]).unwrap();
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 2);
-        assert_eq!(
-            f32::from_le_bytes(wav[wav.len() - 8..wav.len() - 4].try_into().unwrap()),
-            0.0
-        );
-        assert_eq!(
-            f32::from_le_bytes(wav[wav.len() - 4..].try_into().unwrap()),
-            0.5
-        );
-        drop(files);
-        std::fs::remove_dir(folder).unwrap();
-    }
-
     fn group(id: &str, channels: Range<usize>) -> LaneGroup {
         LaneGroup {
             id: id.into(),
@@ -11173,28 +9849,6 @@ mod tests {
                 .collect(),
             channels,
         }
-    }
-
-    #[test]
-    fn a_wide_lane_shows_its_chosen_group_or_the_first_or_every_channel_numbered() {
-        let groups = [group("bed", 0..12), group("objects", 12..28)];
-        let (shown, choices) = group_on_show(&groups, Some("objects"), 28);
-        assert_eq!(shown, groups[1]);
-        assert_eq!(
-            choices,
-            [
-                ("bed".into(), "BED".into()),
-                ("objects".into(), "OBJECTS".into())
-            ]
-        );
-        assert_eq!(group_on_show(&groups, Some("gone"), 28).0, groups[0]);
-        assert_eq!(group_on_show(&groups, None, 28).0, groups[0]);
-        // A group the audio is too narrow for, or no groups at all, falls back to numbers.
-        let (numbered, choices) = group_on_show(&groups[1..], None, 12);
-        assert_eq!((numbered.channels, numbered.labels.len()), (0..12, 12));
-        assert_eq!(numbered.labels[11], "12");
-        assert_eq!(choices.len(), 1);
-        assert_eq!(group_on_show(&[], None, 6).0.channels, 0..6);
     }
 
     #[test]
@@ -11253,214 +9907,6 @@ mod tests {
     }
 
     #[test]
-    fn clips_name_their_files_after_each_lane_source() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-named-clips-{}-{nonce}",
-            std::process::id()
-        ));
-        let lane = || FrozenTrack::from_interleaved(48_000, 1, 10, &[0.0, 0.5, 1.0]).unwrap();
-        let pair: Arc<[FrozenTrack]> = vec![lane(), lane()].into();
-        let single: Arc<[FrozenTrack]> = vec![lane()].into();
-        let named = |lane| ClipFormat {
-            names: vec!["System audio".into(), "Vocal mic".into()],
-            lane,
-            ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
-        };
-        let file_names = |snapshots: &Arc<[FrozenTrack]>, format| {
-            // Not kept, so the files go away when the result is dropped.
-            let lanes = &[0, 1][..snapshots.len()];
-            let file = WavClip::new(
-                Arc::clone(snapshots),
-                lanes,
-                None,
-                Fades::NONE,
-                folder.clone(),
-                format,
-                None,
-            )
-            .unwrap()
-            .write(false)
-            .unwrap();
-            file.paths
-                .iter()
-                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        };
-
-        let both = file_names(&pair, named(None));
-        assert!(
-            both[0].starts_with("Backtracking_System audio_A_2"),
-            "{both:?}"
-        );
-        assert!(
-            both[1].starts_with("Backtracking_Vocal mic_B_2"),
-            "{both:?}"
-        );
-        // One lane of two keeps its letter.
-        let lane_b = file_names(&pair, named(Some(1)));
-        assert_eq!(lane_b.len(), 1);
-        assert!(
-            lane_b[0].starts_with("Backtracking_Vocal mic_B_2"),
-            "{lane_b:?}"
-        );
-        // One source shows no letter, and has no second lane to pick.
-        let one = file_names(&single, named(None));
-        assert!(one[0].starts_with("Backtracking_System audio_2"), "{one:?}");
-        assert!(
-            WavClip::new(
-                single,
-                &[0],
-                None,
-                Fades::NONE,
-                folder.clone(),
-                named(Some(1)),
-                None
-            )
-            .is_none()
-        );
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn three_lanes_write_one_file_each_lettered_a_b_and_c() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-three-lanes-{}-{nonce}",
-            std::process::id()
-        ));
-        // A mono lane, a stereo lane and a 6-channel lane, 4 frames each.
-        let track = |channels: usize, value: f32| {
-            FrozenTrack::from_interleaved(48_000, channels, 10, &vec![value; channels * 4]).unwrap()
-        };
-        let tracks: Arc<[FrozenTrack]> = vec![track(1, 0.25), track(2, 0.5), track(6, 0.75)].into();
-        let format = ClipFormat {
-            names: vec!["Mic".into(), "Tone".into(), "Bed".into()],
-            ..ClipFormat::unnamed([ChannelRoute::Merged; 3], false)
-        };
-        let mut clip = WavClip::new(
-            Arc::clone(&tracks),
-            &[0, 1, 2],
-            None,
-            Fades::NONE,
-            folder.clone(),
-            format.clone(),
-            None,
-        )
-        .unwrap();
-        clip.export_options.wide_mode = WideExportMode::Multichannel;
-        let written = clip.write(true).unwrap();
-        let mut found: Vec<_> = written
-            .paths
-            .iter()
-            .map(|path| {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let wav = std::fs::read(path).unwrap();
-                let field = |at: usize| u16::from_le_bytes(wav[at..at + 2].try_into().unwrap());
-                let (channels, bits) = (field(22), field(34));
-                let data = wav.windows(4).position(|tag| tag == b"data").unwrap();
-                let bytes = u32::from_le_bytes(wav[data + 4..data + 8].try_into().unwrap());
-                (
-                    name,
-                    channels,
-                    bytes / (u32::from(channels) * u32::from(bits) / 8),
-                )
-            })
-            .collect();
-        found.sort();
-        // The wide lane C is written whole, with its stereo pair beside it.
-        assert_eq!(found.len(), 4, "{found:?}");
-        for ((name, channels, frames), (prefix, suffix, wanted)) in found.iter().zip([
-            ("Backtracking_Bed_C_2", "s-Stereo.wav", 2),
-            ("Backtracking_Bed_C_2", "s.wav", 6),
-            ("Backtracking_Mic_A_2", "s.wav", 1),
-            ("Backtracking_Tone_B_2", "s.wav", 2),
-        ]) {
-            assert!(
-                name.starts_with(prefix) && name.ends_with(suffix),
-                "{found:?}"
-            );
-            assert_eq!((*channels, *frames), (wanted, 4), "{name}");
-        }
-        // Lane C saved on its own keeps its letter; a fourth lane is refused.
-        let lane_c = WavClip::new(
-            Arc::clone(&tracks),
-            &[0, 1, 2],
-            None,
-            Fades::NONE,
-            folder.clone(),
-            ClipFormat {
-                lane: Some(2),
-                ..format.clone()
-            },
-            None,
-        )
-        .unwrap()
-        .write(true)
-        .unwrap();
-        assert!(!lane_c.paths.is_empty());
-        for path in &lane_c.paths {
-            let name = path.file_name().unwrap().to_string_lossy();
-            assert!(name.starts_with("Backtracking_Bed_C_2"), "{name}");
-        }
-        assert!(
-            WavClip::new(
-                tracks,
-                &[0, 1, 3],
-                None,
-                Fades::NONE,
-                folder.clone(),
-                format,
-                None
-            )
-            .is_none()
-        );
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn three_lanes_preview_each_lane_and_play_chosen_rows_of_one() {
-        let snapshots = vec![
-            FrozenTrack::from_interleaved(48_000, 2, 0, &[0.5; 400]).unwrap(),
-            FrozenTrack::from_interleaved(48_000, 1, 0, &[0.25; 200]).unwrap(),
-            FrozenTrack::from_interleaved(48_000, 2, 0, &[0.75; 400]).unwrap(),
-        ];
-        let groups = vec![Vec::new(); 3];
-        let shown = vec![None; 3];
-        let routes = [ChannelRoute::Merged; 3];
-        let every = preview_plan(&snapshots, &[0, 1, 2], &groups, &shown, routes, None).unwrap();
-        assert_eq!(
-            every.iter().map(|part| part.index).collect::<Vec<_>>(),
-            [0, 1, 2]
-        );
-        // The right side of lane C alone.
-        let rows = [RowSource::View(2, WaveformView::Right)];
-        let one = preview_plan(&snapshots, &[0, 1, 2], &groups, &shown, routes, Some(&rows));
-        let one = one.unwrap();
-        assert_eq!(one.len(), 1);
-        assert_eq!((one[0].index, one[0].selected.clone()), (2, Some(vec![1])));
-        let lanes: Vec<PreviewLane<'_>> = every
-            .iter()
-            .map(|part| PreviewLane {
-                track: &snapshots[part.index],
-                route: part.route,
-                group: part.group.as_ref(),
-                selected: part.selected.as_deref(),
-            })
-            .collect();
-        assert!(
-            Preview::with_lane_positions(&lanes, 0..100, None, false, Fades::NONE, &[]).is_some()
-        );
-        assert!(Preview::new(&snapshots, 0..100, &routes, false, Fades::NONE).is_some());
-    }
-
-    #[test]
     fn two_lanes_split_the_plot_at_its_middle() {
         let lanes = [
             views_plan(0, &[WaveformView::Merged]),
@@ -11505,7 +9951,7 @@ mod tests {
         "L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr",
     ];
 
-    fn bed_group() -> LaneGroup {
+    pub(super) fn bed_group() -> LaneGroup {
         LaneGroup {
             id: "7.1.4".into(),
             positioned: false,
@@ -11515,13 +9961,13 @@ mod tests {
         }
     }
 
-    fn wide_plan(lane: usize, group: LaneGroup) -> LanePlan {
+    pub(super) fn wide_plan(lane: usize, group: LaneGroup) -> LanePlan {
         LanePlan::stack(lane, group, Vec::new())
     }
 
     /// A wide lane as the window plans it: the pair on top, then the channels of `group` in
     /// `shown`.
-    fn paired_plan(lane: usize, group: LaneGroup, shown: Vec<usize>) -> LanePlan {
+    pub(super) fn paired_plan(lane: usize, group: LaneGroup, shown: Vec<usize>) -> LanePlan {
         LanePlan {
             lane,
             kind: LaneKind::Stack {
@@ -11534,152 +9980,11 @@ mod tests {
         }
     }
 
-    fn no_positions() -> Vec<FrozenPositionTrack> {
-        (0..2)
-            .map(|_| backtracking_core::PositionTrack::new().freeze())
-            .collect()
-    }
-
-    fn views_plan(lane: usize, views: &[WaveformView]) -> LanePlan {
+    pub(super) fn views_plan(lane: usize, views: &[WaveformView]) -> LanePlan {
         LanePlan {
             lane,
             kind: LaneKind::Views(views.to_vec()),
         }
-    }
-
-    /// A clip whose channel `n` holds `(n + 1) / 100` in every frame.
-    fn numbered(channels: usize) -> FrozenTrack {
-        FrozenTrack::from_interleaved(
-            48_000,
-            channels,
-            100,
-            &(0..8 * channels)
-                .map(|sample| (sample % channels + 1) as f32 / 100.0)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap()
-    }
-
-    /// One file a clip wrote: its name, its channel count and its samples, frame by frame.
-    #[derive(Debug)]
-    struct Written {
-        name: String,
-        channels: usize,
-        samples: Vec<f32>,
-    }
-
-    /// Writes frames 101..105 of `snapshots` as a selection of `rows` and reads the files back.
-    fn write_rows(
-        snapshots: &Arc<[FrozenTrack]>,
-        lanes: &[usize],
-        rows: &[RowSource],
-        groups: &[Vec<LaneGroup>; 2],
-        fades: Fades,
-        wide_mode: crate::preferences::WideExportMode,
-    ) -> Vec<Written> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-row-clips-{}-{nonce}",
-            std::process::id()
-        ));
-        let format = ClipFormat {
-            names: vec!["Tone".into(), "Music".into()],
-            ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
-        };
-        let mut clip = WavClip::new(
-            Arc::clone(snapshots),
-            lanes,
-            Some(&(101..105)),
-            fades,
-            folder.clone(),
-            format,
-            None,
-        )
-        .unwrap();
-        // The group on show is the first, as it is on screen.
-        clip.export_options.groups = lanes
-            .iter()
-            .map(|&lane| groups[lane].first().cloned())
-            .collect();
-        clip.export_options.wide_mode = wide_mode;
-        let files = clip.with_rows(rows, groups).unwrap().write(false).unwrap();
-        let written = files
-            .paths
-            .iter()
-            .map(|path| {
-                let wav = std::fs::read(path).unwrap();
-                let channels = usize::from(u16::from_le_bytes(wav[22..24].try_into().unwrap()));
-                Written {
-                    name: path.file_name().unwrap().to_string_lossy().into_owned(),
-                    channels,
-                    samples: wav[wav.len() - 4 * channels * 4..]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|&bytes| f32::from_le_bytes(bytes))
-                        .collect(),
-                }
-            })
-            .collect();
-        // Not kept, so dropping the result takes the files away again.
-        drop(files);
-        let _ = std::fs::remove_dir_all(folder);
-        written
-    }
-
-    #[test]
-    fn rows_chosen_in_some_of_many_lanes_write_only_those_lanes() {
-        let snapshots: Arc<[FrozenTrack]> = (0..4).map(|_| numbered(2)).collect();
-        let lanes = [0, 1, 2, 3];
-        let write = |rows: &[RowSource]| {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let folder = std::env::temp_dir().join(format!(
-                "Backtracking-many-lanes-{}-{nonce}",
-                std::process::id()
-            ));
-            let format = ClipFormat {
-                names: ["Tone", "Music", "Voice", "Room"].map(String::from).to_vec(),
-                ..ClipFormat::unnamed([ChannelRoute::Merged; 4], false)
-            };
-            let clip = WavClip::new(
-                Arc::clone(&snapshots),
-                &lanes,
-                Some(&(101..105)),
-                Fades::NONE,
-                folder.clone(),
-                format,
-                None,
-            )
-            .unwrap();
-            let files = clip.with_rows(rows, &[]).unwrap().write(false).unwrap();
-            let mut names: Vec<String> = files
-                .paths
-                .iter()
-                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            drop(files);
-            let _ = std::fs::remove_dir_all(folder);
-            names
-        };
-        let merged = |lane| RowSource::View(lane, WaveformView::Merged);
-        // Rows of B and D: A and C are left out, and each file keeps its lane's letter.
-        let names = write(&[merged(1), merged(3)]);
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names[0].starts_with("Backtracking_Music_B_"), "{names:?}");
-        assert!(names[1].starts_with("Backtracking_Room_D_"), "{names:?}");
-        // Rows of one lane write that lane, as before.
-        let names = write(&[merged(2)]);
-        assert_eq!(names.len(), 1);
-        assert!(names[0].starts_with("Backtracking_Voice_C_"), "{names:?}");
-        // No rows chosen: every lane.
-        assert_eq!(write(&[]).len(), 4);
     }
 
     #[test]
@@ -11740,19 +10045,6 @@ mod tests {
         assert_eq!(rows_between(&lanes, a(1), a(0)), [a(0), a(1)]);
     }
 
-    /// The labels Windows gives a 7.1 device.
-    fn windows_71() -> LaneGroup {
-        LaneGroup {
-            id: String::new(),
-            positioned: false,
-            label: String::new(),
-            channels: 0..8,
-            labels: ["FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs"]
-                .map(str::to_owned)
-                .to_vec(),
-        }
-    }
-
     #[test]
     fn the_pair_tops_every_wide_lane_at_any_height_with_or_without_hidden_rows() {
         let heights = [20.0, 47.0, 100.0, 167.0, 300.0, 559.0];
@@ -11772,7 +10064,7 @@ mod tests {
             }
         }
         for channels in [6usize, 12, 16, 40] {
-            let group = numbered_group(channels);
+            let group = LaneGroup::numbered("", "", channels);
             let every: Vec<usize> = (0..channels).collect();
             let some: Vec<usize> = (0..channels).step_by(3).collect();
             for shown in [every, some, Vec::new()] {
@@ -11824,48 +10116,6 @@ mod tests {
                 );
             }
         }
-        // A lane too wide for the pair (more than 64 channels) has no pair rows.
-        assert!(pair_group(&[], 65).is_none());
-        assert!(pair_group(&[], 64).is_some());
-    }
-
-    #[test]
-    fn hidden_rows_follow_which_channels_are_active() {
-        const NONE: [usize; 0] = [];
-        let group = windows_71();
-        // Hiding off: every row.
-        assert_eq!(shown_channels(&group, None), (0..8).collect::<Vec<_>>());
-        // Nothing heard yet, or only front left and right: the pair alone.
-        assert_eq!(shown_channels(&group, Some(0)), NONE);
-        assert_eq!(shown_channels(&group, Some(0b11)), NONE);
-        assert_eq!(shown_channels(&group, Some(0b01)), NONE);
-        // Anything beyond them: every active channel, front left and right included.
-        assert_eq!(
-            shown_channels(&group, Some(0xff)),
-            (0..8).collect::<Vec<_>>()
-        );
-        assert_eq!(shown_channels(&group, Some(0b101)), [0, 2]);
-        assert_eq!(shown_channels(&group, Some(0b1000)), [3]);
-        assert_eq!(shown_channels(&group, Some(0b1100_0011)), [0, 1, 6, 7]);
-        // Bits past the lane's channels mean nothing.
-        assert_eq!(shown_channels(&group, Some(1 << 40)), NONE);
-        // Numbered channels have no front pair of their own.
-        let numbered = numbered_group(3);
-        assert_eq!(shown_channels(&numbered, Some(0b11)), [0, 1]);
-        // A group further into the lane counts its bits from the lane's first channel.
-        let later = group_with(12..14, &["Object 1", "Object 2"]);
-        assert_eq!(shown_channels(&later, Some(1 << 13)), [13]);
-        assert_eq!(shown_channels(&later, Some(0b11)), NONE);
-    }
-
-    fn group_with(channels: Range<usize>, labels: &[&str]) -> LaneGroup {
-        LaneGroup {
-            id: "objects".into(),
-            positioned: true,
-            label: "Objects".into(),
-            channels,
-            labels: labels.iter().map(|&label| label.to_owned()).collect(),
-        }
     }
 
     #[test]
@@ -11900,7 +10150,7 @@ mod tests {
 
     #[test]
     fn the_pair_is_one_unit_of_a_row_selection_and_is_kept_by_identity() {
-        let group = windows_71();
+        let group = system_group();
         let pair = RowSource::pair(0);
         let a = |channel| RowSource::Channel(0, channel);
         // Rows of FC, Ls and Rs shown below the pair; the others are hidden.
@@ -11938,23 +10188,6 @@ mod tests {
             rows_between(&more, chosen[0], *chosen.last().unwrap()),
             [pair[0], pair[1], a(2), a(3), a(6)]
         );
-        // What the rows write and play: the pair, and the lane-native channels.
-        let export = chosen_rows(&[pair[0], pair[1], a(6), a(2)]).unwrap();
-        assert_eq!(export.lane, Some(0));
-        assert_eq!(export.pair, [true]);
-        assert_eq!(export.native[0], Some(vec![2, 6]));
-        let channels = chosen_rows(&[a(6), a(2)]).unwrap();
-        assert_eq!(
-            (channels.pair, channels.native[0].clone()),
-            (vec![false], Some(vec![2, 6]))
-        );
-        let only_pair = chosen_rows(&pair).unwrap();
-        assert_eq!(only_pair.native[0], Some(Vec::new()));
-        let right = chosen_rows(&[RowSource::View(1, WaveformView::Right)]).unwrap();
-        assert_eq!(
-            (right.lane, right.native[1].clone()),
-            (Some(1), Some(vec![1]))
-        );
     }
 
     #[test]
@@ -11984,51 +10217,6 @@ mod tests {
         let b = RowSource::pair(1);
         assert_eq!(rows_label(&[a(2), b[0], b[1]], true, name), "A C2–B L/R");
         assert_eq!(rows_label(&[], false, name), "");
-    }
-
-    #[test]
-    fn the_frozen_edit_names_the_chosen_rows_by_snapshot_for_the_export() {
-        let edit = |lanes: Vec<usize>| FrozenEdit {
-            snapshots: lanes.iter().map(|_| tone(8)).collect::<Vec<_>>().into(),
-            lanes,
-            bars: Vec::new(),
-            retention_seconds: 20.0,
-            export_options: ExportOptions::default(),
-            groups: vec![vec![windows_71()], Vec::new()],
-            shown_groups: Default::default(),
-            positions: no_positions(),
-            activity: vec![None; 2],
-            activity_job: None,
-        };
-        let pair = RowSource::pair(1);
-        let rows = [
-            pair[0],
-            pair[1],
-            RowSource::Channel(1, 5),
-            RowSource::Channel(1, 3),
-        ];
-        // Snapshot 0 holds lane B here, as it does when only B records.
-        let only_b = edit(vec![1]);
-        let choice = only_b.row_choice(&rows);
-        assert_eq!(
-            choice[0],
-            RowChoice {
-                channels: Some(vec![3, 5]),
-                pair: true
-            }
-        );
-        assert_eq!(choice.len(), 1);
-        let both = edit(vec![0, 1]);
-        let choice = both.row_choice(&rows);
-        assert_eq!(
-            (choice[0].clone(), choice[1].pair),
-            (RowChoice::default(), true)
-        );
-        // No rows chosen is every row of every lane.
-        assert_eq!(
-            both.row_choice(&[]),
-            [RowChoice::default(), RowChoice::default()]
-        );
     }
 
     #[test]
@@ -12170,7 +10358,6 @@ mod tests {
             channels: 12..16,
             labels: (1..=4).map(|object| format!("Object {object}")).collect(),
         };
-        let groups = [vec![bed_group(), objects.clone()], Vec::new()];
         let bed_lanes = [wide_plan(0, bed_group())];
         // Rows 3 to 5, as a drag from C to Ls picks them.
         let selected = rows_between(
@@ -12209,18 +10396,17 @@ mod tests {
         assert_eq!(drawn(&bed_lanes, 4), Some((20.0, 34.0)), "row 5 alone");
         assert_eq!(drawn(&bed_lanes, 5), None, "scrolled out, still selected");
         // Another group on show draws none of them; switching back draws them again.
-        let object_lanes = [wide_plan(0, objects)];
+        let object_lanes = [wide_plan(0, objects.clone())];
         assert_eq!(drawn(&object_lanes, 0), None);
         assert_eq!(drawn(&bed_lanes, 2), Some((20.0, 62.0)));
         // And they write the same channels, named by their own group, whatever is on show.
-        let snapshots: Arc<[FrozenTrack]> = vec![numbered(16)].into();
         let files = write_rows(
-            &snapshots,
+            &[numbered(16)],
             &[0],
             &selected,
-            &[vec![groups[0][1].clone(), groups[0][0].clone()], Vec::new()],
+            &[vec![objects, bed_group()], Vec::new()],
             Fades::NONE,
-            crate::preferences::WideExportMode::MonoFiles,
+            WideExportMode::MonoFiles,
         );
         let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names.len(), 3, "{names:?}");
@@ -12233,173 +10419,17 @@ mod tests {
     }
 
     #[test]
-    fn each_row_selection_writes_only_its_own_rows() {
-        use crate::preferences::WideExportMode;
-
-        let none: [Vec<LaneGroup>; 2] = [Vec::new(), Vec::new()];
-        let mono_files = WideExportMode::MonoFiles;
-        let shape = |files: &[Written]| {
-            files
-                .iter()
-                .map(|file| {
-                    (
-                        file.channels,
-                        file.samples[file.channels..2 * file.channels].to_vec(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-
-        // Two stereo sources, both split into L and R.
-        let split = [
-            views_plan(0, &[WaveformView::Left, WaveformView::Right]),
-            views_plan(1, &[WaveformView::Left, WaveformView::Right]),
-        ];
-        let view = |lane, view| RowSource::View(lane, view);
-        let stereo: Arc<[FrozenTrack]> = vec![numbered(2), numbered(2)].into();
-        let rows = |from, to| rows_between(&split, from, to);
-        // R of A alone: one mono file, under A's own take name.
-        let r = write_rows(
-            &stereo,
-            &[0, 1],
-            &rows(view(0, WaveformView::Right), view(0, WaveformView::Right)),
-            &none,
-            Fades::NONE,
-            mono_files,
-        );
-        assert_eq!(shape(&r), [(1, vec![0.02])]);
-        assert!(
-            r[0].name.starts_with("Backtracking_Tone_A_2") && !r[0].name.contains("-Ch"),
-            "{r:?}"
-        );
-        // L and R of A: A's stereo file, as today.
-        let a = write_rows(
-            &stereo,
-            &[0, 1],
-            &rows(view(0, WaveformView::Left), view(0, WaveformView::Right)),
-            &none,
-            Fades::NONE,
-            mono_files,
-        );
-        assert_eq!(shape(&a), [(2, vec![0.01, 0.02])]);
-        assert!(a[0].name.starts_with("Backtracking_Tone_A_2"), "{a:?}");
-        // From R of A to L of B: one side of each.
-        let across = write_rows(
-            &stereo,
-            &[0, 1],
-            &rows(view(0, WaveformView::Right), view(1, WaveformView::Left)),
-            &none,
-            Fades::NONE,
-            mono_files,
-        );
-        assert_eq!(shape(&across), [(1, vec![0.02]), (1, vec![0.01])]);
-        assert!(
-            across[1].name.starts_with("Backtracking_Music_B_2"),
-            "{across:?}"
-        );
-        // Every row, or none named: both stereo files, as today.
-        let all = rows(view(0, WaveformView::Left), view(1, WaveformView::Right));
-        assert_eq!(all.len(), 4);
-        for rows in [&all[..], &[]] {
-            let both = write_rows(&stereo, &[0, 1], rows, &none, Fades::NONE, mono_files);
-            assert_eq!(shape(&both), [(2, vec![0.01, 0.02]), (2, vec![0.01, 0.02])]);
-        }
-
-        // One 7.1.4 lane: rows 3 to 5 write those three channels, in either wide mode.
-        let bed = [vec![bed_group()], Vec::new()];
-        let wide: Arc<[FrozenTrack]> = vec![numbered(12)].into();
-        let lanes = [wide_plan(0, bed_group())];
-        let rows_3_to_5 = rows_between(&lanes, RowSource::Channel(0, 2), RowSource::Channel(0, 4));
-        let files = write_rows(&wide, &[0], &rows_3_to_5, &bed, Fades::NONE, mono_files);
-        assert_eq!(
-            shape(&files),
-            [(1, vec![0.03]), (1, vec![0.04]), (1, vec![0.05])]
-        );
-        for (file, label) in files
-            .iter()
-            .zip(["-Ch03_C.wav", "-Ch04_LFE.wav", "-Ch05_Ls.wav"])
-        {
-            assert!(file.name.starts_with("Backtracking_Tone_2"), "{files:?}");
-            assert!(file.name.ends_with(label), "{files:?}");
-        }
-        let one = write_rows(
-            &wide,
-            &[0],
-            &rows_3_to_5,
-            &bed,
-            Fades::NONE,
-            WideExportMode::Multichannel,
-        );
-        assert_eq!(shape(&one), [(3, vec![0.03, 0.04, 0.05])]);
-        assert!(!one[0].name.contains("-Ch"), "{one:?}");
-
-        // 7.1.4 in A above stereo in B, from row 10 of A down into B.
-        let lanes = [
-            wide_plan(0, bed_group()),
-            views_plan(1, &[WaveformView::Merged]),
-        ];
-        let pair: Arc<[FrozenTrack]> = vec![numbered(12), numbered(2)].into();
-        let crossing = rows_between(
-            &lanes,
-            RowSource::Channel(0, 9),
-            view(1, WaveformView::Merged),
-        );
-        assert_eq!(crossing.len(), 4);
-        let files = write_rows(&pair, &[0, 1], &crossing, &bed, Fades::NONE, mono_files);
-        assert_eq!(
-            shape(&files),
-            [
-                (1, vec![0.10]),
-                (1, vec![0.11]),
-                (1, vec![0.12]),
-                (2, vec![0.01, 0.02])
-            ]
-        );
-        for (file, label) in files
-            .iter()
-            .zip(["-Ch10_Rtf.wav", "-Ch11_Ltr.wav", "-Ch12_Rtr.wav"])
-        {
-            assert!(file.name.starts_with("Backtracking_Tone_A_2"), "{files:?}");
-            assert!(file.name.ends_with(label), "{files:?}");
-        }
-        assert!(
-            files[3].name.starts_with("Backtracking_Music_B_2") && !files[3].name.contains("-Ch"),
-            "{files:?}"
-        );
-        // Rows of A alone leave B out; B alone leaves A out.
-        let a_only = write_rows(
-            &pair,
-            &[0, 1],
-            &crossing[..2],
-            &bed,
-            Fades::NONE,
-            mono_files,
-        );
-        assert_eq!(shape(&a_only), [(1, vec![0.10]), (1, vec![0.11])]);
-        let b_only = write_rows(
-            &pair,
-            &[0, 1],
-            &crossing[3..],
-            &bed,
-            Fades::NONE,
-            mono_files,
-        );
-        assert_eq!(shape(&b_only), [(2, vec![0.01, 0.02])]);
-    }
-
-    #[test]
     fn fades_ramp_only_the_selected_rows_and_their_handles_sit_on_those_rows() {
         let lanes = [wide_plan(0, bed_group())];
         let selected = rows_between(&lanes, RowSource::Channel(0, 2), RowSource::Channel(0, 4));
         let fades = Fades::new(2, 1);
-        let wide: Arc<[FrozenTrack]> = vec![numbered(12)].into();
         let files = write_rows(
-            &wide,
+            &[numbered(12)],
             &[0],
             &selected,
             &[vec![bed_group()], Vec::new()],
             fades,
-            crate::preferences::WideExportMode::MonoFiles,
+            WideExportMode::MonoFiles,
         );
         assert_eq!(files.len(), 3);
         for (file, level) in files.iter().zip([0.03, 0.04, 0.05]) {
@@ -12459,33 +10489,21 @@ mod tests {
         // A press on row 4 (LFE) with no selection writes LFE alone, for the whole capture.
         let rows = clip_rows(&lanes, true, None, under(70.0));
         assert_eq!(rows, [RowSource::Channel(0, 3)]);
-        let pair: Arc<[FrozenTrack]> = vec![numbered(12), numbered(2)].into();
-        let groups = [vec![bed_group()], Vec::new()];
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-drag-row-{}-{nonce}",
-            std::process::id()
-        ));
-        let mut clip = WavClip::new(
-            Arc::clone(&pair),
-            &[0, 1],
-            None,
-            Fades::NONE,
-            folder.clone(),
-            ClipFormat::unnamed([ChannelRoute::Merged; 2], false),
-            None,
-        )
-        .unwrap();
         // This test reads the row's own samples, so it asks for mono files.
-        clip.export_options.wide_mode = crate::preferences::WideExportMode::MonoFiles;
-        let files = clip
-            .with_rows(&rows, &groups)
-            .unwrap()
-            .write(false)
-            .unwrap();
+        let format = ClipFormat {
+            wide_mode: WideExportMode::MonoFiles,
+            ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
+        };
+        let spec = ClipSpec {
+            rows,
+            ..everything("drag-row", format)
+        };
+        let folder = spec.output.clone();
+        let audio = FrozenLanes {
+            groups: vec![vec![bed_group()]],
+            ..frozen([numbered(12), numbered(2)], &[0, 1])
+        };
+        let files = spec.of(audio).unwrap().write(false).unwrap();
         assert_eq!(files.paths.len(), 1);
         let name = files.paths[0]
             .file_name()
@@ -12549,173 +10567,6 @@ mod tests {
         );
     }
 
-    fn tone(channels: usize) -> FrozenTrack {
-        FrozenTrack::from_interleaved(48_000, channels, 100, &vec![0.25; channels * 8]).unwrap()
-    }
-
-    #[test]
-    fn space_plays_mono_and_stereo_as_before_and_a_wide_lane_by_its_rows() {
-        let routes = [ChannelRoute::Merged, ChannelRoute::Right];
-        let objects = LaneGroup {
-            id: "objects".into(),
-            positioned: true,
-            label: "Objects".into(),
-            channels: 12..14,
-            labels: vec!["Object 1".into(), "Object 2".into()],
-        };
-        let groups = [vec![bed_group(), objects.clone()], Vec::new()];
-        let on_show = [None, None];
-        let wide_and_stereo = [tone(14), tone(2)];
-        // A stereo lane B is captured merged; Right is the route of a mono one.
-        let merged = [ChannelRoute::Merged; 2];
-        let plan = |rows: Option<&[RowSource]>| {
-            preview_plan(&wide_and_stereo, &[0, 1], &groups, &on_show, merged, rows)
-        };
-        // Edited together: both lanes, A as its pair (the whole Channels group), B as before.
-        let together = plan(None).unwrap();
-        assert_eq!(
-            together,
-            [
-                PreviewPart {
-                    index: 0,
-                    route: ChannelRoute::Merged,
-                    group: PairGroup::new(0, &bed_group().labels),
-                    channels: 0..12,
-                    selected: None,
-                    positions: false,
-                },
-                PreviewPart {
-                    index: 1,
-                    route: ChannelRoute::Merged,
-                    group: None,
-                    channels: 0..0,
-                    selected: None,
-                    positions: false,
-                },
-            ]
-        );
-        // The pair, alone or with channel rows, plays the whole Channels group, of A only.
-        let pair = RowSource::pair(0);
-        assert_eq!(plan(Some(&pair)).unwrap(), together[..1]);
-        assert_eq!(
-            plan(Some(&[pair[0], pair[1], RowSource::Channel(0, 2)])).unwrap(),
-            together[..1]
-        );
-        // Channel rows play only their own channels, within their group.
-        let rows = [RowSource::Channel(0, 4), RowSource::Channel(0, 2)];
-        assert_eq!(
-            plan(Some(&rows)).unwrap(),
-            [PreviewPart {
-                selected: Some(vec![2, 4]),
-                ..together[0].clone()
-            }]
-        );
-        // Object rows play their group, with its positions.
-        let object_rows = [RowSource::Channel(0, 13)];
-        assert_eq!(
-            plan(Some(&object_rows)).unwrap(),
-            [PreviewPart {
-                index: 0,
-                route: ChannelRoute::Merged,
-                group: PairGroup::new(12, &objects.labels),
-                channels: 12..14,
-                selected: Some(vec![13]),
-                positions: true,
-            }]
-        );
-        // Rows of two groups at once play the pair.
-        assert_eq!(
-            plan(Some(&[RowSource::Channel(0, 2), RowSource::Channel(0, 12)])).unwrap(),
-            together[..1]
-        );
-        // A lane chosen whole while Objects is on show plays every object, with positions.
-        let objects_on_show = [Some("objects".to_owned()), None];
-        let whole = preview_plan(
-            &wide_and_stereo,
-            &[0, 1],
-            &groups,
-            &objects_on_show,
-            merged,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            (
-                whole[0].channels.clone(),
-                whole[0].selected.clone(),
-                whole[0].positions
-            ),
-            (12..14, None, true)
-        );
-        // Only the R row of a split stereo lane: only R.
-        let right = [RowSource::View(1, WaveformView::Right)];
-        assert_eq!(
-            plan(Some(&right)).unwrap(),
-            [PreviewPart {
-                selected: Some(vec![1]),
-                ..together[1].clone()
-            }]
-        );
-        // Both of its rows: the lane as it always played.
-        assert_eq!(
-            plan(Some(&[RowSource::View(1, WaveformView::Left), right[0]])).unwrap(),
-            together[1..]
-        );
-        // Only lane B recording: the one snapshot is B's, with B's route.
-        let only_b = [tone(1)];
-        let played = preview_plan(&only_b, &[1], &groups, &on_show, routes, None).unwrap();
-        assert_eq!(
-            (played.len(), played[0].route, played[0].group.is_none()),
-            (1, ChannelRoute::Right, true)
-        );
-        assert!(preview_plan(&only_b, &[1], &groups, &on_show, routes, Some(&pair)).is_err());
-        assert!(preview_plan(&only_b, &[0, 1], &groups, &on_show, routes, None).is_err());
-        // Every plan makes a preview the core accepts, in stereo and binaural; none is played.
-        let model = Arc::new(HeadModel::new(48_000).unwrap());
-        for (rows, model) in [
-            (None, None),
-            (Some(&pair[..]), None),
-            (Some(&pair[..]), Some(Arc::clone(&model))),
-            (Some(&rows[..]), None),
-            (Some(&rows[..]), Some(Arc::clone(&model))),
-            (Some(&object_rows[..]), None),
-            (Some(&right[..]), None),
-        ] {
-            let parts = plan(rows).unwrap();
-            let lanes: Vec<_> = parts
-                .iter()
-                .map(|part| PreviewLane {
-                    track: &wide_and_stereo[part.index],
-                    route: part.route,
-                    group: part.group.as_ref(),
-                    selected: part.selected.as_deref(),
-                })
-                .collect();
-            assert!(
-                Preview::with_positions(&lanes, 101..105, model, false, Fades::NONE, &[None; 2])
-                    .is_some(),
-                "{rows:?}"
-            );
-        }
-        // Mono and stereo played whole still take the preview they always did.
-        let narrow = [tone(2), tone(1)];
-        let parts = preview_plan(
-            &narrow,
-            &[0, 1],
-            &[Vec::new(), Vec::new()],
-            &on_show,
-            routes,
-            None,
-        )
-        .unwrap();
-        assert!(
-            parts
-                .iter()
-                .all(|part| part.group.is_none() && part.selected.is_none())
-        );
-        assert!(Preview::new(&narrow, 101..105, &routes, false, Fades::NONE).is_some());
-    }
-
     #[test]
     fn every_row_of_a_stacked_lane_is_its_own_and_a_lane_selected_whole_is_all_of_them() {
         let lanes = [
@@ -12758,79 +10609,7 @@ mod tests {
         assert_eq!(row_at_height(&one, &plain, 79.0).unwrap().lane(), 1);
     }
 
-    #[test]
-    fn separate_lanes_export_every_channel_of_a_wide_lane_or_only_the_other_lane() {
-        use crate::controller::LaneGroup;
-
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder = std::env::temp_dir().join(format!(
-            "Backtracking-wide-separate-{}-{nonce}",
-            std::process::id()
-        ));
-        let pair: Arc<[FrozenTrack]> = vec![tone(12), tone(2)].into();
-        let labels = [
-            "L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs", "Ltf", "Rtf", "Ltr", "Rtr",
-        ];
-        let bed = LaneGroup {
-            id: "7.1.4".into(),
-            positioned: false,
-            label: "7.1.4".into(),
-            channels: 0..12,
-            labels: labels.iter().map(|&label| label.to_owned()).collect(),
-        };
-        let file_names = |lane| {
-            let format = ClipFormat {
-                names: vec!["Test tone".into(), "System audio".into()],
-                lane,
-                ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
-            };
-            let mut clip = WavClip::new(
-                Arc::clone(&pair),
-                &[0, 1],
-                Some(&(101..105)),
-                Fades::new(1, 1),
-                folder.clone(),
-                format,
-                None,
-            )
-            .unwrap();
-            clip.export_options.groups = vec![Some(bed.clone()), None];
-            clip.export_options.wide_mode = crate::preferences::WideExportMode::MonoFiles;
-            let files = clip.write(false).unwrap();
-            files
-                .paths
-                .iter()
-                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        };
-        // A selection of A covers all twelve of its rows: one file per channel, after A's
-        // source and letter, then the channel; and last the lane's L/R file.
-        let a = file_names(Some(0));
-        assert_eq!(a.len(), 13, "{a:?}");
-        assert!(a[12].ends_with("-Stereo.wav"), "{a:?}");
-        for ((name, label), channel) in a.iter().zip(labels).zip(1..) {
-            assert!(name.starts_with("Backtracking_Test tone_A_2"), "{name}");
-            assert!(
-                name.ends_with(&format!("-Ch{channel:02}_{label}.wav")),
-                "{name}"
-            );
-        }
-        // A selection of B leaves A out.
-        let b = file_names(Some(1));
-        assert_eq!(b.len(), 1, "{b:?}");
-        assert!(
-            b[0].starts_with("Backtracking_System audio_B_2") && !b[0].contains("-Ch"),
-            "{b:?}"
-        );
-        // Together, both lanes are written.
-        assert_eq!(file_names(None).len(), 14);
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    fn objects_group(channels: Range<usize>) -> LaneGroup {
+    pub(super) fn objects_group(channels: Range<usize>) -> LaneGroup {
         LaneGroup {
             id: "objects".into(),
             positioned: true,
@@ -12842,252 +10621,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rows_become_what_the_export_call_writes_of_each_lane() {
-        let bed = bed_group();
-        let objects = objects_group(12..14);
-        let groups = [bed.clone(), objects.clone()];
-        let choice = |channels: Option<Vec<usize>>, pair| RowChoice { channels, pair };
-        let write = |channels, pair, shown: &LaneGroup, bed: &LaneGroup| LaneWrite {
-            channels,
-            pair,
-            shown: Some(shown.clone()),
-            bed: Some(bed.clone()),
-        };
-        // The whole lane: the group on show and the pair.
-        assert_eq!(
-            lane_write(14, &RowChoice::default(), &groups, Some(&bed), None),
-            write(None, true, &bed, &bed)
-        );
-        // Rows of the bed, the pair alone, and the pair with rows.
-        assert_eq!(
-            lane_write(
-                14,
-                &choice(Some(vec![2, 4]), false),
-                &groups,
-                Some(&bed),
-                None
-            ),
-            write(Some(vec![2, 4]), false, &bed, &bed)
-        );
-        assert_eq!(
-            lane_write(
-                14,
-                &choice(Some(Vec::new()), true),
-                &groups,
-                Some(&bed),
-                None
-            ),
-            write(Some(Vec::new()), true, &bed, &bed)
-        );
-        assert_eq!(
-            lane_write(14, &choice(Some(vec![2]), true), &groups, Some(&bed), None),
-            write(Some(vec![2]), true, &bed, &bed)
-        );
-        // Object rows are named by the Objects group, with the bed for the pair, even when the
-        // bed is on show again; the Objects group written whole takes the bed along as well.
-        assert_eq!(
-            lane_write(14, &choice(Some(vec![12]), true), &groups, Some(&bed), None),
-            write(Some(vec![12]), true, &objects, &bed)
-        );
-        assert_eq!(
-            lane_write(14, &RowChoice::default(), &groups, Some(&objects), None),
-            write(None, true, &objects, &bed)
-        );
-        // A lane of objects only makes its pair from every channel, numbered.
-        let only = objects_group(0..4);
-        assert_eq!(
-            lane_write(
-                4,
-                &RowChoice::default(),
-                std::slice::from_ref(&only),
-                Some(&only),
-                None
-            ),
-            write(None, true, &only, &numbered_group(4))
-        );
-        // A groupless lane names its channels by number and folds all of them.
-        assert_eq!(
-            lane_write(6, &RowChoice::default(), &[], None, None),
-            LaneWrite {
-                pair: true,
-                ..LaneWrite::default()
-            }
-        );
-        // Stereo and mono: one side alone, or the whole lane.
-        assert_eq!(
-            lane_write(2, &choice(Some(vec![1]), false), &[], None, None).channels,
-            Some(vec![1])
-        );
-        assert_eq!(
-            lane_write(2, &choice(Some(vec![0, 1]), false), &[], None, None),
-            LaneWrite::default()
-        );
-        assert_eq!(
-            lane_write(1, &choice(Some(vec![0]), false), &[], None, None),
-            LaneWrite::default()
-        );
-        // A lane that hides silent rows, written whole, writes its active channels, or only
-        // the pair while nothing but the front left and right is active.
-        let system = LaneGroup {
-            id: String::new(),
-            positioned: false,
-            label: String::new(),
-            channels: 0..8,
-            labels: SYSTEM_71.iter().map(|&label| label.to_owned()).collect(),
-        };
-        let whole = |active| {
-            lane_write(
-                8,
-                &RowChoice::default(),
-                std::slice::from_ref(&system),
-                Some(&system),
-                Some(active),
-            )
-        };
-        assert_eq!(whole(0b11), write(Some(Vec::new()), true, &system, &system));
-        assert_eq!(
-            whole(0b111),
-            write(Some(vec![0, 1, 2]), true, &system, &system)
-        );
-        assert_eq!(whole(0xff).channels, Some((0..8).collect()));
-    }
-
     /// The channel labels a 7.1 system device gets from its channel mask.
     const SYSTEM_71: [&str; 8] = ["FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs"];
 
-    /// What a clip wrote: the file names, after the take name, and whether objects without
-    /// positions were written in mono.
-    fn written_names(clip: WavClip) -> (Vec<String>, bool) {
-        let folder = clip.output.clone();
-        let files = clip.write(false).unwrap();
-        let names = files
-            .paths
-            .iter()
-            .map(|path| {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                // From the length of the take on: `…_0s-Ch01_L.wav` reads `-Ch01_L.wav`.
-                name.split_once("s-")
-                    .map_or(name.clone(), |(_, rest)| format!("-{rest}"))
-            })
-            .collect();
-        let mono = files.objects_in_mono;
-        drop(files);
-        let _ = std::fs::remove_dir_all(folder);
-        (names, mono)
-    }
-
-    fn clip_folder(name: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "Backtracking-{name}-{}-{nonce}",
-            std::process::id()
-        ))
-    }
-
-    #[test]
-    fn a_lane_b_save_and_swapped_lanes_write_lane_bs_rows_groups_and_positions() {
-        use crate::preferences::WideExportMode;
-
-        let objects = objects_group(12..14);
-        let groups = [Vec::new(), vec![bed_group(), objects.clone()]];
-        let mut positions = backtracking_core::PositionTrack::new();
-        for frame in [0, 200] {
-            positions.insert(
-                12,
-                backtracking_core::PositionKey {
-                    frame,
-                    position: backtracking_core::Position {
-                        x: 0.5,
-                        y: 0.5,
-                        z: 0.0,
-                        size: 0.0,
-                        gain: 1.0,
-                    },
-                },
-            );
-        }
-        // By logical lane: only lane B, the wide one, has positions.
-        let tracks = [
-            backtracking_core::PositionTrack::new().freeze(),
-            positions.freeze(),
-        ];
-        // Lane B's snapshot second, as captured, or first, as when lane A started later.
-        for swapped in [false, true] {
-            let (snapshots, lanes): (Arc<[FrozenTrack]>, [usize; 2]) = if swapped {
-                (vec![numbered(14), numbered(2)].into(), [1, 0])
-            } else {
-                (vec![numbered(2), numbered(14)].into(), [0, 1])
-            };
-            let clip = |rows: &[RowSource], mode| {
-                let format = ClipFormat {
-                    names: vec!["Music".into(), "Tone".into()],
-                    ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
-                };
-                let mut clip = WavClip::new(
-                    Arc::clone(&snapshots),
-                    &lanes,
-                    Some(&(101..105)),
-                    Fades::NONE,
-                    clip_folder("lane-b-rows"),
-                    format,
-                    None,
-                )
-                .unwrap();
-                // By snapshot: the bed is on show in lane B.
-                clip.export_options.groups = lanes.map(|lane| (lane == 1).then(bed_group)).into();
-                clip.export_options.wide_mode = mode;
-                clip.with_rows(rows, &groups)
-                    .unwrap()
-                    .with_positions(&tracks)
-            };
-            // The pair and C of lane B: B alone, its C and its pair.
-            let (names, mono) = written_names(clip(
-                &[
-                    RowSource::Pair(1, PairSide::Left),
-                    RowSource::Pair(1, PairSide::Right),
-                    RowSource::Channel(1, 2),
-                ],
-                WideExportMode::MonoFiles,
-            ));
-            assert_eq!(names, ["-Ch03_C.wav", "-Stereo.wav"], "{swapped} {names:?}");
-            assert!(!mono);
-            // Both objects of B: the moving one binaural with its positions, the other mono.
-            let (names, mono) = written_names(clip(
-                &[RowSource::Channel(1, 12), RowSource::Channel(1, 13)],
-                WideExportMode::BinauralFiles,
-            ));
-            assert_eq!(
-                names,
-                [
-                    "-Ch13_Object 1_binaural.wav",
-                    "-Ch14_Object 2.wav",
-                    "-Positions.json"
-                ],
-                "{swapped} {names:?}"
-            );
-            assert!(mono);
-            // Lane A alone: its stereo file only.
-            let (names, _) = written_names(clip(
-                &[RowSource::View(0, WaveformView::Merged)],
-                WideExportMode::BinauralFiles,
-            ));
-            assert_eq!(names.len(), 1, "{swapped} {names:?}");
-            assert!(!names[0].contains("-Ch"), "{swapped} {names:?}");
-            // Every row of B chosen is B written whole: the bed and the pair.
-            let whole = clip(&[RowSource::Channel(1, 0)], WideExportMode::MonoFiles)
-                .whole_lanes(&[false, true]);
-            let (names, _) = written_names(whole);
-            assert_eq!(names.len(), 13, "{swapped} {names:?}");
-            assert_eq!(names[12], "-Stereo.wav");
-        }
-    }
-
     /// A 7.1 system lane whose channels in `active` hold a tone and the rest silence.
-    fn system_71(active: &[usize]) -> FrozenTrack {
+    pub(super) fn system_71(active: &[usize]) -> FrozenTrack {
         FrozenTrack::from_interleaved(
             48_000,
             8,
@@ -13104,145 +10642,6 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn a_system_lane_that_hides_silent_rows_saves_what_it_shows() {
-        use crate::preferences::WideExportMode;
-
-        let system = LaneGroup {
-            id: String::new(),
-            positioned: false,
-            label: String::new(),
-            channels: 0..8,
-            labels: SYSTEM_71.iter().map(|&label| label.to_owned()).collect(),
-        };
-        let names = |track: FrozenTrack, hiding: bool, mode| {
-            let format = ClipFormat {
-                names: vec!["System audio".into(), String::new()],
-                hide_silent: vec![hiding, false],
-                ..ClipFormat::unnamed([ChannelRoute::AllChannels; 2], false)
-            };
-            let mut clip = WavClip::new(
-                vec![track].into(),
-                &[0],
-                None,
-                Fades::NONE,
-                clip_folder("hide-silent"),
-                format,
-                None,
-            )
-            .unwrap();
-            clip.export_options.groups = vec![Some(system.clone()), None];
-            clip.export_options.wide_mode = mode;
-            let clip = clip
-                .with_rows(&[], &[vec![system.clone()], Vec::new()])
-                .unwrap();
-            written_names(clip).0
-        };
-        for mode in [WideExportMode::BinauralFiles, WideExportMode::Multichannel] {
-            // Stereo content on a 7.1 device: the pair file alone.
-            assert_eq!(
-                names(system_71(&[0, 1]), true, mode),
-                ["-Stereo.wav"],
-                "{mode:?}"
-            );
-            // Every channel active: the mode's files of all eight, and the pair.
-            let all = names(system_71(&(0..8).collect::<Vec<_>>()), true, mode);
-            assert_eq!(
-                all.len(),
-                if mode == WideExportMode::Multichannel {
-                    2
-                } else {
-                    9
-                },
-                "{all:?}"
-            );
-            assert_eq!(all.last().unwrap(), "-Stereo.wav");
-            // With hiding off every channel is written, active or not.
-            for active in [vec![0, 1], (0..8).collect()] {
-                assert_eq!(
-                    names(system_71(&active), false, mode),
-                    all,
-                    "{mode:?} {active:?}"
-                );
-            }
-        }
-        // Three active channels: those three, in native order, and the pair.
-        assert_eq!(
-            names(system_71(&[0, 1, 6]), true, WideExportMode::MonoFiles),
-            [
-                "-Ch01_FL.wav",
-                "-Ch02_FR.wav",
-                "-Ch07_Ls.wav",
-                "-Stereo.wav"
-            ]
-        );
-        let format = ClipFormat {
-            hide_silent: vec![true, false],
-            ..ClipFormat::unnamed([ChannelRoute::AllChannels; 2], false)
-        };
-        // One multichannel file of a subset holds only those channels.
-        let mut clip = WavClip::new(
-            vec![system_71(&[0, 1, 6])].into(),
-            &[0],
-            None,
-            Fades::NONE,
-            clip_folder("hide-silent-multichannel"),
-            format,
-            None,
-        )
-        .unwrap();
-        clip.export_options.groups = vec![Some(system.clone()), None];
-        clip.export_options.wide_mode = WideExportMode::Multichannel;
-        let folder = clip.output.clone();
-        let files = clip.write(false).unwrap();
-        assert_eq!(files.paths.len(), 2);
-        let wav = std::fs::read(&files.paths[0]).unwrap();
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 3);
-        let last: Vec<f32> = wav[wav.len() - 12..]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&bytes| f32::from_le_bytes(bytes))
-            .collect();
-        assert_eq!(last, [0.25 / 8.0, 0.5 / 8.0, 0.25 * 7.0 / 8.0]);
-        drop(files);
-        let _ = std::fs::remove_dir_all(folder);
-    }
-
-    #[test]
-    fn a_lane_that_does_not_hide_rows_saves_its_silent_channels_too() {
-        use crate::preferences::WideExportMode;
-
-        // An add-on lane never hides rows, so its clip format does not ask for it.
-        let format = ClipFormat {
-            names: vec!["Test tone".into(), String::new()],
-            ..ClipFormat::unnamed([ChannelRoute::Merged; 2], false)
-        };
-        assert_eq!(format.hide_silent, [false, false]);
-        let mut clip = WavClip::new(
-            vec![system_71(&[0, 1])].into(),
-            &[0],
-            None,
-            Fades::NONE,
-            clip_folder("addon-silent"),
-            format,
-            None,
-        )
-        .unwrap();
-        let bed = LaneGroup {
-            id: "channels".into(),
-            positioned: false,
-            label: "Channels".into(),
-            channels: 0..8,
-            labels: SYSTEM_71.iter().map(|&label| label.to_owned()).collect(),
-        };
-        clip.export_options.groups = vec![Some(bed.clone()), None];
-        clip.export_options.wide_mode = WideExportMode::MonoFiles;
-        let clip = clip.with_rows(&[], &[vec![bed], Vec::new()]).unwrap();
-        let (names, _) = written_names(clip);
-        assert_eq!(names.len(), 9, "{names:?}");
     }
 
     #[test]
@@ -13263,7 +10662,8 @@ mod tests {
         assert_eq!(lanes_chosen_whole(&pair_only, &RowSource::pair(0)), [true]);
     }
 
-    fn system_group() -> LaneGroup {
+    /// The one group of a 7.1 system device.
+    pub(super) fn system_group() -> LaneGroup {
         LaneGroup {
             id: String::new(),
             positioned: false,
@@ -13281,7 +10681,7 @@ mod tests {
             vec![paired_plan(
                 0,
                 system.clone(),
-                shown_channels(&system, Some(active)),
+                system.visible_channels(Some(active)),
             )]
         };
         let specs = |lanes: &[LanePlan]| lanes.iter().map(LanePlan::spec).collect::<Vec<_>>();
@@ -13542,8 +10942,6 @@ mod tests {
 
     #[test]
     fn a_lane_selected_whole_stays_whole_as_its_rows_appear_or_go() {
-        use crate::preferences::WideExportMode;
-
         let system = system_group();
         let plan = |shown: Vec<usize>| vec![paired_plan(0, system.clone(), shown)];
         // What a save or drag-out of `rows` writes from `track`, a lane that hides silent rows.
@@ -13551,25 +10949,19 @@ mod tests {
             let format = ClipFormat {
                 names: vec!["System audio".into(), String::new()],
                 hide_silent: vec![true, false],
+                wide_mode: WideExportMode::MonoFiles,
                 ..ClipFormat::unnamed([ChannelRoute::AllChannels; 2], false)
             };
-            let mut clip = WavClip::new(
-                vec![track].into(),
-                &[0],
-                None,
-                Fades::NONE,
-                clip_folder("whole-rows"),
-                format,
-                None,
-            )
-            .unwrap();
-            clip.export_options.groups = vec![Some(system.clone()), None];
-            clip.export_options.wide_mode = WideExportMode::MonoFiles;
-            let clip = clip
-                .with_rows(rows, &[vec![system.clone()], Vec::new()])
-                .unwrap()
-                .whole_lanes(&whole);
-            written_names(clip).0
+            let spec = ClipSpec {
+                rows: rows.to_vec(),
+                whole,
+                ..everything("whole-rows", format)
+            };
+            let audio = FrozenLanes {
+                groups: vec![vec![system.clone()]],
+                ..frozen([track], &[0])
+            };
+            written_names(spec.of(audio).unwrap()).0
         };
 
         // Every row is selected while the lane shows the pair, the centre and the LFE.
@@ -13630,34 +11022,5 @@ mod tests {
         let rows = carry_rows(&shown_objects, &bed, &rows, &mut whole);
         assert_eq!(whole, [false]);
         assert_eq!(rows, all_bed);
-    }
-
-    #[test]
-    fn the_saved_message_counts_wav_and_positions_files_and_says_when_objects_are_mono() {
-        let folder = PathBuf::from(r"D:\takes");
-        let file = |names: &[&str], objects_in_mono| ExportedWav {
-            paths: names.iter().map(|name| folder.join(name)).collect(),
-            objects_in_mono,
-            keep: true,
-            flags: None,
-            lanes: Vec::new(),
-        };
-        let english = Language::English;
-        assert_eq!(
-            file(&["a.wav"], false).saved_message(english, true),
-            r"Saved snapshot D:\takes\a.wav"
-        );
-        assert_eq!(
-            file(&["a.wav", "b.wav", "c-Positions.json"], false).saved_message(english, false),
-            r"Saved 2 WAV files and a positions file in D:\takes"
-        );
-        assert_eq!(
-            file(&["a.wav", "b.wav", "c-Positions.json"], true).saved_message(english, true),
-            r"Objects without positions were written in mono. Saved snapshot 2 WAV files and a positions file in D:\takes"
-        );
-        assert_eq!(
-            file(&["a.wav", "b.wav"], true).saved_message(Language::TraditionalChinese, true),
-            r"沒有位置資料的物件已匯出為單聲道。已儲存快照：2 個 WAV 檔，位於 D:\takes"
-        );
     }
 }

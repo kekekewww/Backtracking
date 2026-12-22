@@ -43,7 +43,6 @@
 "Peak level" = "峰值";
 "VU level" = "VU 音量";
 "Momentary loudness" = "瞬時響度";
-"Objects without positions were written in mono. {saved}" = "沒有位置資料的物件已匯出為單聲道。{saved}";
 "Could not start saving settings: {error}" = "無法開始儲存設定：{error}";
 "Could not read the channel group settings: {error}" = "無法讀取聲道群組設定：{error}";
 "Could not start selection cleanup: {error}" = "無法啟動選區清理：{error}";
@@ -177,6 +176,7 @@
 "Remove" = "移除";
 "Remove source {letter}. The sources after it move up." = "移除來源 {letter}，後面的來源會往前遞補。";
 "Sender instance {id}" = "Sender 編號 {id}";
+"Objects without positions were written in mono. {saved}" = "沒有位置資料的物件已匯出為單聲道。{saved}";
 
 /* Options: Hotkeys */
 "Right Ctrl" = "右 Ctrl";
