@@ -20,8 +20,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowLongPtrW, GetWindowLongW, KillTimer, PostMessageW, SetParent, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE,
+    DestroyWindow, GetParent, GetWindowLongPtrW, GetWindowLongW, KillTimer, PostMessageW,
+    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_LONG_PTR_INDEX, WM_USER,
 };
 
@@ -105,6 +105,16 @@ impl HWnd {
         }
 
         Ok(())
+    }
+
+    /// Backtracking: posts a key message to the parent, as if that had the keyboard.
+    pub fn post_key_to_parent(&self, message: u32, wparam: WPARAM, lparam: LPARAM) {
+        // SAFETY: This type guarantees the HWND is safe to use, and key messages carry no pointers.
+        unsafe {
+            if let Some(parent) = NonNull::new(GetParent(self.as_raw())) {
+                HWnd(parent).post_message(message, wparam, lparam);
+            }
+        }
     }
 
     pub fn get_dpi(&self, extended_user32: &ExtendedUser32) -> Option<Dpi> {

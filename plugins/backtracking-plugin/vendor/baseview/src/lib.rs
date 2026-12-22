@@ -6,6 +6,8 @@ mod error;
 mod event;
 mod handler;
 pub mod host;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod key_owner;
 mod keyboard;
 mod mouse_cursor;
 mod settings;
@@ -25,6 +27,7 @@ pub use damage::{DamageArea, DamageRect};
 pub use error::*;
 pub use event::*;
 pub use handler::WindowHandler;
+pub use keyboard_types;
 pub use mouse_cursor::MouseCursor;
 pub use settings::*;
 pub use timer::TimerHandle;

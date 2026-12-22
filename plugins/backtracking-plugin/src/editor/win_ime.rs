@@ -1,10 +1,9 @@
 //! Keeps the Windows input method away from the editor's window unless text is being edited.
 //!
-//! Baseview takes every key message for its windows out of the queue in a message hook, before
-//! the host's `TranslateMessage` runs. A Chinese, Japanese or Korean input method in its native
-//! mode claims keys such as Space as they are read (they arrive as `VK_PROCESSKEY`), so those
-//! presses never reach egui; only their releases do. The desktop app's window (winit) allows the
-//! input method only while egui edits text, and this does the same for the editor's window.
+//! A Chinese, Japanese or Korean input method in its native mode claims keys such as Space as they
+//! are read: they arrive as `VK_PROCESSKEY`, and neither the editor nor the host then knows them
+//! for Space. The desktop app's window (winit) allows the input method only while egui edits text,
+//! and this does the same for the editor's window.
 
 use raw_window_handle::HasWindowHandle;
 use windows::Win32::UI::Input::Ime::{HIMC, IACE_CHILDREN, IACE_DEFAULT, ImmAssociateContextEx};

@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "To be refactored later")]
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     ffi::c_int,
     ptr,
@@ -117,6 +118,44 @@ unsafe extern "system" fn keyboard_hook_callback(
     }
 }
 
+/// Bits 16 to 24 of a key message's `lParam`: the key's scan code and whether it is an extended one.
+const KEY_BITS: LPARAM = 0x1ff_0000;
+/// Bit 30 of a press's `lParam`: the key was down before, so this is a repeat.
+const REPEAT_BIT: LPARAM = 0x4000_0000;
+
+type KeyMessage = (HWND, u32, WPARAM, LPARAM);
+
+// Backtracking: a window without a use for a key leaves it to the host.
+thread_local! {
+    /// While a window is asked about a key message: whether it keeps the message.
+    static KEPT: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The last press, if it was left to the host: its window and its key's bits of `lParam`.
+    static LEFT_PRESS: Cell<Option<(HWND, LPARAM)>> = const { Cell::new(None) };
+    /// The message last left to the host, until the host lets the window have it.
+    static LEFT_MESSAGE: Cell<Option<KeyMessage>> = const { Cell::new(None) };
+}
+
+/// Whether the hook is asking a window about the message that this handles.
+pub(crate) fn is_asking() -> bool {
+    KEPT.get().is_some()
+}
+
+/// The window's answer to the hook: it leaves the message to the host.
+pub(crate) fn leave_to_host() {
+    if is_asking() {
+        KEPT.set(Some(false));
+    }
+}
+
+/// Whether the host had this message and let the window have it after all.
+pub(crate) fn take_left_message(message: KeyMessage) -> bool {
+    let left = LEFT_MESSAGE.get() == Some(message);
+    if left {
+        LEFT_MESSAGE.set(None);
+    }
+    left
+}
+
 // check if `msg` is a keyboard message addressed to a window
 // in KeyboardHookState::open_windows, and intercept it if so
 unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
@@ -130,11 +169,29 @@ unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
     }
 
     // check if this is one of our windows. if so, intercept it
-    if HOOK_STATE.read().unwrap().open_windows.contains(&HWNDWrapper(msg.hwnd)) {
-        let _ = wnd_proc::<BaseviewWindow>(msg.hwnd, msg.message, msg.wParam, msg.lParam);
-
-        return true;
+    if !HOOK_STATE.read().unwrap().open_windows.contains(&HWNDWrapper(msg.hwnd)) {
+        return false;
     }
 
-    false
+    // Backtracking: unless the window has no use for the key. The host's message loop then gets
+    // the message, for its transport and shortcut keys, and dispatches it to the window if it has
+    // none for it either. The window passes it on to its parent then.
+    let key = (msg.hwnd, msg.lParam & KEY_BITS);
+    let is_press = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    // The host's `TranslateMessage` makes the characters of a press that is the host's.
+    let follows = matches!(msg.message, WM_CHAR | WM_SYSCHAR)
+        || (is_press && msg.lParam & REPEAT_BIT != 0);
+    let kept = if follows && LEFT_PRESS.get() == Some(key) {
+        false
+    } else {
+        KEPT.set(Some(true));
+        let _ = wnd_proc::<BaseviewWindow>(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+        KEPT.take().unwrap_or(true)
+    };
+    if is_press {
+        LEFT_PRESS.set((!kept).then_some(key));
+    }
+    LEFT_MESSAGE.set((!kept).then_some((msg.hwnd, msg.message, msg.wParam, msg.lParam)));
+
+    kept
 }

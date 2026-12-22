@@ -50,7 +50,7 @@ impl Plugin for Probe {
     fn activate(
         &mut self,
         layout: &AudioIOLayout,
-        _: &BufferConfig,
+        _config: &BufferConfig,
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let bits = main_input_speaker_bits(context);
@@ -59,6 +59,8 @@ impl Plugin for Probe {
             .is_some_and(|bits| bits.len() == layout.main_input_channels.unwrap().get() as usize);
         #[cfg(test)]
         tests::OBSERVED.set(bits);
+        #[cfg(test)]
+        tests::OBSERVED_MODE.set(Some(_config.process_mode));
         valid
     }
 

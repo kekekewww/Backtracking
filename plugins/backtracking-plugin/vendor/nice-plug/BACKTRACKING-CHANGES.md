@@ -1,4 +1,4 @@
-# VST3 surround buses in nice-plug 0.4.2
+# nice-plug 0.4.2 with surround buses, render mode and editor scale
 
 Carry these changes forward when updating the vendored framework.
 
@@ -10,3 +10,17 @@ Carry these changes forward when updating the vendored framework.
 ## S3-5 · Main output speakers during activation
 
 The prelude now also exports `main_output_speaker_bits`. The VST3 wrapper snapshots both main arrangements under the layout lock and exposes them for the duration of activation, including when input and output have equal widths and different speakers. Each direction uses its negotiated arrangement or its own width's standard default. CLAP, standalone and absent main buses return `None` for the respective query.
+
+## The mode of an offline render
+
+`setupProcessing` in `src/wrapper/vst3/wrapper.rs` now builds the buffer configuration with the mode that the host just set. As published it used the mode of the call before, so the activation for an offline render said "realtime" and the one after it said "offline". `activation_sees_the_processing_mode_the_host_just_set` in `tests/surround.rs` fails without this.
+
+## The editor's scale on Windows
+
+A host makes room for the editor before that has a window, and from then on the editor is drawn at the scale of its display. As published, `setContentScaleFactor` was refused until a window was open, and a size request during `attached()` was dropped. Above 100% a host that measured first then cut the editor off.
+
+- `src/editor_scale.rs`: `host_scale_factor` (in the prelude) names the scale the host asked for while `Editor::size()` runs, so that an editor can answer for it. `None` when the host named none.
+- `src/wrapper/vst3/view.rs`: `setContentScaleFactor` keeps a scale named before `attached()`. At the end of `attached()`, and after a scale named later, the view asks the host for the editor's size if it gave the view another one. `attached()` no longer holds the lock on the editor while the host answers.
+- `src/wrapper/clap/wrapper.rs`: `get_size` and `set_parent` do the same.
+
+The test is the editor host in `src/vst3_host.rs` of the plug-in: `fits` with `S3_4B_DPI` and `S3_4B_SCALE` on a display above 100%.

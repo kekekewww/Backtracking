@@ -167,7 +167,7 @@ Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並�
 
 有選區且 Backtracking 視窗有焦點時，按 `Space` 會從選區起點播放到終點，播放線在波形上由左往右移動；再按一次 `Space` 即停止。沒有選區時，桌面版的 `Space` 仍用於暫停或恢復擷取。取消選區、重新框選、移動旗標、保存或拖出選區時，播放都會停止；按住 `Alt` 調整淡化則不會。試聽依匯出方式擺放 A／B 軌，並套用 **全部轉成單聲道**。
 
-試聽期間，所有擷取系統播放的 Backtracking 錄音器都會錄入靜音，試聽內容不會進入歷史。麥克風、單一應用程式與插件傳送端照常錄音。插件的試聽從插件所在的軌道輸出，宿主處理音訊時才會播放；部分 DAW 停止走帶時不處理音訊。試聽是該軌輸出的一部分，因此訊號鏈後段的 Backtracking 或錄音會收到它，試聽期間進行的匯出或 bounce 也會包含它。
+試聽期間，所有擷取系統播放的 Backtracking 錄音器都會錄入靜音，試聽內容不會進入歷史。麥克風、單一應用程式與插件傳送端照常錄音。插件的試聽從插件所在的軌道輸出，宿主處理音訊時才會播放；部分 DAW 停止走帶時不處理音訊。試聽是該軌輸出的一部分，因此訊號鏈後段的 Backtracking 或錄音會收到它，試聽期間以即時速度進行的匯出也會包含它。
 
 按住 `Alt`（macOS 為 `Option`）拖曳選區起點旗標可調整淡入，拖曳終點旗標可調整淡出。往選區內拖得越深，淡化越長；淡入與淡出不會重疊。拖曳時波形會依淡化收窄，完整介面也會顯示淡化長度。淡化為線性，頭尾從無聲開始與結束。拖出的 WAV 與保存的選區快照都會套用淡化；試聽中調整，接下來播放的聲音就會套用新的淡化。重新框選會清除淡化；移動旗標時淡化保留，選區變短時會隨之縮短。
 
@@ -346,7 +346,9 @@ Windows 和 macOS 桌面版在變更後會自動保存保留時間、自動續�
 | DAW 拒絕拖放 | 拖出視窗後保持按住滑鼠，等 WAV 準備完成，再放到可接受音訊檔的時間軸或 Playlist。也可從 Options 選擇 **Save snapshot**，再從保存資料夾手動匯入。 |
 | 無法寫入 WAV | 確認波形有可用的音訊，再選擇可寫入的存檔資料夾。 |
 
-**離線渲染**。CLAP 在宿主回報離線模式時會略過擷取。VST3 使用的 nice-plug 0.4.2 有時會回報前一次的處理模式，離線渲染仍可能進入回溯歷史。渲染前若要保留目前的素材，請先匯出。若要停止整段渲染期間的背景擷取，先將自動續錄設為 **0 秒**，再按 **Pause**，避免 5／10 秒計時續錄；只固定編輯視野不等於停止錄音。
+**離線渲染**。宿主以離線模式渲染、bounce 或 freeze 時，VST3 與 CLAP 都不擷取，也不把聲音送給桌面版，回溯歷史保持原狀，渲染結束後繼續。以即時速度匯出時，宿主照常播放，聲音仍會進入歷史。若要停止整段即時匯出期間的背景擷取，先將自動續錄設為 **0 秒**，再按 **Pause**，避免 5／10 秒計時續錄；只固定編輯視野不等於停止錄音。
+
+**插件視窗與 DAW 的快速鍵**。點過插件視窗後，插件只留下當時用得到的按鍵，其餘照常交給 DAW，例如沒有選區時的 `Space` 和 `Ctrl+S`。有選區時 `Space` 用於試聽，`Esc` 取消選區；開啟 Options 或正在輸入文字時，相關按鍵留在插件。單獨按 `Backspace` 或 `Delete` 一律不會傳給 DAW，以免多按一次就刪掉專案裡的片段或這個插件；要在 DAW 中刪除，請先點一下 DAW 的視窗。
 
 ## English
 
@@ -509,7 +511,7 @@ With Backtracking focused, press `Esc` or `Backspace` to cancel editing and retu
 
 With a selection on screen and the Backtracking window focused, press `Space` to play the selection from its start flag to its end flag. A playhead moves across the waveform from left to right. Press `Space` again to stop. Without a selection, `Space` still pauses or resumes capture in the desktop apps. Playback also stops when you cancel the selection, draw a new one, move a flag, or save or drag out the selection. Fading with `Alt` does not stop it. The preview places lanes A and B the way their WAVs are exported and follows **Export every file as mono**.
 
-While a preview plays, every Backtracking recorder that captures System playback records silence, so the preview never enters the history. Microphones, single apps, and plug-in senders record as usual. In the plug-in, the preview plays through the plug-in's track while the host processes audio. Some DAWs stop processing audio while their transport is stopped. The preview is part of the track's output, so a Backtracking or a recording further down the signal path keeps it, and so does an export or bounce made while it plays.
+While a preview plays, every Backtracking recorder that captures System playback records silence, so the preview never enters the history. Microphones, single apps, and plug-in senders record as usual. In the plug-in, the preview plays through the plug-in's track while the host processes audio. Some DAWs stop processing audio while their transport is stopped. The preview is part of the track's output, so a Backtracking or a recording further down the signal path keeps it, and so does an export at normal speed made while it plays.
 
 Hold `Alt` (`Option` on a Mac) and drag the selection's start flag to fade it in, or its end flag to fade it out. The further into the selection you drag, the longer the fade. A fade in and a fade out never overlap. The waveform tapers as you drag, and the full interface shows the fade's length. Fades are linear and start and end in silence. Dragged-out WAVs and saved snapshots of the selection include the fades. A fade changed during a preview applies to the audio that plays next. A new selection starts without fades. Moving a flag keeps them and shortens them if the selection becomes too short.
 
@@ -688,7 +690,9 @@ For **VST3 and CLAP**, the DAW project stores each plug-in instance's history le
 | The DAW refuses the drop | Drag outside the window, keep the mouse button held while the WAV prepares, and release on an audio timeline or Playlist. You can also choose **Save snapshot** in Options and import the WAV from the saved snapshots folder. |
 | The WAV could not be written | Check that the waveform contains audio and choose a writable save folder. |
 
-**Offline rendering**. CLAP skips capture when the host reports offline mode. The nice-plug 0.4.2 VST3 wrapper can pass the previous processing mode to Backtracking, so an offline render may enter the capture history. Export important clips before rendering. To stop capture for the entire render, set auto-resume to **0 seconds**, then press **Pause**, avoiding the 5/10-second timer. A fixed editing view alone does not stop recording.
+**Offline rendering**. While the host renders, bounces or freezes offline, the VST3 and CLAP plug-ins record nothing and send nothing to the desktop app. The history stays as it is and goes on after the render. An export at normal speed is ordinary playback to the plug-in, so it does enter the history. To stop capture for such an export, set auto-resume to **0 seconds**, then press **Pause**, avoiding the 5/10-second timer. A fixed editing view alone does not stop recording.
+
+**The plug-in's window and your DAW's shortcuts**. After a click in the plug-in's window, the plug-in keeps only the keys it has a use for at that moment. The DAW gets the rest, such as `Ctrl+S`, and `Space` when there is no selection. With a selection, `Space` previews it and `Esc` cancels it. Options and text fields keep the keys they need while they are open or being edited. `Backspace` and `Delete` on their own never reach the DAW, so that one press too many cannot delete a clip or the plug-in itself. To delete something in the DAW, click its window first.
 
 ## 安裝與建置 / Installation and build
 

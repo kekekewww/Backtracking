@@ -146,6 +146,9 @@ pub struct Wrapper<P: ClapPlugin> {
     /// APIs only deal in logical pixels.
     #[cfg(feature = "editor")]
     fallback_scale_factor: AtomicCell<Option<f64>>,
+    /// Backtracking: the size the host was last told that the editor has.
+    #[cfg(feature = "editor")]
+    host_size: AtomicCell<Option<nice_plug_core::editor::dpi::NativeSize<u32>>>,
     is_activated: AtomicBool,
     is_processing: AtomicBool,
     /// The current IO configuration, modified through the `clap_plugin_audio_ports_config`
@@ -605,6 +608,8 @@ impl<P: ClapPlugin> Wrapper<P> {
             editor_window: AtomicRefCell::new(None),
             #[cfg(feature = "editor")]
             fallback_scale_factor: AtomicCell::new(None),
+            #[cfg(feature = "editor")]
+            host_size: AtomicCell::new(None),
 
             is_activated: AtomicBool::new(false),
             is_processing: AtomicBool::new(false),
@@ -2727,6 +2732,7 @@ impl<P: ClapPlugin> Wrapper<P> {
                                     native_size.height,
                                 )
                             } {
+                                wrapper.host_size.store(Some(native_size));
                                 Ok(())
                             } else {
                                 Err(ResizeError::HostRefusedSize(new_size).into())
@@ -2847,17 +2853,42 @@ impl<P: ClapPlugin> Wrapper<P> {
                 .set_parent(parent_handle, editor_window.window.borrow())
             {
                 crate::nice_error!("Failed to set editor parent window: {}", e);
-
-                false
-            } else {
-                true
+                return false;
             }
         } else {
             #[cfg(debug_assertions)]
             crate::nice_warn!("Host tried to set parent window while editor is not open");
 
-            false
+            return false;
         }
+
+        // Backtracking: the editor has a window now, whose display may have another scale than
+        // the one the host measured the editor at.
+        if let Some(size) = wrapper.editor_size()
+            && wrapper.host_size.load().is_some_and(|told| told != size)
+        {
+            wrapper.host_size.store(Some(size));
+            unsafe_clap_call! {
+                &*wrapper.host_gui.borrow().as_ref().unwrap()=>request_resize(
+                    &*wrapper.host_callback,
+                    size.width,
+                    size.height,
+                )
+            };
+        }
+
+        true
+    }
+
+    /// The editor's size, at the scale the host asked for while no window tells a better one.
+    #[cfg(feature = "editor")]
+    fn editor_size(&self) -> Option<nice_plug_core::editor::dpi::NativeSize<u32>> {
+        let editor = self.editor.borrow();
+        let editor = editor.as_ref()?;
+        let scale = self.fallback_scale_factor.load();
+        Some(crate::editor_scale::with_host_scale(scale, || {
+            editor.lock().size()
+        }))
     }
 
     #[cfg(feature = "editor")]
@@ -2889,8 +2920,8 @@ impl<P: ClapPlugin> Wrapper<P> {
         );
         let wrapper = unsafe { &*((*plugin).plugin_data as *const Self) };
 
-        if let Some(editor) = wrapper.editor.borrow().as_ref() {
-            let size = editor.lock().size();
+        if let Some(size) = wrapper.editor_size() {
+            wrapper.host_size.store(Some(size));
 
             unsafe {
                 *width = size.width;

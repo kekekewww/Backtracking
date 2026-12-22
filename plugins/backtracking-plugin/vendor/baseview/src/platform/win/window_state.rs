@@ -1,4 +1,5 @@
 use crate::dpi::{PhysicalSize, Size};
+use crate::key_owner::{KeyFilter, KeyOwner};
 use crate::platform::win::dpi::DpiScalingStrategy;
 use crate::platform::win::keyboard::KeyboardState;
 use crate::platform::win::waker::WindowWakerSource;
@@ -30,6 +31,7 @@ pub(crate) struct WindowState {
     /// The HWND belonging to this window.
     pub hwnd: HWnd,
     pub keyboard_state: RefCell<KeyboardState>,
+    pub key_owner: KeyOwner,
     pub mouse_button_counter: Cell<usize>,
     pub mouse_was_outside_window: Cell<bool>,
     pub cursor_icon: Cell<MouseCursor>,
@@ -50,6 +52,7 @@ impl WindowState {
         Self {
             hwnd,
             keyboard_state: RefCell::new(KeyboardState::new()),
+            key_owner: KeyOwner::default(),
             mouse_button_counter: Cell::new(0),
             mouse_was_outside_window: true.into(),
             cursor_icon: Cell::new(MouseCursor::Default),
@@ -79,6 +82,10 @@ impl WindowState {
 
     pub fn request_close(&self) {
         self.hwnd.post_must_close();
+    }
+
+    pub fn set_key_filter(&self, uses: KeyFilter) {
+        self.key_owner.set_filter(uses);
     }
 
     pub fn has_focus(&self) -> bool {
@@ -223,10 +230,15 @@ impl WindowSharedState {
             self.fallback_scale_factor.set(Some(1.0));
         } else {
             let parent_dpi = parent.and_then(|p| p.get_dpi(&self.user32));
-            let scale_factor = parent_dpi
-                .map(|dpi| dpi.scale_factor())
-                .or(init.settings.fallback_scale_factor)
-                .unwrap_or(1.0);
+            let parent_scale_factor = parent_dpi.map(|dpi| dpi.scale_factor());
+            let host_scale_factor = init.settings.fallback_scale_factor;
+            // Backtracking: the host's factor comes first where `scale_factor()` goes by it.
+            let scale_factor = if strategy.should_use_host_suggested_scale_factor {
+                host_scale_factor.or(parent_scale_factor)
+            } else {
+                parent_scale_factor.or(host_scale_factor)
+            }
+            .unwrap_or(1.0);
 
             self.current_dpi.set(parent_dpi.unwrap_or_default());
             self.current_size.set(init.settings.size.to_physical(scale_factor));
@@ -252,8 +264,13 @@ impl WindowSharedState {
             return 1.0;
         }
 
-        if strategy.should_use_host_suggested_scale_factor {
-            return self.fallback_scale_factor.get().unwrap_or(1.0);
+        // Backtracking: a host that suggests nothing leaves it at the display's scale, not 100%.
+        if let Some(scale_factor) = self
+            .fallback_scale_factor
+            .get()
+            .filter(|_| strategy.should_use_host_suggested_scale_factor)
+        {
+            return scale_factor;
         }
 
         self.current_dpi.get().scale_factor()

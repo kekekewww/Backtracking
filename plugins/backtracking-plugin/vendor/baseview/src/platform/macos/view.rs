@@ -26,6 +26,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSPointInRect, NSRect, NSSize, NSString};
 use objc2_quartz_core::CADisplayLink;
+use keyboard_types::KeyboardEvent;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::null;
 use std::rc::Rc;
@@ -276,6 +277,11 @@ impl BaseviewView {
     /// Trigger the event immediately and return the event status.
     fn trigger_event(this: ViewRef<Self>, event: Event) -> EventStatus {
         this.window_handler.use_handler(|h| h.on_event(event)).unwrap_or(EventStatus::Ignored)
+    }
+
+    /// Backtracking: gives the handler a key event, or returns `false`: it is the host's.
+    fn offer_key(this: ViewRef<Self>, event: KeyboardEvent) -> bool {
+        this.state.key_owner.offer(event, |event| Self::trigger_event(this, Event::Keyboard(event)))
     }
 
     fn trigger_frame(this: ViewRef<Self>) {
@@ -731,9 +737,7 @@ impl ViewImpl for BaseviewView {
 
     fn key_down(this: ViewRef<Self>, event: &NSEvent) {
         if let Some(key_event) = this.keyboard_state.process_native_event(event) {
-            let status = Self::trigger_event(this, Event::Keyboard(key_event));
-
-            if let EventStatus::Ignored = status {
+            if !Self::offer_key(this, key_event) {
                 unsafe {
                     let superclass = msg_send![this.view, superclass];
 
@@ -745,9 +749,7 @@ impl ViewImpl for BaseviewView {
 
     fn key_up(this: ViewRef<Self>, event: &NSEvent) {
         if let Some(key_event) = this.keyboard_state.process_native_event(event) {
-            let status = Self::trigger_event(this, Event::Keyboard(key_event));
-
-            if let EventStatus::Ignored = status {
+            if !Self::offer_key(this, key_event) {
                 unsafe {
                     let superclass = msg_send![this.view, superclass];
 

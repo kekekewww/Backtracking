@@ -9,6 +9,7 @@ use objc2_foundation::{NSSize, NSString};
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::key_owner::KeyOwner;
 use crate::platform::macos::view::{BaseviewView, ViewParentingType};
 use crate::platform::Result;
 use crate::platform::{ParentWindowHandle, WindowWaker};
@@ -212,6 +213,7 @@ pub(crate) struct WindowSharedState {
     pub scale_factor: Cell<f64>,
     pub sizing_strategy: SizingStrategy,
     pub redraw_requested: Cell<bool>,
+    pub key_owner: KeyOwner,
 }
 
 impl WindowSharedState {
@@ -222,6 +224,7 @@ impl WindowSharedState {
             scale_factor: scale_factor.into(),
             sizing_strategy,
             redraw_requested: Cell::new(false),
+            key_owner: KeyOwner::default(),
         }
     }
 }

@@ -88,6 +88,8 @@ pub use nice_plug_core::*;
 pub mod prelude;
 pub mod wrapper;
 
+#[cfg(feature = "editor")]
+mod editor_scale;
 mod event_loop;
 mod speakers;
 

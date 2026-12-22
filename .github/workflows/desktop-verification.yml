@@ -48,6 +48,8 @@ jobs:
         run: cargo +1.99.1 test --locked --manifest-path desktop/windows/Cargo.toml
       - name: Test native plug-in
         run: cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
+      - name: Test the vendored plug-in framework
+        run: cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml -p baseview -p nice-plug --lib --example surround_probe
       - name: Build Windows releases
         run: |
           if ($env:GITHUB_REPOSITORY -eq 'kekekewww/Backtracking') {
@@ -100,6 +102,8 @@ jobs:
         run: |
           cargo +1.99.1 test --workspace --locked
           cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
+          cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml \
+            -p baseview -p nice-plug --lib --example surround_probe
       - name: Test add-on contract and package installer
         if: ${{ !cancelled() }}
         run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features

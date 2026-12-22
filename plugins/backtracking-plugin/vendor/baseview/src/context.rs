@@ -61,6 +61,14 @@ impl WindowContext {
         Ok(())
     }
 
+    /// Backtracking: names the keys this window has a use for. `uses` is asked at each press, and
+    /// the host gets the other keys as if it had the keyboard: the [`WindowHandler`] hears nothing
+    /// of them. Without this, the [`EventStatus`] that the handler returns decides.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub fn set_key_filter(&self, uses: impl Fn(&keyboard_types::KeyboardEvent) -> bool + 'static) {
+        self.inner.set_key_filter(Box::new(uses));
+    }
+
     /// Resizes this window to the given `size`.
     ///
     /// The given `size` can either be in [physical](dpi::PhysicalSize) or

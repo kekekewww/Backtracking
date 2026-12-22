@@ -154,10 +154,9 @@ impl Plugin for Backtracking {
         config: &BufferConfig,
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
-        // Nice-plug 0.4.2 snapshots the prior mode in the VST3 setup callback. Treat
-        // only CLAP's current mode as authoritative so a bounce cannot disable subsequent capture.
-        self.capture_enabled =
-            context.plugin_api() != PluginApi::Clap || config.process_mode != ProcessMode::Offline;
+        // An offline render is the project's own audio again, faster than it plays. The history
+        // stays as it is meanwhile, and the capture goes on after it.
+        self.capture_enabled = config.process_mode != ProcessMode::Offline;
         if !self.capture_enabled {
             return true;
         }
@@ -491,11 +490,9 @@ mod tests {
             assert_eq!(process_preserving_audio(&mut restored, &mut context, true), ProcessStatus::Normal);
             restored.params().deserialize_fields(&fields);
             assert_eq!(process_preserving_audio(&mut restored, &mut context, true), enabled_status);
-            if api == PluginApi::Clap {
-                let offline = BufferConfig { process_mode: ProcessMode::Offline, ..realtime_config() };
-                assert!(restored.activate(&layout(2, &MONO_AUX, SIDECHAIN_NAMES), &offline, &mut context));
-                assert_eq!(process_preserving_audio(&mut restored, &mut context, true), ProcessStatus::Normal);
-            }
+            let offline = BufferConfig { process_mode: ProcessMode::Offline, ..realtime_config() };
+            assert!(restored.activate(&layout(2, &MONO_AUX, SIDECHAIN_NAMES), &offline, &mut context));
+            assert_eq!(process_preserving_audio(&mut restored, &mut context, true), ProcessStatus::Normal);
             restored.worker = None;
             restored.capture_enabled = true;
             assert_eq!(process_preserving_audio(&mut restored, &mut context, true), ProcessStatus::Normal);
@@ -556,11 +553,19 @@ mod tests {
                 assert_eq!(process_preserving_audio(&mut plugin, &mut context, true), status);
                 assert_eq!(process_preserving_audio(&mut plugin, &mut context, false), status);
             }
-            if api == PluginApi::Clap {
-                let offline = BufferConfig { process_mode: ProcessMode::Offline, ..realtime_config() };
-                assert!(plugin.activate(&layout(2, &MONO_AUX, SIDECHAIN_NAMES), &offline, &mut context));
-                assert_eq!(process_preserving_audio(&mut plugin, &mut context, true), ProcessStatus::Normal);
-            }
+            let offline = BufferConfig {
+                process_mode: ProcessMode::Offline,
+                ..realtime_config()
+            };
+            assert!(plugin.activate(
+                &layout(2, &MONO_AUX, SIDECHAIN_NAMES),
+                &offline,
+                &mut context
+            ));
+            assert_eq!(
+                process_preserving_audio(&mut plugin, &mut context, true),
+                ProcessStatus::Normal
+            );
             plugin.worker = None;
             plugin.capture_enabled = true;
             assert_eq!(process_preserving_audio(&mut plugin, &mut context, true), ProcessStatus::Normal);
@@ -705,6 +710,40 @@ mod tests {
             let (output, status) = process_block(&mut plugin, &mut context, main_channels, [0.25; 4]);
             assert_eq!(output, vec![[0.25; 4]; main_channels]);
             assert_eq!(status, ProcessStatus::Normal);
+        }
+    }
+
+    #[test]
+    fn an_offline_render_is_neither_recorded_nor_mixed_with_a_preview() {
+        use backtracking_core::{ChannelRoute, Fades, FrozenTrack, Preview};
+
+        for api in [PluginApi::Clap, PluginApi::Vst3] {
+            let mut plugin = Backtracking::default();
+            let mut context = AudioContext::new(api);
+            let bus = layout(2, &MONO_AUX, SIDECHAIN_NAMES);
+            assert!(plugin.activate(&bus, &realtime_config(), &mut context));
+            process_block(&mut plugin, &mut context, 2, [0.25; 4]);
+
+            let render = BufferConfig {
+                sample_rate: 2_000.,
+                process_mode: ProcessMode::Offline,
+                ..realtime_config()
+            };
+            assert!(plugin.activate(&bus, &render, &mut context));
+            let track = FrozenTrack::from_interleaved(2_000, 1, 0, &[0.5; 6]).unwrap();
+            plugin.session.preview.play(
+                Preview::new(&[track], 0..6, &[ChannelRoute::Merged], false, Fades::NONE).unwrap(),
+            );
+            let (output, status) = process_block(&mut plugin, &mut context, 2, [0.5; 4]);
+            assert_eq!(output, vec![[0.5; 4]; 2]);
+            assert_eq!(status, ProcessStatus::Normal);
+            plugin.session.preview.stop();
+
+            // The history goes on where the render interrupted it.
+            assert!(plugin.activate(&bus, &realtime_config(), &mut context));
+            process_block(&mut plugin, &mut context, 2, [0.75; 4]);
+            let recorded = plugin.session.snapshot_live().unwrap().samples;
+            assert_eq!(recorded, [[0.25; 8], [0.75; 8]].concat());
         }
     }
 
