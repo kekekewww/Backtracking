@@ -12,7 +12,12 @@ private let updateReceiptFlag = "--backtracking-update-receipt"
 private let updateRecoveryFlag = "--backtracking-update-recovery"
 private let skipUpdateFlag = "--backtracking-skip-update"
 private let maxReleaseNotesChars = 8_000
-private let emptyReleaseNotesFallback = "這個版本沒有附上更新內容。"
+private let emptyReleaseNotesFallback = pick("This version has no release notes.", "這個版本沒有附上更新內容。")
+
+/// The English text, or the Chinese one on a Mac set to Chinese.
+private func pick(_ english: String, _ chinese: String) -> String {
+    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
+}
 
 private func normalizedReleaseNotes(_ raw: String?) -> String {
     let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -420,10 +425,11 @@ final class StartupUpdater: NSObject {
         if arguments.count == 3, arguments[1] == updateRecoveryFlag {
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let recoveredURL = directory.appendingPathComponent("recovered")
-            let message = (try? String(contentsOf: recoveredURL, encoding: .utf8)) ?? "已啟動原版本。"
+            let message = (try? String(contentsOf: recoveredURL, encoding: .utf8))
+                ?? pick("The previous version was started again.", "已啟動原版本。")
             try? FileManager.default.removeItem(at: directory)
             ready()
-            showNotes(title: "更新未完成", notes: message, buttons: ["OK"])
+            showNotes(title: pick("The update was not completed", "更新未完成"), notes: message, buttons: ["OK"])
             return
         }
         if arguments.count == 3, arguments[1] == updateReceiptFlag {
@@ -741,13 +747,16 @@ private func applyUpdate(at directory: URL) {
         }
         throw UpdateFailure.installation
     } catch {
-        var recoveryNote = "已啟動原版本。\n\n\(error.localizedDescription)"
+        var recoveryNote = pick("The previous version was started again.", "已啟動原版本。")
+            + "\n\n\(error.localizedDescription)"
         if swapped, let replacementDirectory {
             let backup = replacementDirectory.appendingPathComponent("Backtracking.app")
             do { try swap(installed, backup) }
             catch {
                 preserveBackup = true
-                recoveryNote = "無法還原原版本。備份位於 \(backup.path)。\n\(error.localizedDescription)"
+                recoveryNote = pick("The previous version could not be restored. Its backup is at \(backup.path).",
+                                    "無法還原原版本。備份位於 \(backup.path)。")
+                    + "\n\(error.localizedDescription)"
                 fputs("\(recoveryNote)\n", stderr)
                 return
             }

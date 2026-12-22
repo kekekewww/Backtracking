@@ -1535,7 +1535,8 @@ enum AddonFormatting {
     }
 
     static func clock(_ seconds: Double) -> String {
-        let total = seconds.isFinite ? UInt64(max(0.0, floor(seconds))) : 0
+        // An add-on may send any finite time, and more than UInt64 holds would stop the app.
+        let total = seconds.isFinite ? UInt64(min(1.0e15, max(0.0, floor(seconds)))) : 0
         let hours = total / 3600
         let minutes = (total / 60) % 60
         let secs = total % 60
