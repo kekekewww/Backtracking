@@ -1823,26 +1823,25 @@ impl ResamplingKernel {
         last_frame: isize,
     ) -> [f32; 64] {
         let first = position.floor() as isize - self.radius;
-        let weights = &self.phases[(position.fract() * PHASES as f64).round() as usize];
-        let last = first + weights.len() as isize - 1;
-        if first < 0 || last > last_frame {
+        if first < 0 || first + 2 * self.radius > last_frame {
             return self.at_edge(window, channels, position, window_first, last_frame);
         }
+        let weights = self.weights(position);
         // Every tap lies inside the clip, so the taps are one run of the window and none
         // needs clamping. Each sum adds the same products in the same order as
         // `at_edge`, so the result is identical to the bit.
         let start = (first - window_first) as usize * channels;
-        let taps = &window[start..start + weights.len() * channels];
+        let taps = &window[start..start + (2 * self.radius() + 1) * channels];
         let mut output = [0.0; 64];
         if channels == 1 {
             let mut sum = 0.0f64;
-            for (&sample, &weight) in taps.iter().zip(weights) {
+            for (&sample, weight) in taps.iter().zip(weights) {
                 sum += f64::from(sample) * weight;
             }
             output[0] = sum as f32;
         } else if channels == 2 {
             let (mut left, mut right) = (0.0f64, 0.0f64);
-            for (frame, &weight) in taps.chunks_exact(2).zip(weights) {
+            for (frame, weight) in taps.chunks_exact(2).zip(weights) {
                 left += f64::from(frame[0]) * weight;
                 right += f64::from(frame[1]) * weight;
             }
@@ -1850,7 +1849,7 @@ impl ResamplingKernel {
             output[1] = right as f32;
         } else {
             let mut value = [0.0f64; 64];
-            for (frame, &weight) in taps.chunks_exact(channels).zip(weights) {
+            for (frame, weight) in taps.chunks_exact(channels).zip(weights) {
                 for (sum, &sample) in value[..channels].iter_mut().zip(frame) {
                     *sum += f64::from(sample) * weight;
                 }
@@ -1873,9 +1872,8 @@ impl ResamplingKernel {
         last_frame: isize,
     ) -> [f32; 64] {
         let first = position.floor() as isize - self.radius;
-        let phase = (position.fract() * PHASES as f64).round() as usize;
         let mut value = [0.0f64; 64];
-        for (tap, &weight) in self.phases[phase].iter().enumerate() {
+        for (tap, weight) in self.weights(position).enumerate() {
             let source_frame =
                 ((first + tap as isize).clamp(0, last_frame) - window_first) as usize;
             let source = &window[source_frame * channels..][..channels];
@@ -1884,6 +1882,19 @@ impl ResamplingKernel {
             }
         }
         value.map(|sample| sample as f32)
+    }
+
+    /// The weight of each tap for `position`, blended from the phases on either side of it. The
+    /// nearest phase alone can be 1/512 of a frame off, which would leave an error of -56 dB in
+    /// a 10 kHz tone; blended, it is below -100 dB.
+    fn weights(&self, position: f64) -> impl Iterator<Item = f64> + '_ {
+        let phase = position.fract() * PHASES as f64;
+        let lower = phase as usize;
+        let part = phase - lower as f64;
+        self.phases[lower]
+            .iter()
+            .zip(&self.phases[lower + 1])
+            .map(move |(&below, &above)| below + (above - below) * part)
     }
 }
 
@@ -3187,6 +3198,51 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What is left of a converted tone once the tone itself is taken out, in dB below it.
+    fn conversion_error(source_rate: u32, target_rate: u32, hertz: f64) -> f64 {
+        let tone = |rate: u32, frame: usize| {
+            (std::f64::consts::TAU * hertz * frame as f64 / f64::from(rate)).sin_cos()
+        };
+        let source: Vec<f32> = (0..8_000)
+            .map(|frame| tone(source_rate, frame).0 as f32)
+            .collect();
+        let converted = resample(&source, 1, source_rate, target_rate, 7_000);
+        // The filter's taps reach past the ends of the clip there.
+        let steady = 500..3_000;
+        let (mut ss, mut cc, mut sc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for frame in steady.clone() {
+            let ((sin, cos), sample) = (tone(target_rate, frame), f64::from(converted[frame]));
+            ss += sin * sin;
+            cc += cos * cos;
+            sc += sin * cos;
+            ys += sample * sin;
+            yc += sample * cos;
+        }
+        let scale = ss * cc - sc * sc;
+        let (a, b) = ((ys * cc - yc * sc) / scale, (yc * ss - ys * sc) / scale);
+        let error: f64 = steady
+            .clone()
+            .map(|frame| {
+                let (sin, cos) = tone(target_rate, frame);
+                (f64::from(converted[frame]) - a * sin - b * cos).powi(2)
+            })
+            .sum();
+        10.0 * (error / steady.len() as f64 / ((a * a + b * b) / 2.0)).log10()
+    }
+
+    #[test]
+    fn a_converted_tone_stays_clean() {
+        for (source_rate, target_rate) in [(44_100, 48_000), (48_000, 44_100), (96_000, 44_100)] {
+            for hertz in [1_000.0, 5_000.0, 10_000.0, 15_000.0] {
+                let error = conversion_error(source_rate, target_rate, hertz);
+                assert!(
+                    error < -95.0,
+                    "{source_rate} Hz to {target_rate} Hz at {hertz} Hz: {error:.1} dB"
+                );
+            }
+        }
     }
 
     #[test]
