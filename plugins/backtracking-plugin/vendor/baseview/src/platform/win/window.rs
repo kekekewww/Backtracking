@@ -424,7 +424,7 @@ impl WindowImpl for BaseviewWindow {
                 // have no way to know where the window will end up.
                 // So, at window creation, we assume a DPI=96 (or parent DPI if available), and if it ends up wrong, we resize the window
                 // to the actual logical size the user desired.
-                let new_size = self.initial_size.to_physical(dpi.scale_factor());
+                let new_size = self.initial_size.to_physical(window_state.shared.scale_factor());
 
                 // Preemptively update so a synchronous WM_SIZE from SetWindowPos below
                 // doesn't also emit Resized.
@@ -439,7 +439,8 @@ impl WindowImpl for BaseviewWindow {
             } else {
                 // If the host queried size before it gave us a parent, this is the one it's been using.
                 let previous_host_size = self.initial_size.to_physical(1.0);
-                let current_size = self.initial_size.to_physical(dpi.scale_factor());
+                let current_size =
+                    self.initial_size.to_physical(window_state.shared.scale_factor());
 
                 if previous_host_size != current_size {
                     self.host_needs_new_size_notified_on_show.set(Some(previous_host_size));
@@ -665,6 +666,16 @@ unsafe fn wnd_proc_inner(
         }
         WM_CHAR | WM_SYSCHAR | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
         | WM_INPUTLANGCHANGE => {
+            // Backtracking: the hook left this message to the host, which had no use for it
+            // either. The parent gets it as if that had the keyboard, except for a character: the
+            // press makes one there.
+            if hook::take_left_message((window.as_raw(), msg, wparam, lparam)) {
+                if !matches!(msg, WM_CHAR | WM_SYSCHAR) {
+                    window.post_key_to_parent(msg, wparam, lparam);
+                }
+                return Some(0);
+            }
+
             let opt_event = window_state.keyboard_state.borrow_mut().process_message(
                 window.as_raw(),
                 msg,
@@ -673,10 +684,13 @@ unsafe fn wnd_proc_inner(
             );
 
             if let Some(event) = opt_event {
-                window_bv.handle_event(Event::Keyboard(event));
+                let handle = |event| window_bv.handle_event(Event::Keyboard(event));
+                if !window_state.key_owner.offer(event, handle) {
+                    hook::leave_to_host();
+                }
             }
 
-            if msg != WM_SYSKEYDOWN {
+            if msg != WM_SYSKEYDOWN || hook::is_asking() {
                 Some(0)
             } else {
                 None
@@ -800,6 +814,25 @@ unsafe fn wnd_proc_inner(
             }
 
             None
+        }
+        // Backtracking: this is how an embedded window learns that its display's scale changed, as
+        // when the host's window moves to another display. It keeps its size in logical pixels, and
+        // the WM_SIZE that follows tells the handler and the host.
+        WM_DPICHANGED_AFTERPARENT => {
+            let shared = &window_state.shared;
+            let size = shared.size().logical;
+            let dpi = shared
+                .dpi_scaling_strategy
+                .get()
+                .get_dpi_for_window(window, &window_state.user32)?;
+
+            if shared.current_dpi.replace(dpi) != dpi {
+                if let Err(e) = window_state.resize(size.into()) {
+                    warn!("Failed to resize to the new scale: {}", e);
+                }
+            }
+
+            Some(0)
         }
         // If WM_SETCURSOR returns `None`, WM_SETCURSOR continues to get handled by the outer window(s),
         // If it returns `Some(1)`, the current window decides what the cursor is

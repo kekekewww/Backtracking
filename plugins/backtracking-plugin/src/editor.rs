@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::future::Future;
 use std::io::{self, Cursor};
 use std::ops::Range;
@@ -5,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -31,10 +32,12 @@ use backtracking_ui::{
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
-use nice_plug_egui::baseview::dpi::LogicalSize;
+use nice_plug::editor::{HostMethods, SpawnedEditor, dpi::NativeSize};
+use nice_plug::prelude::{Editor, ParentWindowHandle, ResizeHint, host_scale_factor};
+use nice_plug_egui::baseview::{WindowSize, dpi::LogicalSize};
 use nice_plug_egui::{
-    EguiEditor, EguiEditorState, EguiNiceSettings, Frame, NiceEguiApp, RepaintNotifier,
-    create_egui_editor,
+    EguiEditor, EguiEditorHandle, EguiEditorState, EguiNiceSettings, Frame, NiceEguiApp,
+    RepaintNotifier, create_egui_editor,
 };
 
 use crate::session::{EditingSnapshot, Session, WaveformPeaks, WaveformTimeline, waveform_views};
@@ -45,10 +48,12 @@ use crate::settings::{
 };
 use crate::surround::{WideLayout, WideRow, WideSave};
 
+mod keys;
 #[cfg(target_os = "windows")]
 mod win_drag;
 #[cfg(target_os = "windows")]
 mod win_ime;
+use keys::{KeyUse, SharedKeyUse};
 mod preview;
 use preview::{
     PreviewKey, PreviewRequest, PreviewResult, PreviewWorker, RowsKey, RowsRequest, RowsResult,
@@ -93,21 +98,92 @@ const MAX_GROWN_HEIGHT: f32 = 560.0;
 const NO_LOUDNESS: &str = "Loudness is measured for mono and stereo sources only.";
 const SCROLL_HINT: &str = "Scroll here or drag the bar on the right to see the other channels.";
 
-pub type CaptureEditor = EguiEditor<CaptureUi>;
+/// The editor as the host opens and measures it.
+pub struct CaptureEditor {
+    editor: EguiEditor<CaptureUi>,
+    state: Arc<EguiEditorState>,
+    scale: WindowScale,
+}
+
+/// The scale of the editor's window, 1.5 for 150%, from its first window on.
+type WindowScale = Arc<Mutex<Option<f64>>>;
 
 pub(crate) fn create(session: Arc<Session>) -> Option<CaptureEditor> {
-    let editor_state = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
-    create_egui_editor(
-        editor_state.clone(),
+    let state = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
+    let ui = CaptureUi::new(session, state.clone());
+    let scale = ui.window_scale.clone();
+    let editor = create_egui_editor(
+        state.clone(),
         RepaintNotifier::new(),
         EguiNiceSettings::new().with_tile("Backtracking"),
-        CaptureUi::new(session, editor_state),
-    )
+        ui,
+    )?;
+    Some(CaptureEditor {
+        editor,
+        state,
+        scale,
+    })
+}
+
+impl Editor for CaptureEditor {
+    type Handle = EguiEditorHandle;
+
+    fn spawn(
+        &self,
+        parent: Option<ParentWindowHandle>,
+        wait_for_parent: bool,
+        fallback_scale_factor: Option<f64>,
+        context: GuiContext,
+        host: Option<HostMethods>,
+    ) -> Result<SpawnedEditor<Self::Handle>, Box<dyn Error>> {
+        self.editor.spawn(
+            parent,
+            wait_for_parent,
+            fallback_scale_factor,
+            context,
+            host,
+        )
+    }
+
+    /// The size in the pixels of the display that shows the editor. A host makes room for the
+    /// editor before that has a window, so this then takes the scale the host names, or else the
+    /// one of the last window or of the main display.
+    fn size(&self) -> NativeSize<u32> {
+        let window = *self.scale.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = window.filter(|_| self.state.is_open());
+        let scale = shown
+            .or_else(host_scale_factor)
+            .or(window)
+            .unwrap_or_else(display_scale);
+        NativeSize::from_size(self.state.logical_size().into(), scale)
+    }
+
+    fn resize_hint(&self) -> ResizeHint {
+        self.editor.resize_hint()
+    }
+
+    fn track_info_updated(&self, info: nice_plug::prelude::TrackInfo) {
+        self.editor.track_info_updated(info);
+    }
+}
+
+/// The main display's scale. In a host that does not scale its windows this is 1: Windows
+/// stretches them, and the editor with them.
+#[cfg(target_os = "windows")]
+fn display_scale() -> f64 {
+    f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }) / 96.0
+}
+
+#[cfg(not(target_os = "windows"))]
+fn display_scale() -> f64 {
+    1.0
 }
 
 pub struct CaptureUi {
     session: Arc<Session>,
     editor_state: Arc<EguiEditorState>,
+    window_scale: WindowScale,
+    key_use: SharedKeyUse,
     product_icon: Option<TextureHandle>,
     peaks: [WaveformPeaks; 2],
     peak_layout: WaveformLayout,
@@ -609,16 +685,17 @@ impl NiceEguiApp for CaptureUi {
         &mut self,
         context: egui::Context,
         _: GuiContext,
-        _frame: &mut Frame,
+        frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         self.editor_closed();
+        let window = frame.baseview_window();
+        self.window_scaled(window.scale_factor());
         self.product_icon = product_icon(&context);
-        // Baseview still sends ignored keys to egui. Let AppKit forward Cmd+S to the DAW.
-        #[cfg(target_os = "macos")]
-        _frame.set_key_capture(nice_plug_egui::KeyCapture::IgnoreKeys(vec![
-            nice_plug_egui::Key::Character("s".into()),
-            nice_plug_egui::Key::Character("S".into()),
-        ]));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let keys = self.key_use.clone();
+            window.set_key_filter(move |event| keys.get().takes(event));
+        }
         context.set_fonts(editor_fonts());
         // Deleting is permanent, so a pass waits a while after the editor opens.
         self.output_cleanup.restart(Instant::now());
@@ -713,12 +790,7 @@ impl NiceEguiApp for CaptureUi {
         }
         // Space with a selection plays it from its start flag to its end flag, or stops it.
         // Without one the key goes on to the host.
-        let toggled_preview = !self.options_open
-            && self.selection.is_some()
-            && self.gesture.is_none()
-            && !self.native_dragging.load(Ordering::Acquire)
-            && ui.input_mut(take_space_press);
-        if toggled_preview {
+        if self.can_toggle_preview() && ui.input_mut(take_space_press) {
             self.toggle_preview(&settings);
         }
         self.explain_waiting_preview();
@@ -778,7 +850,8 @@ impl NiceEguiApp for CaptureUi {
                         self.clear_capture();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let gear = settings_button(ui);
+                        // Behind the open options the Tab key has nothing to go to.
+                        let gear = ui.add_enabled_ui(!self.options_open, settings_button).inner;
                         if settings.show_meter {
                             self.meter_readout(ui, settings.meter_mode);
                         }
@@ -804,7 +877,12 @@ impl NiceEguiApp for CaptureUi {
             (available_height - status_height).max(MIN_WAVEFORM_HEIGHT)
         };
         let wave_size = Vec2::new(ui.available_width(), wave_height);
-        let (rect, response) = ui.allocate_exact_size(wave_size, Sense::click_and_drag());
+        let sense = if self.options_open {
+            Sense::hover()
+        } else {
+            Sense::click_and_drag()
+        };
+        let (rect, response) = ui.allocate_exact_size(wave_size, sense);
         self.display_size = self.audio_rect(rect, settings.retention.seconds() as f32).size();
         self.refresh_waveform(paused, settings.waveform_layout);
         if can_toggle && gear.is_some_and(|response| response.clicked()) {
@@ -820,9 +898,6 @@ impl NiceEguiApp for CaptureUi {
         let row_tip = self.interact_lanes(ui, rect, !settings_open);
         if !canceled_selection {
             self.interact_waveform(ui, frame, &response, &settings, !settings_open);
-        }
-        if canceled_selection {
-            response.surrender_focus();
         }
         self.draw_waveform(ui, rect, configured_seconds, !settings_open, &settings);
         let response = match row_tip {
@@ -848,8 +923,9 @@ impl NiceEguiApp for CaptureUi {
                 .on_hover_text(&self.message);
         }
         self.displayed_settings = Some(settings);
+        self.key_use.set(self.keys_in_use(ui.ctx()));
         // Only a text field being edited takes keys through the input method; Space and the
-        // other shortcuts come straight to the editor.
+        // other shortcuts come straight to the editor or the host.
         #[cfg(target_os = "windows")]
         self.input_method.follow(
             frame.baseview_window(),
@@ -865,10 +941,15 @@ impl NiceEguiApp for CaptureUi {
         );
     }
 
+    fn resized(&mut self, size: WindowSize) {
+        self.window_scaled(size.scale_factor);
+    }
+
     fn editor_closed(&mut self) {
         self.gesture = None;
         self.recording_since = None;
         self.options_open = false;
+        self.key_use.set(KeyUse::default());
         // The next editor window starts with the input method Windows gave it.
         #[cfg(target_os = "windows")]
         {
@@ -915,6 +996,8 @@ impl CaptureUi {
         Self {
             waveform_colors: WaveformColors::new(open),
             session, editor_state,
+            window_scale: WindowScale::default(),
+            key_use: SharedKeyUse::default(),
             product_icon: None,
             peaks: std::array::from_fn(|_| WaveformPeaks::default()),
             peak_layout: WaveformLayout::default(),
@@ -1504,6 +1587,13 @@ impl CaptureUi {
         self.seconds = 0.0;
     }
 
+    fn window_scaled(&self, scale: f64) {
+        *self
+            .window_scale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(scale);
+    }
+
     fn can_toggle_capture(&self) -> bool {
         self.gesture.is_none() && !self.native_dragging.load(Ordering::Acquire)
     }
@@ -1659,6 +1749,27 @@ impl CaptureUi {
         !self.native_dragging.load(Ordering::Acquire)
             && (self.selection.is_some()
                 || matches!(self.gesture, Some(Gesture::Select { .. } | Gesture::ResizeSelection { .. })))
+    }
+
+    /// What the editor would do with a key now. The host gets the keys it has no use for.
+    fn keys_in_use(&self, context: &egui::Context) -> KeyUse {
+        let text = context.text_edit_focused();
+        KeyUse {
+            text,
+            control: !text && context.egui_wants_keyboard_input(),
+            options: self.options_open,
+            cancel: self.can_cancel_selection()
+                || matches!(self.gesture, Some(Gesture::Drag { .. })),
+            preview: self.can_toggle_preview(),
+        }
+    }
+
+    /// Whether Space plays the selection or stops it.
+    fn can_toggle_preview(&self) -> bool {
+        !self.options_open
+            && self.selection.is_some()
+            && self.gesture.is_none()
+            && !self.native_dragging.load(Ordering::Acquire)
     }
 
     fn cancel_selection(&mut self) {
@@ -2388,7 +2499,6 @@ impl CaptureUi {
             if let Some(end) = alt_press.then(|| self.fade_flag(audio_rect, position)).flatten() {
                 // The selection and a playing preview stay; only the ramp changes.
                 self.session.set_gesture_active(true);
-                waveform.request_focus();
                 self.gesture = Some(Gesture::Fade {
                     end,
                     press: self.frame_at_pointer(audio_rect, position.x, false, settings),
@@ -2401,14 +2511,12 @@ impl CaptureUi {
                 self.stop_preview();
                 self.editing_seconds.get_or_insert(settings.retention.seconds() as f32);
                 self.session.begin_waveform_gesture();
-                waveform.request_focus();
                 let current = self.frame_at_pointer(audio_rect, position.x, snap, settings);
                 self.gesture = Some(Gesture::ResizeSelection { fixed, current });
             } else if selecting {
                 self.stop_preview();
                 self.editing_seconds.get_or_insert(settings.retention.seconds() as f32);
                 self.session.begin_waveform_gesture();
-                waveform.request_focus();
                 let anchor = self.frame_at_pointer(audio_rect, position.x, snap, settings);
                 self.gesture = Some(Gesture::Select { anchor, current: anchor });
             } else {

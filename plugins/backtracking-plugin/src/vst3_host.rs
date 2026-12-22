@@ -300,11 +300,58 @@ enum Step {
     /// The host puts the editor's window back to this size itself, as a host that keeps plug-in
     /// windows at the size they opened with. The editor cannot be resized by a host otherwise.
     Clamp(i32, i32),
+    /// The host's window moves to the display with the lowest (`false`) or highest (`true`) scale,
+    /// behind the other windows there.
+    Display(bool),
+    /// The host asks for another scale while the editor is open.
+    Scale(f32),
+    /// The host's window, the editor in it and the size the editor reports must be the same.
+    Fits,
+    /// A key pressed and released with the editor focused, and whether the host must get it.
+    Key(Keys, bool),
     /// Waits for the folder dialog, then takes the folder it opened at (`true`) or cancels it.
     Dialog(bool),
     /// Waits for the folder dialog and leaves it open while the host removes the plug-in and
     /// unloads it. Only then is the dialog canceled. The last step.
     LeaveDialog,
+}
+
+/// A key by its virtual-key code, with the modifiers held.
+#[cfg(feature = "editor")]
+#[derive(Clone, Copy, Debug)]
+struct Keys {
+    ctrl: bool,
+    shift: bool,
+    key: u16,
+}
+
+/// Keys such as `space`, `ctrl+s` and `f3`.
+#[cfg(feature = "editor")]
+fn keys(name: &str) -> Keys {
+    let mut keys = Keys {
+        ctrl: false,
+        shift: false,
+        key: 0,
+    };
+    for part in name.split('+') {
+        match part {
+            "ctrl" => keys.ctrl = true,
+            "shift" => keys.shift = true,
+            "space" => keys.key = 0x20,
+            "escape" => keys.key = 0x1B,
+            "backspace" => keys.key = 0x08,
+            "delete" => keys.key = 0x2E,
+            "tab" => keys.key = 0x09,
+            "enter" => keys.key = 0x0D,
+            "left" => keys.key = 0x25,
+            "f3" => keys.key = 0x72,
+            letter if letter.len() == 1 => {
+                keys.key = u16::from(letter.as_bytes()[0].to_ascii_uppercase());
+            }
+            _ => panic!("unknown key {part}"),
+        }
+    }
+    keys
 }
 
 #[cfg(feature = "editor")]
@@ -376,6 +423,17 @@ fn steps(script: &str) -> std::collections::VecDeque<Step> {
             }
             "snapshot" => steps.push_back(Step::Snapshot),
             "saved" => steps.push_back(Step::Saved),
+            "display" => {
+                assert!(matches!(argument, "low" | "high"), "{argument}");
+                steps.extend([Step::Display(argument == "high"), Step::Wait(600)]);
+            }
+            "scale" => steps.extend([Step::Scale(argument.parse().unwrap()), Step::Wait(600)]),
+            "fits" => steps.push_back(Step::Fits),
+            "key" => {
+                let (name, owner) = argument.split_once('=').unwrap();
+                assert!(matches!(owner, "host" | "editor"), "{argument}");
+                steps.extend([Step::Key(keys(name), owner == "host"), Step::Wait(150)]);
+            }
             "dialog" if argument == "leave" => steps.push_back(Step::LeaveDialog),
             "dialog" => steps.extend([
                 Step::Dialog(match argument {
@@ -455,7 +513,10 @@ fn check_preview(output: &[Vec<f32>], native: bool) {
 /// comes from the environment: `S3_4B_LAYOUT` (`7.1.4` by default, `stereo`, or `7.1.2-to-5.1.4`),
 /// `S3_4B_SIDECHAIN` (any value adds a stereo sidechain bus and captures both),
 /// `S3_4B_FIELDS` (`key=value;...` added to the saved settings), `S3_4B_FRAME` (`0` for a host
-/// that refuses to resize the editor), `S3_4B_HOLD_SECONDS` (audio before the first step),
+/// that refuses to resize the editor, `now` for one that does it inside the editor's call),
+/// `S3_4B_DPI` (`v1` or `v2` for a host that scales its
+/// windows for each display, by Windows' first or second way), `S3_4B_SCALE` (the scale the host
+/// asks for before it measures the editor), `S3_4B_HOLD_SECONDS` (audio before the first step),
 /// `S3_4B_STEPS` (see [`steps`]) and `S3_4B_OUT` (the folder for pictures). Saves go to the
 /// profile's `saved` folder. Every channel gets its own tone, quieter as the channel number
 /// rises. Before `silence`, each block must match the input. Use `drag:x,y,end_x,end_y`,
@@ -508,6 +569,10 @@ fn editor_pictures_dll() {
     let hold =
         Duration::from_secs_f64(var("S3_4B_HOLD_SECONDS").map_or(0.0, |s| s.parse().unwrap()));
     let resizable = var("S3_4B_FRAME").as_deref() != Some("0");
+    let scale = var("S3_4B_SCALE").map(|scale| scale.parse().unwrap());
+    if let Some(way) = var("S3_4B_DPI") {
+        editor_window::scale_for_each_display(way == "v2");
+    }
     let mut left_open = false;
     unsafe {
         let module = libloading::Library::new(path).unwrap();
@@ -537,7 +602,7 @@ fn editor_pictures_dll() {
             sampleRate: 48000.,
         };
         assert_eq!(processor.setupProcessing(&mut setup), kResultOk);
-        let window = editor_window::Window::open_framed(&component, resizable);
+        let window = editor_window::Window::open_framed(&component, resizable, scale);
         let mut inputs = [main, kStereo];
         let buses = 1 + i32::from(sidechain);
         assert_eq!(
@@ -643,6 +708,10 @@ fn editor_pictures_dll() {
                     Step::Leave => window.send(0x02A3, 0, -1, -1),
                     Step::Size(width, height) => window.resize(*width, *height),
                     Step::Clamp(width, height) => window.clamp(*width, *height),
+                    Step::Display(high) => window.move_to_display(*high),
+                    Step::Scale(scale) => window.scale(*scale),
+                    Step::Fits => window.check_fit(),
+                    Step::Key(keys, host) => window.press_key(*keys, *host),
                     Step::Wait(ms) => ready = now + Duration::from_millis(*ms),
                     Step::Dialog(accept) => {
                         let accept = *accept;
@@ -710,10 +779,19 @@ mod editor_window {
     use super::*;
     use windows::{
         Win32::{
-            Foundation::{HWND, LPARAM, WPARAM},
-            UI::WindowsAndMessaging::*,
+            Foundation::{HWND, LPARAM, RECT, WPARAM},
+            Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+            UI::{
+                HiDpi::{
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+                    MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+                },
+                Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState},
+                WindowsAndMessaging::*,
+            },
         },
-        core::w,
+        core::{BOOL, w},
     };
 
     /// Waits for a dialog of this process, answers it as its own buttons do and waits for it to go.
@@ -760,34 +838,98 @@ mod editor_window {
         }
     }
 
-    /// A host frame that resizes the editor when it asks, on the next pump, as hosts do.
-    pub(super) struct Frame(std::sync::Mutex<Option<ViewRect>>);
+    /// A host frame that resizes the editor when it asks, on the next pump, as hosts do; or in
+    /// the window of the second field at once, as others do.
+    pub(super) struct Frame(std::sync::Mutex<Option<ViewRect>>, Option<isize>);
     impl Class for Frame {
         type Interfaces = (IPlugFrame,);
     }
     impl IPlugFrameTrait for Frame {
-        unsafe fn resizeView(&self, _view: *mut IPlugView, size: *mut ViewRect) -> tresult {
+        unsafe fn resizeView(&self, view: *mut IPlugView, size: *mut ViewRect) -> tresult {
             if size.is_null() {
                 return kInvalidArgument;
             }
-            *self.0.lock().unwrap() = Some(unsafe { *size });
-            kResultOk
+            let Some(window) = self.1 else {
+                *self.0.lock().unwrap() = Some(unsafe { *size });
+                return kResultOk;
+            };
+            unsafe {
+                let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let (width, height) = ((*size).right, (*size).bottom);
+                SetWindowPos(HWND(window as _), None, 0, 0, width, height, flags).unwrap();
+                IPlugViewTrait::onSize(&vst3::ComRef::from_raw(view).unwrap(), size)
+            }
         }
     }
 
-    pub(super) struct Window(HWND, ComPtr<IPlugView>, Option<ComWrapper<Frame>>);
+    fn set_scale(view: &ComPtr<IPlugView>, scale: f32) {
+        let scaled = view.cast::<IPlugViewContentScaleSupport>().unwrap();
+        let taken = unsafe { scaled.setContentScaleFactor(scale) } == kResultOk;
+        println!("scale {scale}: {}", if taken { "taken" } else { "refused" });
+    }
+
+    /// Each display and its dots per inch, 96 for a scale of 100%.
+    fn displays() -> Vec<(RECT, u32)> {
+        unsafe extern "system" fn add(
+            display: HMONITOR,
+            _: HDC,
+            rect: *mut RECT,
+            found: LPARAM,
+        ) -> BOOL {
+            let (mut dpi, mut same) = (96, 96);
+            unsafe {
+                GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dpi, &mut same).unwrap();
+                (*(found.0 as *mut Vec<(RECT, u32)>)).push((*rect, dpi));
+            }
+            true.into()
+        }
+        let mut found = Vec::new();
+        let found_at = LPARAM(&raw mut found as isize);
+        assert!(unsafe { EnumDisplayMonitors(None, None, Some(add), found_at) }.as_bool());
+        found
+    }
+
+    /// Tells Windows that this process scales its windows for each display.
+    pub(super) fn scale_for_each_display(second_way: bool) {
+        let context = if second_way {
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        } else {
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+        };
+        unsafe { SetProcessDpiAwarenessContext(context) }.unwrap();
+    }
+
+    /// A key message as the host's message loop gets it: whether it is for the host's own window,
+    /// the message and its key.
+    type KeyMessage = (bool, u32, usize);
+
+    pub(super) struct Window(
+        HWND,
+        ComPtr<IPlugView>,
+        Option<ComWrapper<Frame>>,
+        RefCell<Vec<KeyMessage>>,
+    );
     impl Window {
         pub(super) unsafe fn open(component: &ComPtr<IComponent>) -> Self {
-            unsafe { Self::open_framed(component, false) }
+            unsafe { Self::open_framed(component, false, None) }
         }
 
-        /// Opens the editor; with `resizable`, under a frame that grants its size requests.
-        pub(super) unsafe fn open_framed(component: &ComPtr<IComponent>, resizable: bool) -> Self {
+        /// Opens the editor; with `resizable`, under a frame that grants its size requests. With
+        /// `scale`, the host asks for it before it measures the editor.
+        pub(super) unsafe fn open_framed(
+            component: &ComPtr<IComponent>,
+            resizable: bool,
+            scale: Option<f32>,
+        ) -> Self {
             unsafe {
                 let controller = component.cast::<IEditController>().unwrap();
                 let view = ComPtr::from_raw(controller.createView(ViewType::kEditor)).unwrap();
+                if let Some(scale) = scale {
+                    set_scale(&view, scale);
+                }
                 let mut rect: ViewRect = std::mem::zeroed();
                 assert_eq!(view.getSize(&mut rect), kResultOk);
+                println!("measured {} x {}", rect.right, rect.bottom);
                 let parent = CreateWindowExW(
                     WS_EX_NOACTIVATE,
                     w!("STATIC"),
@@ -803,13 +945,15 @@ mod editor_window {
                     None,
                 )
                 .unwrap();
-                let frame = resizable.then(|| ComWrapper::new(Frame(Default::default())));
+                let at_once = std::env::var("S3_4B_FRAME").is_ok_and(|frame| frame == "now");
+                let window = at_once.then_some(parent.0 as isize);
+                let frame = resizable.then(|| ComWrapper::new(Frame(Default::default(), window)));
                 if let Some(frame) = &frame {
                     let frame = frame.as_com_ref::<IPlugFrame>().unwrap();
                     assert_eq!(view.setFrame(frame.as_ptr()), kResultOk);
                 }
                 assert_eq!(view.attached(parent.0, kPlatformTypeHWND), kResultOk);
-                Self(parent, view, frame)
+                Self(parent, view, frame, RefCell::default())
             }
         }
 
@@ -823,6 +967,10 @@ mod editor_window {
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     count_paint(&msg, &mut paints);
+                    if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) {
+                        let own = msg.hwnd == self.0;
+                        self.3.borrow_mut().push((own, msg.message, msg.wParam.0));
+                    }
                     if msg.message != 0x02A3 {
                         dispatch(&msg);
                     }
@@ -859,6 +1007,82 @@ mod editor_window {
                 SetWindowPos(self.0, None, 0, 0, width, height, flags).unwrap();
                 let child = GetWindow(self.0, GW_CHILD).unwrap();
                 SetWindowPos(child, None, 0, 0, width, height, flags).unwrap();
+            }
+        }
+
+        pub(super) fn scale(&self, scale: f32) {
+            set_scale(&self.1, scale);
+        }
+
+        /// Windows changes a window's scale only once a display shows most of it.
+        pub(super) fn move_to_display(&self, high: bool) {
+            let mut displays = displays();
+            displays.sort_by_key(|(_, dpi)| *dpi);
+            let (display, dpi) = displays[if high { displays.len() - 1 } else { 0 }];
+            println!("on a display with {dpi} dpi");
+            let flags = SWP_NOSIZE | SWP_NOACTIVATE;
+            let (x, y) = (display.left, display.top);
+            unsafe { SetWindowPos(self.0, Some(HWND_BOTTOM), x, y, 0, 0, flags) }.unwrap();
+        }
+
+        /// Fails unless the host's window, the editor and the size it reports are the same.
+        pub(super) fn check_fit(&self) {
+            unsafe {
+                let size = |window| {
+                    let mut rect = RECT::default();
+                    GetClientRect(window, &mut rect).unwrap();
+                    (rect.right, rect.bottom)
+                };
+                let mut rect: ViewRect = std::mem::zeroed();
+                assert_eq!(self.1.getSize(&mut rect), kResultOk);
+                let host = size(self.0);
+                let editor = size(GetWindow(self.0, GW_CHILD).unwrap());
+                let reported = (rect.right, rect.bottom);
+                let dpi = GetDpiForWindow(self.0);
+                println!("host {host:?} with {dpi} dpi, editor {editor:?}, reported {reported:?}");
+                assert!(
+                    host == editor && editor == reported,
+                    "the editor does not fit"
+                );
+            }
+        }
+
+        /// Presses and releases a key through the message queue, as the keyboard does with the
+        /// editor focused. The host must get it, in its message loop and at its own window, or
+        /// see nothing of it.
+        pub(super) fn press_key(&self, keys: Keys, host: bool) {
+            unsafe {
+                let child = GetWindow(self.0, GW_CHILD).unwrap();
+                let mut state = [0u8; 256];
+                state[0x11] = u8::from(keys.ctrl) << 7;
+                state[0x10] = u8::from(keys.shift) << 7;
+                SetKeyboardState(&state).unwrap();
+                self.3.borrow_mut().clear();
+                let key = usize::from(keys.key);
+                let scan = MapVirtualKeyW(u32::from(keys.key), MAPVK_VK_TO_VSC) as isize;
+                for (message, flags) in [(WM_KEYDOWN, 1), (WM_KEYUP, 0xC000_0001)] {
+                    let lparam = LPARAM(scan << 16 | flags);
+                    PostMessageW(Some(child), message, WPARAM(key), lparam).unwrap();
+                    self.pump();
+                }
+                SetKeyboardState(&[0; 256]).unwrap();
+                let seen = self.3.take();
+                let presses = |own| {
+                    let press = (own, WM_KEYDOWN, key);
+                    seen.iter().filter(|message| **message == press).count()
+                };
+                let releases = |own| {
+                    let release = (own, WM_KEYUP, key);
+                    seen.iter().filter(|message| **message == release).count()
+                };
+                let counts = [
+                    presses(false),
+                    releases(false),
+                    presses(true),
+                    releases(true),
+                ];
+                println!("{keys:?}: the host saw {seen:x?}");
+                assert_eq!(counts, [usize::from(host); 4], "{keys:?}");
             }
         }
 

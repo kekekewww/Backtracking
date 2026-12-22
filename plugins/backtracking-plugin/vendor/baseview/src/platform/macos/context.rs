@@ -1,4 +1,5 @@
 use crate::dpi::Size;
+use crate::key_owner::KeyFilter;
 use crate::platform::macos::view::BaseviewView;
 use crate::platform::{PlatformError, PlatformHandle, WindowSharedState};
 use crate::platform::{Result, WindowWaker};
@@ -50,6 +51,10 @@ impl WindowContext {
 
     pub fn waker(&self) -> WindowWaker {
         WindowWaker::new(Weak::clone(&self.view))
+    }
+
+    pub fn set_key_filter(&self, uses: KeyFilter) {
+        self.state.key_owner.set_filter(uses);
     }
 
     pub fn has_focus(&self) -> bool {

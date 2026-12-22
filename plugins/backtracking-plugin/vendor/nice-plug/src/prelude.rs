@@ -28,6 +28,8 @@ pub use crate::context::remote_controls::{
 };
 #[cfg(feature = "editor")]
 pub use crate::editor::{Editor, Modifiers, ParentWindowHandle, ResizeHint, VirtualKeyCode};
+#[cfg(feature = "editor")]
+pub use crate::editor_scale::host_scale_factor;
 pub use crate::midi::sysex::SysExMessage;
 pub use crate::midi::{MidiConfig, NoteEvent, PluginNoteEvent, control_change};
 pub use crate::params::Params;

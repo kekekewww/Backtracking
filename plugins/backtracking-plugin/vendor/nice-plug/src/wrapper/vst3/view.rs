@@ -27,6 +27,7 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
 use super::inner::{Task, WrapperInner};
 use crate::editor::{Modifiers, VirtualKeyCode};
+use crate::editor_scale::with_host_scale;
 use crate::wrapper::vst3::{Vst3Plugin, util::fid_matches};
 
 /// Lowest VST3 virtual key code (`KEY_BACK` in the VST3 SDK
@@ -168,6 +169,8 @@ pub(crate) struct WrapperView<P: Vst3Plugin> {
     /// the sizes communicated to and from the DAW should be scaled by this factor since nice-plug's
     /// APIs only deal in logical pixels.
     fallback_scale_factor: AtomicCell<Option<f32>>,
+    /// Backtracking: the size the host gives the view, as far as it told or was told.
+    host_size: AtomicCell<Option<NativeSize<u32>>>,
 }
 
 impl<P: Vst3Plugin> Class for WrapperView<P> {
@@ -235,6 +238,29 @@ impl<P: Vst3Plugin> WrapperView<P> {
             #[cfg(all(target_family = "unix", not(target_os = "macos")))]
             run_loop_event_handler: RwLock::new(None),
             fallback_scale_factor: AtomicCell::new(None),
+            host_size: AtomicCell::new(None),
+        }
+    }
+
+    /// The editor's size, at the scale the host asked for while no window tells a better one.
+    fn editor_size(&self) -> Option<NativeSize<u32>> {
+        let editor = self.editor.upgrade()?;
+        let scale = self.fallback_scale_factor.load().map(f64::from);
+        Some(with_host_scale(scale, || editor.lock().size()))
+    }
+
+    /// Backtracking: asks the host for the open editor's size when it gave the view another one.
+    /// It measured the view before that had a window, whose display may have another scale, and
+    /// a new scale changes the size without the host's doing. Must not run while the editor
+    /// window is borrowed: the host may answer with `onSize()` at once.
+    fn request_actual_size(&self, inner: &WrapperInner<P>) {
+        if let Some(size) = self.editor_size()
+            && self.host_size.load() != Some(size)
+        {
+            let _ = inner.schedule_gui(Task::RequestResize {
+                size: size.into(),
+                scale_factor: 1.0,
+            });
         }
     }
 
@@ -556,7 +582,9 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
 
             let fallback_scale_factor = self.fallback_scale_factor.load().map(|s| s as f64);
 
-            match self.editor.upgrade().unwrap().lock().spawn(
+            // Backtracking: the lock on the editor ends with this statement, because its size is
+            // asked for again below.
+            let spawned = self.editor.upgrade().unwrap().lock().spawn(
                 Some(parent_handle),
                 false,
                 fallback_scale_factor,
@@ -565,11 +593,14 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
                     callbacks,
                     main_thread_caller,
                 }),
-            ) {
+            );
+            match spawned {
                 Ok(editor_window) => match editor_window.handle.show(&editor_window.window) {
                     Ok(()) => {
                         *window = Some(Fragile::new(editor_window));
                         inner.is_editor_open.store(true, Ordering::SeqCst);
+                        drop(window);
+                        self.request_actual_size(&inner);
                         kResultOk
                     }
                     Err(e) => {
@@ -626,16 +657,16 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
     unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
         check_null_ptr!(size);
 
-        let Some(editor) = self.editor.upgrade() else {
+        let Some(editor_size) = self.editor_size() else {
             return kResultFalse;
         };
+        self.host_size.store(Some(editor_size));
 
         let size = unsafe { &mut *size };
 
         // TODO: This is technically incorrect during resizing, this should still report the old
         //       size until `.on_size()` has been called. We should probably only bother fixing this
         //       if it turns out to be an issue.
-        let editor_size = editor.lock().size();
 
         size.left = 0;
         size.right = editor_size.width as i32;
@@ -664,6 +695,7 @@ impl<P: Vst3Plugin> IPlugViewTrait for WrapperView<P> {
             width: width as u32,
             height: height as u32,
         };
+        self.host_size.store(Some(size));
 
         // Apply the new size to the editor. Editors that don't support being
         // resized return `false` from `set_size()`, in which case we tell the
@@ -789,7 +821,7 @@ impl<P: Vst3Plugin> IPlugViewContentScaleSupportTrait for WrapperView<P> {
         //       on macOS and both the editor implementation and the wrappers would know about the
         //       correct scale.
 
-        if !scale_factor.is_finite() || !scale_factor.is_sign_positive() {
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return kResultFalse;
         }
 
@@ -800,14 +832,17 @@ impl<P: Vst3Plugin> IPlugViewContentScaleSupportTrait for WrapperView<P> {
                 .set_fallback_scale_factor(scale_factor as f64, &editor_window.window)
             {
                 crate::nice_error!("Failed to set suggested scale factor: {}", e);
-                kResultFalse
-            } else {
-                self.fallback_scale_factor.store(Some(scale_factor));
-                kResultOk
+                return kResultFalse;
             }
-        } else {
-            kResultFalse
         }
+        // Backtracking: a host may name the scale before the view is attached. `getSize()` must
+        // then answer for that scale, and the window opens with it.
+        self.fallback_scale_factor.store(Some(scale_factor));
+        if inner.is_editor_open.load(Ordering::SeqCst) {
+            self.request_actual_size(&inner);
+        }
+
+        kResultOk
     }
 }
 
