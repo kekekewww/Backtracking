@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use backtracking_core::{
-    ChannelRoute, Fades, FrozenTrack, Lane, TakeLabel, TrackAudio, WavExportProfile, WaveformView,
-    export_labelled_tracks, export_routed_tracks_with_fades,
+    ChannelRoute, Fades, FrozenTrack, Lane, LocalTime, TakeLabel, TrackAudio, WavExportProfile,
+    WaveformView, export_labelled_tracks, export_routed_tracks_with_fades,
     waveform::{PairGroup, PairSide},
     wide_export::{WideExportGroup, WideExportMode, WideRowExport, export_wide_track},
 };
@@ -185,8 +185,10 @@ pub(super) fn export_clip(
             output, tracks, range, profile, force_mono, tempo, fades, mask,
         );
     };
-    // The files of a two-input clip are told apart by their lane, as before.
-    let label = TakeLabel::new("", side.map(|_| Lane::A));
+    // The files of a two-input clip are told apart by their lane, as before. The sidechain may
+    // be written seconds after the main input, and carries the same time.
+    let taken = LocalTime::now();
+    let label = |lane| TakeLabel::new("", lane).taken_at(taken);
     let group = WideExportGroup {
         channels: 0..main.channels(),
         labels: &wide.layout.labels,
@@ -203,7 +205,7 @@ pub(super) fn export_clip(
         range.clone(),
         fades,
         profile,
-        &label,
+        &label(side.map(|_| Lane::A)),
         tempo,
         Some(&group),
         wide.mode,
@@ -225,7 +227,7 @@ pub(super) fn export_clip(
                 force_mono,
                 tempo,
                 fades,
-                &[TakeLabel::new("", Some(Lane::B))],
+                &[label(Some(Lane::B))],
             )?);
         }
         Ok(())
@@ -542,16 +544,20 @@ mod tests {
                 )
                 .unwrap();
                 // Everything after the length of the take: the tempo, the lane, then the part.
+                let mut taken = Vec::new();
                 let suffixes: Vec<_> = paths
                     .iter()
                     .map(|path| {
                         let name = path.file_name().unwrap().to_str().unwrap();
                         assert!(name.starts_with("Backtracking_"), "{name}");
                         assert!(backtracking_core::is_export_file_name(name), "{name}");
-                        let (_, rest) = name.split_once("_0.2s").unwrap();
+                        let (start, rest) = name.split_once("_0.2s").unwrap();
+                        taken.push(start.to_owned());
                         rest.strip_suffix(".wav").unwrap().to_owned()
                     })
                     .collect();
+                taken.dedup();
+                assert_eq!(taken.len(), 1, "{taken:?}");
                 let mut wanted: Vec<_> = expected
                     .iter()
                     .map(|suffix| {

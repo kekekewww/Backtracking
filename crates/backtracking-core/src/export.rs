@@ -534,7 +534,7 @@ fn export_clip_named(
 ) -> io::Result<PathBuf> {
     let channel_map = WavChannelMap::from_route(route, clip.channels, force_mono)?;
     fs::create_dir_all(output_dir)?;
-    let take = dated_take(clip_seconds(clip.frames, clip.sample_rate), tempo_bpm);
+    let take = label.take(clip_seconds(clip.frames, clip.sample_rate), tempo_bpm);
     let mut attempt = 1;
     loop {
         let path = output_dir.join(format!("{}.wav", label.file_stem(&take, attempt)));
@@ -622,16 +622,31 @@ pub struct TakeLabel {
     /// The lane, given whenever two or more sources were recording, even if only this one is
     /// exported.
     pub lane: Option<Lane>,
+    /// The time in the names of the files, or `None` for the moment they are made.
+    pub taken: Option<LocalTime>,
 }
 
 impl TakeLabel {
     pub fn new(source: impl Into<String>, lane: Option<Lane>) -> Self {
-        Self { source: source.into(), lane }
+        Self {
+            source: source.into(),
+            lane,
+            taken: None,
+        }
     }
 
     /// The label of an unnamed lane of a pair, or of a single file when `lane` is `None`.
     fn unnamed(lane: Option<Lane>) -> Self {
-        Self { source: String::new(), lane }
+        Self::new("", lane)
+    }
+
+    /// The same label with the time `taken`, for a clip whose files are not made in one go but
+    /// belong together.
+    pub fn taken_at(self, taken: LocalTime) -> Self {
+        Self {
+            taken: Some(taken),
+            ..self
+        }
     }
 
     /// How the names of this label's files begin: everything before the date, such as
@@ -652,7 +667,7 @@ impl TakeLabel {
         sample_rate: u32,
         tempo_bpm: Option<f64>,
     ) -> impl Iterator<Item = String> + '_ {
-        let take = dated_take(clip_seconds(frames, sample_rate), tempo_bpm);
+        let take = self.take(clip_seconds(frames, sample_rate), tempo_bpm);
         (1..=u32::MAX).map(move |attempt| self.file_stem(&take, attempt))
     }
 
@@ -661,6 +676,16 @@ impl TakeLabel {
             "-Ch{:02}_{}",
             channel + 1,
             channel_file_label(label, channel)
+        )
+    }
+
+    /// The part of a file name a DAW reads the take by: when it was taken, how long it is, and
+    /// the tempo if known.
+    fn take(&self, seconds: f64, tempo_bpm: Option<f64>) -> String {
+        dated_take(
+            self.taken.unwrap_or_else(LocalTime::now),
+            seconds,
+            tempo_bpm,
         )
     }
 
@@ -706,13 +731,8 @@ pub fn file_name_source(name: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// The part of a file name a DAW reads the take by: when it was taken, how long it is, and the
-/// tempo if known. It follows the source and lane, which [`TakeLabel`] adds.
-fn dated_take(seconds: f64, tempo_bpm: Option<f64>) -> String {
-    dated_take_at(LocalTime::now(), seconds, tempo_bpm)
-}
-
-fn dated_take_at(time: LocalTime, seconds: f64, tempo_bpm: Option<f64>) -> String {
+/// See [`TakeLabel::take`]. It follows the source and lane, which [`TakeLabel`] adds.
+fn dated_take(time: LocalTime, seconds: f64, tempo_bpm: Option<f64>) -> String {
     let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
     let mut name = format!(
         "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}_{seconds:.1}s",
@@ -813,7 +833,7 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// The part of a file name after its source and lane: date, time, length, then optionally a
-/// tempo and a collision number, as `dated_take_at` and `numbered_take` write them.
+/// tempo and a collision number, as `dated_take` and `numbered_take` write them.
 fn is_dated_take(take: &str) -> bool {
     let dashed = |text: Option<&str>, widths: [usize; 3]| {
         text.is_some_and(|text| {
@@ -932,7 +952,7 @@ pub fn export_channel_range_with_profile<T: TrackAudio + ?Sized>(
         })
         .collect();
     fs::create_dir_all(output_dir)?;
-    let take = dated_take(
+    let take = label.take(
         clip_seconds(frames.end - frames.start, track.sample_rate()),
         None,
     );
@@ -1216,7 +1236,7 @@ fn export_aligned_lanes<T: TrackAudio>(
         .map(|(track, route)| WavChannelMap::from_route(*route, track.channels(), force_mono))
         .collect::<io::Result<Vec<_>>>()?;
     fs::create_dir_all(output_dir)?;
-    let take = dated_take(
+    let take = labels[0].take(
         clip_seconds(frames.end - frames.start, snapshots[0].sample_rate()),
         tempo_bpm,
     );
@@ -1902,7 +1922,7 @@ mod tests {
         // nameless source stands for the plug-in's files, whose pairs end in their lane.
         let sources = ["", "Spotify", "chrome", "Mic_2", "Headset (USB) 2", "系統聲音", "A", "2026-11-14"];
         for tempo in [None, Some(120.0), Some(98.46)] {
-            let take = dated_take_at(time, 12.44, tempo);
+            let take = dated_take(time, 12.44, tempo);
             for attempt in [1, 2, 37] {
                 for source in sources {
                     for lane in [None, Some(Lane::A), Some(Lane::B)] {
@@ -1959,25 +1979,25 @@ mod tests {
         };
         let unnamed = TakeLabel::default();
         assert_eq!(
-            unnamed.file_stem(&dated_take_at(time, 12.44, None), 1),
+            unnamed.file_stem(&dated_take(time, 12.44, None), 1),
             "Backtracking_2026-11-14_15-32-07_12.4s"
         );
         assert_eq!(
-            unnamed.file_stem(&dated_take_at(time, 12.44, Some(120.0)), 1),
+            unnamed.file_stem(&dated_take(time, 12.44, Some(120.0)), 1),
             "Backtracking_2026-11-14_15-32-07_12.4s_120bpm"
         );
         assert_eq!(
-            dated_take_at(time, 0.5, Some(98.46)),
+            dated_take(time, 0.5, Some(98.46)),
             "2026-11-14_15-32-07_0.5s_98.5bpm"
         );
         // A host that reports no usable tempo leaves the name as it is without one.
         for tempo in [0.0, -120.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
-                dated_take_at(time, f64::NAN, Some(tempo)),
+                dated_take(time, f64::NAN, Some(tempo)),
                 "2026-11-14_15-32-07_0.0s"
             );
         }
-        let take = dated_take_at(time, 12.44, Some(120.5));
+        let take = dated_take(time, 12.44, Some(120.5));
         let name = unnamed.file_stem(&take, 1);
         assert_take_shape(&name, "12.4s");
         assert_eq!(unnamed.file_stem(&take, 2), format!("{name}_2"));
@@ -1987,7 +2007,83 @@ mod tests {
             second: 0,
             ..time
         };
-        assert!(dated_take_at(time, 99.0, None) < dated_take_at(later, 1.0, None));
+        assert!(dated_take(time, 99.0, None) < dated_take(later, 1.0, None));
+    }
+
+    /// A clip can take several of these calls, and its files belong together.
+    #[test]
+    fn files_carry_the_time_their_label_gives() {
+        let taken = LocalTime {
+            year: 2026,
+            month: 11,
+            day: 14,
+            hour: 23,
+            minute: 59,
+            second: 59,
+        };
+        let dir = test_dir("taken");
+        let track = |width| {
+            FrozenTrack::from_interleaved(48_000, width, 0, &vec![0.25; 4_800 * width]).unwrap()
+        };
+        let profile = WavExportProfile::default();
+        let label = |source: &str| TakeLabel::new(source, None).taken_at(taken);
+        let lanes = |tracks: &[FrozenTrack], labels: &[TakeLabel]| {
+            let routes = vec![ChannelRoute::Merged; tracks.len()];
+            export_labelled_tracks(
+                &dir,
+                tracks,
+                0..4_800,
+                profile,
+                &routes,
+                false,
+                None,
+                Fades::NONE,
+                labels,
+            )
+            .unwrap()
+        };
+        let mut paths = lanes(&[track(2)], &[label("One")]);
+        paths.extend(lanes(
+            &[track(2), track(1)],
+            &[label("Two"), label("Three")],
+        ));
+        paths.extend(
+            export_channel_range_with_profile(
+                &dir,
+                &track(2),
+                0..4_800,
+                1..2,
+                &[],
+                profile,
+                ChannelExportMode::Multichannel,
+                Fades::NONE,
+                &label("Side"),
+            )
+            .unwrap(),
+        );
+        paths.extend(
+            crate::wide_export::export_wide_track(
+                &dir,
+                &track(3),
+                0..4_800,
+                Fades::NONE,
+                profile,
+                &label("Wide"),
+                None,
+                None,
+                crate::wide_export::WideExportMode::Multichannel,
+                &Default::default(),
+            )
+            .unwrap()
+            .paths,
+        );
+        let named = |source| {
+            dir.join(format!(
+                "Backtracking_{source}_2026-11-14_23-59-59_0.1s.wav"
+            ))
+        };
+        assert_eq!(paths, ["One", "Two", "Three", "Side", "Wide"].map(named));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2000,7 +2096,7 @@ mod tests {
             minute: 5,
             second: 0,
         };
-        let take = dated_take_at(time, 12.44, None);
+        let take = dated_take(time, 12.44, None);
         let stem = |source: &str, lane| TakeLabel::new(source, lane).file_stem(&take, 1);
         assert_eq!(stem("Spotify", Some(Lane::A)), "Backtracking_Spotify_A_2026-11-17_09-05-00_12.4s");
         assert_eq!(stem("Vocal mic", Some(Lane::B)), "Backtracking_Vocal mic_B_2026-11-17_09-05-00_12.4s");
@@ -2053,7 +2149,8 @@ mod tests {
     fn exports_in_the_same_second_get_numbered_names_and_keep_existing_files() {
         let dir = test_dir("names");
         let samples = [0.25; 4_800];
-        let take_name = |seconds, tempo| format!("Backtracking_{}", dated_take(seconds, tempo));
+        let take_name =
+            |seconds, tempo| format!("Backtracking_{}", TakeLabel::default().take(seconds, tempo));
         loop {
             // The name an export started right now will ask for first.
             let take = take_name(0.1, None);
@@ -2111,7 +2208,8 @@ mod tests {
             .unwrap()
         };
         // Unnamed lanes, as the plug-in exports them, keep the letter at the end of the name.
-        let take_name = |seconds, tempo| format!("Backtracking_{}", dated_take(seconds, tempo));
+        let take_name =
+            |seconds, tempo| format!("Backtracking_{}", TakeLabel::default().take(seconds, tempo));
         // Exercise a discarded attempt even when both exports finish in the same second.
         let mut force_retry = true;
         loop {
@@ -2236,7 +2334,7 @@ mod tests {
             minute: 32,
             second: 7,
         };
-        let take = dated_take_at(time, 12.44, Some(120.0));
+        let take = dated_take(time, 12.44, Some(120.0));
         for index in 0..crate::MAX_LANES {
             for source in ["", "Spotify", "Mic_2"] {
                 for attempt in [1, 2] {
@@ -2304,7 +2402,7 @@ mod tests {
         capture.push_interleaved(&samples).unwrap();
         let frozen = capture.freeze();
         let tracks: Vec<_> = (0..3).map(|lane| frozen.track(lane).unwrap()).collect();
-        let take_name = || format!("Backtracking_{}", dated_take(0.1, None));
+        let take_name = || format!("Backtracking_{}", TakeLabel::default().take(0.1, None));
         loop {
             let dir = test_dir("lanes");
             let take = take_name();
