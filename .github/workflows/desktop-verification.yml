@@ -6,9 +6,25 @@ on:
       - '.github/workflows/desktop-verification.yml'
       - 'Cargo.*'
       - 'addons/**'
+      - 'assets/**'
       - 'crates/**'
       - 'desktop/**'
       - 'plugins/**'
+      - 'rust-toolchain.toml'
+      - 'tools/clippy.sh'
+  # Main itself, where pull requests come together that were checked one by one.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop-verification.yml'
+      - 'Cargo.*'
+      - 'addons/**'
+      - 'assets/**'
+      - 'crates/**'
+      - 'desktop/**'
+      - 'plugins/**'
+      - 'rust-toolchain.toml'
+      - 'tools/clippy.sh'
   workflow_dispatch:
     inputs:
       platform:
@@ -25,37 +41,50 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-desktop-${{ github.event.pull_request.number || github.ref }}-${{ inputs.platform || 'all' }}
-  cancel-in-progress: true
+  group: native-desktop-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  clippy:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Let Clippy read what Windows builds
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: bash tools/clippy.sh
+
   windows:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install
       - name: Test capture core
-        run: cargo +1.99.1 test --workspace --locked
+        run: cargo test --workspace --locked
       - name: Test shared interface
-        run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-ui/Cargo.toml
+        run: cargo test --locked --manifest-path crates/backtracking-ui/Cargo.toml
       - name: Test add-on contract and example
-        run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
+        run: cargo test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
       - name: Test Backtracking Agent add-on
-        run: cargo +1.99.1 test --locked --manifest-path addons/backtracking-agent/Cargo.toml
+        run: cargo test --locked --manifest-path addons/backtracking-agent/Cargo.toml
       - name: Test native desktop
-        run: cargo +1.99.1 test --locked --manifest-path desktop/windows/Cargo.toml
+        run: cargo test --locked --manifest-path desktop/windows/Cargo.toml
       - name: Test native plug-in
-        run: cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
+        run: cargo test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
       - name: Test the vendored plug-in framework
-        run: cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml -p baseview -p nice-plug --lib --example surround_probe
+        run: cargo test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml -p baseview -p nice-plug --lib --example surround_probe
       - name: Build Windows releases
         run: |
           if ($env:GITHUB_REPOSITORY -eq 'kekekewww/Backtracking') {
             $env:BACKTRACKING_UPDATE_PUBLIC_KEY = (Get-Content -Raw desktop/update-public-key.hex).Trim()
           }
-          cargo +1.99.1 build --locked --release --manifest-path desktop/windows/Cargo.toml
+          cargo build --locked --release --manifest-path desktop/windows/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:BACKTRACKING_UPDATE_PUBLIC_KEY) {
             $exe = Join-Path $PWD 'desktop/windows/target/release/Backtracking.exe'
@@ -66,22 +95,22 @@ jobs:
               throw 'Backtracking.exe does not contain the configured update public key.'
             }
           }
-          cargo +1.99.1 build --locked --release --manifest-path plugins/backtracking-plugin/Cargo.toml
+          cargo build --locked --release --manifest-path plugins/backtracking-plugin/Cargo.toml
 
   macos:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos' }}
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install
       - name: Build and verify macOS app
         run: |
           if [[ "$GITHUB_REPOSITORY" == "kekekewww/Backtracking" ]]; then
             read -r BACKTRACKING_UPDATE_PUBLIC_KEY < desktop/update-public-key.hex
             export BACKTRACKING_UPDATE_PUBLIC_KEY
           fi
-          RUSTUP_TOOLCHAIN=1.99.1 bash desktop/macos/build.sh
+          bash desktop/macos/build.sh
           if [[ -n "${BACKTRACKING_UPDATE_PUBLIC_KEY:-}" ]]; then
             embedded_key=$(/usr/libexec/PlistBuddy -c 'Print :BacktrackingUpdatePublicKey' target/bundled/Backtracking.app/Contents/Info.plist)
             test "$embedded_key" = "$BACKTRACKING_UPDATE_PUBLIC_KEY"
@@ -99,35 +128,40 @@ jobs:
           "$RUNNER_TEMP/backtracking-updater-tests"
       - name: Verify Swift capture routes and paired WAV export
         if: ${{ !cancelled() }}
-        run: RUSTUP_TOOLCHAIN=1.99.1 bash desktop/macos/verify-capture.sh
+        run: bash desktop/macos/verify-capture.sh
       - name: Test capture core, shared interface and plug-in
         if: ${{ !cancelled() }}
         run: |
-          cargo +1.99.1 test --workspace --locked
-          cargo +1.99.1 test --locked --manifest-path crates/backtracking-ui/Cargo.toml
-          cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
-          cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml \
+          cargo test --workspace --locked
+          cargo test --locked --manifest-path crates/backtracking-ui/Cargo.toml
+          cargo test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
+          cargo test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml \
             -p baseview -p nice-plug --lib --example surround_probe
       - name: Test add-on contract and package installer
         if: ${{ !cancelled() }}
-        run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
+        run: cargo test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
+      - name: Let Clippy read what macOS builds
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: bash tools/clippy.sh
 
   linux:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install
       - name: Install Linux shortcut build dependencies
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libglib2.0-dev xvfb xdotool
       - name: Test Linux shortcut helper
-        run: cargo +1.99.1 test --locked --manifest-path desktop/linux/Cargo.toml
+        run: cargo test --locked --manifest-path desktop/linux/Cargo.toml
       - name: Verify independent plug-in Sender connections
-        run: cargo +1.99.1 test --locked --workspace same_named_senders_fan_out_and_snapshot_targets_are_independent -- --ignored
+        run: cargo test --locked --workspace same_named_senders_fan_out_and_snapshot_targets_are_independent -- --ignored
       - name: Verify X11 shortcut activation and duplicate registration
         run: |
-          cargo +1.99.1 build --locked --manifest-path desktop/linux/Cargo.toml
+          cargo build --locked --manifest-path desktop/linux/Cargo.toml
           env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a bash -euo pipefail <<'SCRIPT'
           shortcut=desktop/linux/target/debug/backtracking-shortcut
           "$shortcut" >shortcut.log 2>&1 &
@@ -172,3 +206,6 @@ jobs:
           sleep 0.2
           test "$(grep -c 'no running Backtracking plug-in instance' shortcut.log)" -eq 1
           SCRIPT
+      - name: Let Clippy read the shortcut helper
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --manifest-path desktop/linux/Cargo.toml -- -D warnings

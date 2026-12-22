@@ -740,9 +740,9 @@ For **VST3 and CLAP**, the DAW project stores each plug-in instance's history le
 
 ## 安裝與建置 / Installation and build
 
-取得原始碼後，在專案根目錄執行對應指令。請使用 Rust 1.95 或更新的穩定版。
+取得原始碼後，在專案根目錄執行對應指令。rustup 會自動安裝並使用 `rust-toolchain.toml` 指定的 Rust 版本。使用 1.95 或更新的版本也能建置。
 
-Run the commands below from the project root. Use Rust 1.95 or a newer stable version.
+Run the commands below from the project root. rustup installs and uses the Rust version that `rust-toolchain.toml` names. Rust 1.95 or newer works too.
 
 ```sh
 git clone https://github.com/kekekewww/Backtracking.git

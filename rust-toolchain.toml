@@ -1,0 +1,5 @@
+# The Rust that the checks on GitHub use. rustup takes it by itself for every cargo command here.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

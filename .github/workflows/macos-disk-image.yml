@@ -25,20 +25,23 @@ jobs:
   disk-image:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: |
+          # A tag up to v0.2.2 does not name its Rust. This is the one that it was built with.
+          test -f rust-toolchain.toml || rustup override set 1.99.1
+          rustup toolchain install
       - name: Build the app and the plug-ins
         run: |
           read -r BACKTRACKING_UPDATE_PUBLIC_KEY < desktop/update-public-key.hex
           export BACKTRACKING_UPDATE_PUBLIC_KEY
-          RUSTUP_TOOLCHAIN=1.99.1 bash desktop/macos/build.sh
+          bash desktop/macos/build.sh
           embedded_key=$(/usr/libexec/PlistBuddy -c 'Print :BacktrackingUpdatePublicKey' target/bundled/Backtracking.app/Contents/Info.plist)
           test "$embedded_key" = "$BACKTRACKING_UPDATE_PUBLIC_KEY"
-          cargo +1.99.1 install cargo-nice-plug --locked
-          RUSTUP_TOOLCHAIN=1.99.1 bash plugins/backtracking-plugin/bundle-macos.sh
+          cargo install cargo-nice-plug --locked
+          bash plugins/backtracking-plugin/bundle-macos.sh
           for bundle in Backtracking.app Backtracking.vst3 Backtracking.clap; do
             codesign --verify --strict --deep "target/bundled/$bundle"
           done
@@ -126,12 +129,12 @@ jobs:
             sw_vers -productVersion
             xcodebuild -version | tr '\n' ' '; echo
             xcrun swiftc --version 2>&1 | head -n 1
-            rustc +1.99.1 --version
+            rustc --version
             shasum -a 256 "$dmg"
           } | tee dmg-build-info.txt
           { echo '```'; cat dmg-build-info.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "artifact=Backtracking-$version-macOS-arm64" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.image.outputs.artifact }}
           path: |

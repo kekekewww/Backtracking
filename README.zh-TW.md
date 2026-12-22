@@ -152,15 +152,16 @@ Setup 安裝在目前使用者底下，解除安裝會保留錄音與設定。
 
 ## 從原始碼建置
 
-請使用 Rust 1.95 或更新的穩定版。各版本的建置指令見[安裝與建置](docs/USER_GUIDE.md#安裝與建置--installation-and-build)。
+[rustup](https://rustup.rs) 會自動安裝並使用 `rust-toolchain.toml` 指定的 Rust 版本，與 GitHub 上的自動檢查相同。使用 Rust 1.95 或更新的版本也能建置。各版本的建置指令見[安裝與建置](docs/USER_GUIDE.md#安裝與建置--installation-and-build)。
 
 ```sh
 git clone https://github.com/kekekewww/Backtracking.git
 cd Backtracking
-cargo fmt --all -- --check
 cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+bash tools/clippy.sh
 ```
+
+第一個指令測試錄音核心與附加元件主機。桌面程式、插件與其他程式庫各自是獨立的套件，測試指令列在[自動檢查的設定](.github/workflows/desktop-verification.yml)裡。第二個指令讓 Clippy 檢查全部套件，在 Windows 上請用 Git Bash 執行。
 
 ## 贊助
 
