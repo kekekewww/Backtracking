@@ -97,10 +97,11 @@ jobs:
       - name: Verify Swift capture routes and paired WAV export
         if: ${{ !cancelled() }}
         run: RUSTUP_TOOLCHAIN=1.99.1 bash desktop/macos/verify-capture.sh
-      - name: Test capture core and plug-in
+      - name: Test capture core, shared interface and plug-in
         if: ${{ !cancelled() }}
         run: |
           cargo +1.99.1 test --workspace --locked
+          cargo +1.99.1 test --locked --manifest-path crates/backtracking-ui/Cargo.toml
           cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
           cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml \
             -p baseview -p nice-plug --lib --example surround_probe

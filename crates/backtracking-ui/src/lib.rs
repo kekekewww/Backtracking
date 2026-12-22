@@ -11,7 +11,7 @@ mod options;
 mod selection;
 mod spectrum;
 pub mod stack;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod system_fonts;
 mod theme;
 mod timeline;
@@ -32,7 +32,7 @@ pub use selection::{
     FadeEnd, dragged_fades, fade_end_at, fade_waveform_bins, paint_fades, paint_playhead,
 };
 pub use spectrum::{Spectrum, SpectrumError, SpectrumPalette, SpectrumStop};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use system_fonts::add_system_font_fallbacks;
 pub use theme::{
     CENTER_LINE, GRAPHIC_CONTRAST, Legibility, MARK_DISTANCE, MIN_ALPHA, PLOT_BACKGROUND,

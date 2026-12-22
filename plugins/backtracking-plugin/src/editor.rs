@@ -638,8 +638,8 @@ impl SnapshotWriter {
     }
 }
 
-/// The editor's typefaces: egui's own, the bundled bold face for headings and, on Windows,
-/// the system fonts for text in any other script.
+/// The editor's typefaces: egui's own, the bundled bold face for headings and the system's
+/// fonts for text in any other script.
 fn editor_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let name = waveform::HINT_BOLD_FAMILY;
@@ -651,7 +651,7 @@ fn editor_fonts() -> egui::FontDefinitions {
         .families
         .insert(egui::FontFamily::Name(name.into()), vec![name.to_owned()]);
     // Folder paths and track names can be in any language.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     backtracking_ui::add_system_font_fallbacks(&mut fonts);
     fonts
 }
