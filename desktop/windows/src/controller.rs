@@ -1290,6 +1290,8 @@ struct CaptureSession {
     revision: u64,
     paused: bool,
     next_retry: Instant,
+    /// When a source was last opened, or tried to be.
+    last_opening: Option<Instant>,
     error: Option<String>,
     mode_error: Option<String>,
     next_mode_retry: Instant,
@@ -1351,6 +1353,7 @@ impl CaptureSession {
             revision: 0,
             paused: true,
             next_retry: Instant::now(),
+            last_opening: None,
             error: None,
             mode_error: None,
             next_mode_retry: Instant::now(),
@@ -1617,6 +1620,12 @@ impl CaptureSession {
             };
             let input = self.inputs.remove(index);
             self.set_source_status(&input.source, error);
+            // Nothing is recorded until it is back, so it is opened again at once. One that
+            // stops as soon as it is open waits like one that does not open.
+            let due = self
+                .last_opening
+                .map_or_else(Instant::now, |at| at + RETRY_DELAY);
+            self.next_retry = self.next_retry.min(due);
         }
         if had_inputs
             && self.inputs.is_empty()
@@ -2029,6 +2038,7 @@ impl CaptureSession {
                     continue;
                 }
             };
+            self.last_opening = Some(Instant::now());
             let (sender, result) = mpsc::sync_channel(1);
             let all_channels = requests_all_channels(&self.sources, &source);
             let wake = Arc::clone(&self.wake);
@@ -3453,6 +3463,49 @@ mod tests {
             result,
         });
         session.poll_pending();
+    }
+
+    #[test]
+    fn a_source_that_stops_is_opened_again_at_once_unless_it_was_just_opened() {
+        let source = CaptureSource::Sender {
+            id: "not-there".into(),
+            name: "Gone".into(),
+        };
+        let mut session = CaptureSession::new();
+        session.sources = vec![
+            Some(SourceSettings {
+                source: source.clone(),
+                route: ChannelRoute::Merged,
+            }),
+            None,
+        ];
+        session.paused = false;
+        let stop = |session: &mut CaptureSession| {
+            session.inputs.push(Input {
+                source: source.clone(),
+                stream: Stream::Sender {
+                    receiver: None,
+                    format: Arc::new(Format::sender(48_000, 2)),
+                    id: "not-there".into(),
+                    error: Some("stopped".into()),
+                },
+            });
+            // The last round of looking for missing sources has just been.
+            session.next_retry = Instant::now() + RETRY_DELAY;
+            session.poll();
+            assert!(session.inputs.is_empty());
+        };
+        stop(&mut session);
+        assert_eq!(session.pending.len(), 1);
+
+        session.pending.clear();
+        stop(&mut session);
+        assert!(session.pending.is_empty());
+        assert!(session.next_retry > Instant::now());
+
+        session.last_opening = Instant::now().checked_sub(RETRY_DELAY);
+        stop(&mut session);
+        assert_eq!(session.pending.len(), 1);
     }
 
     #[test]

@@ -364,7 +364,7 @@ Windows 和 macOS 桌面版在變更後會自動保存保留時間、自動續�
 | 狀況 | 檢查方式 |
 | --- | --- |
 | 播放有聲音，但波形沒有更新 | 先確認是固定的編輯視野還是背景擷取已暫停；取消編輯可回到即時視野，手動暫停可用 **繼續擷取／Resume capture** 恢復。Windows 確認來源使用預設播放裝置。macOS 確認系統音訊錄製權限：沒有權限時擷取照常開始，但只收到無聲的訊號，約 10 秒後狀態列和 **來源／Sources** 頁會提醒。插件確認音軌正在播放或監聽，且 Backtracking 的插入點收得到訊號。 |
-| Windows 切換喇叭或耳機後無法擷取 | 確認新的裝置已是系統預設播放裝置，再按 **重試擷取／Retry capture** 重新連線。 |
+| Windows 切換喇叭或耳機後無法擷取 | Backtracking 會自動改錄新的預設播放裝置。若沒有，請確認新的裝置已是系統預設播放裝置，再按 **重試擷取／Retry capture** 重新連線。 |
 | DAW 掃描不到插件 | 確認已複製完整 `.vst3` 或 `.clap`，架構與 DAW 相容，且檔案位於 DAW 會掃描的資料夾。依下方步驟重新掃描。 |
 | DAW 拒絕拖放 | 拖出視窗後保持按住滑鼠，等 WAV 準備完成，再放到可接受音訊檔的時間軸或 Playlist。也可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。 |
 | 無法寫入 WAV | 確認波形有可用的音訊，再選擇可寫入的存檔資料夾。 |
@@ -729,7 +729,7 @@ For **VST3 and CLAP**, the DAW project stores each plug-in instance's history le
 | Symptom | What to check |
 | --- | --- |
 | Audio plays but the waveform stays still | Distinguish a fixed editing view from paused capture: cancel editing to return live, or choose **Resume capture** after a manual pause. On Windows, verify the default playback source. On macOS, check the audio permission: without it, capture starts but gets only silence, and the status line and the **Sources** page say so after about 10 seconds. In a DAW, check playback/monitoring and the signal at the insert. |
-| Capture stops after switching Windows playback devices | Set the new device as the default playback device, then choose **Retry capture** to reconnect. |
+| Capture stops after switching Windows playback devices | Backtracking follows the default playback device by itself. If it does not, set the new device as the default playback device, then choose **Retry capture** to reconnect. |
 | The plug-in does not appear in the DAW | Verify that the entire `.vst3` or `.clap` is in a scanned folder and that its architecture matches the DAW. Rescan using the steps below. |
 | The DAW refuses the drop | Drag outside the window, keep the mouse button held while the WAV prepares, and release on an audio timeline or Playlist. You can also choose **Save snapshot** in Options and import the WAV from the saved snapshots folder. |
 | The WAV could not be written | Check that the waveform contains audio and choose a writable save folder. |
