@@ -2357,11 +2357,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         controller.loadCapturePreferences()
         guard controller.captureLanes == [CaptureLane(source: .system), CaptureLane(source: .microphone("fixture"), route: .left)],
               controller.meterModes == [.dbfs, .vu] else { throw CaptureError("Legacy A/B settings were lost") }
+        // The second one is of a version that knows other sources. The rest stay, with their meters.
         fixture.set([
-            ["source": "system", "route": 0], ["source": "mic:fixture", "route": 1],
-            ["source": "sender:abc", "route": 6]
+            ["source": "system", "route": 0], ["source": "later:thing", "route": 0],
+            ["source": "mic:fixture", "route": 1], ["source": "sender:abc", "route": 6]
         ], forKey: "captureLanes")
-        fixture.set([0, 1, 2], forKey: "meterModes")
+        fixture.set([0, 2, 1, 2], forKey: "meterModes")
         controller.loadCapturePreferences()
         let sources = controller.makeSourceTab()
         let appearance = controller.makeAppearanceTab()
@@ -4825,20 +4826,21 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func loadCapturePreferences() {
         let saved = defaults.array(forKey: "captureLanes") as? [[String: Any]] ?? []
-        let loaded: [CaptureLane] = saved.prefix(maximumCaptureLanes).compactMap { item in
+        let modes = defaults.array(forKey: "meterModes") ?? []
+        // A source that this version cannot read, such as one of a later version, does not take the
+        // others with it.
+        var loaded: [(lane: CaptureLane, meter: MeterMode)] = []
+        for (index, item) in saved.prefix(maximumCaptureLanes).enumerated() {
             guard let key = item["source"] as? String, let source = CaptureSource(key: key),
                   let number = item["route"] as? NSNumber, let raw = UInt32(exactly: number.doubleValue),
-                  let route = CaptureRoute(rawValue: raw) else { return nil }
-            return CaptureLane(source: source, route: route)
+                  let route = CaptureRoute(rawValue: raw) else { continue }
+            let mode = modes.indices.contains(index)
+                ? (modes[index] as? NSNumber).flatMap { UInt32(exactly: $0.doubleValue) }.flatMap(MeterMode.init(rawValue:)) : nil
+            loaded.append((CaptureLane(source: source, route: route), mode ?? .dbfs))
         }
-        if !loaded.isEmpty, loaded.count == saved.count {
-            captureLanes = loaded
-            let modes = defaults.array(forKey: "meterModes") ?? []
-            meterModes = captureLanes.indices.map { index in
-                guard modes.indices.contains(index), let number = modes[index] as? NSNumber,
-                      let raw = UInt32(exactly: number.doubleValue) else { return .dbfs }
-                return MeterMode(rawValue: raw) ?? .dbfs
-            }
+        if !loaded.isEmpty {
+            captureLanes = loaded.map { $0.lane }
+            meterModes = loaded.map { $0.meter }
         } else {
             let defaultRoute: CaptureRoute = (testCopy && TestCopyConfig.current.syntheticSystemFormat != nil
                 && defaults.object(forKey: "captureRouteA") == nil) ? .allChannels : .merged
@@ -5036,6 +5038,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         menu.addItem(quitItem(shortcut: "q"))
         item.submenu = menu
         bar.addItem(item)
+        // The bar is never seen, but text fields take these keys from it.
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        bar.addItem(editItem)
         NSApp.mainMenu = bar
     }
 
@@ -10889,6 +10902,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     private var pointerArea: NSTrackingArea?
     private var mouseDownEvent: NSEvent?
     private var dragRequested = false
+    /// The drag has nothing to drop, and the window says why.
+    private var dragFailed = false
     private var pendingDragWrite: DispatchWorkItem?
     private var dragging = false
     private var readyFiles: [URL] = []
@@ -11542,6 +11557,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             self.materialPending = false
             guard let material else {
                 self.controller?.onEditMaterialUnavailable()
+                self.dragFailed = true
                 self.controller?.setNotice("No audio available for this selection.")
                 return
             }
@@ -12238,7 +12254,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             if pointerIsInApp(at: window.convertPoint(toScreen: current)) {
                 if dragRequested {
                     discardPreparedFile()
-                    controller?.setNotice(nil)
+                    if !dragFailed { controller?.setNotice(nil) }
                 }
                 return
             }
@@ -12284,7 +12300,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             }
         } else if !dragging && dragRequested {
             discardPreparedFile()
-            controller?.setNotice(nil)
+            // The reason that there is nothing to drop stays to be read.
+            if !dragFailed { controller?.setNotice(nil) }
         }
         mouseDownEvent = nil
         updateWaveformCursor()
@@ -12318,14 +12335,17 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
 
     private func prepareDrag() {
         dragRequested = true
+        dragFailed = false
         if materialPending { return }
         guard let controller, let job = controller.frozenExport(range: selectionForSaving()) else {
+            dragFailed = true
             controller?.setNotice("No audio captured yet.")
             return
         }
         let version = exportVersion
         let range = selectionForSaving() ?? job.span
         guard range.lowerBound >= job.span.lowerBound, range.upperBound <= job.span.upperBound, !range.isEmpty else {
+            dragFailed = true
             controller.setNotice("The selected audio is unavailable.")
             return
         }
@@ -12350,7 +12370,9 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 self.controller?.setNotice(nil)
                 return false
             }
-            if !urls.isEmpty {
+            if urls.isEmpty {
+                self.dragFailed = true
+            } else {
                 self.pendingDragMarker = (range, rows, ticket, exportRate, sourceRate)
                 self.beginFileDrag(urls, event: event)
             }
