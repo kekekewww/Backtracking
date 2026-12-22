@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/desktop-verification.yml'
       - 'Cargo.*'
+      - 'addons/**'
       - 'crates/**'
       - 'desktop/**'
       - 'plugins/**'
@@ -41,6 +42,8 @@ jobs:
         run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-ui/Cargo.toml
       - name: Test add-on contract and example
         run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
+      - name: Test Backtracking Agent add-on
+        run: cargo +1.99.1 test --locked --manifest-path addons/backtracking-agent/Cargo.toml
       - name: Test native desktop
         run: cargo +1.99.1 test --locked --manifest-path desktop/windows/Cargo.toml
       - name: Test native plug-in
@@ -97,6 +100,9 @@ jobs:
         run: |
           cargo +1.99.1 test --workspace --locked
           cargo +1.99.1 test --locked --manifest-path plugins/backtracking-plugin/Cargo.toml
+      - name: Test add-on contract and package installer
+        if: ${{ !cancelled() }}
+        run: cargo +1.99.1 test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
 
   linux:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux' }}
