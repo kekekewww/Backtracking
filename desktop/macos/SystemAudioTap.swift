@@ -1742,6 +1742,16 @@ final class SystemAudioTap {
         return false
     }
 
+    /// Why `lane` does not get what it asks for from a source in `format`, of which it takes `route`.
+    private static func missingChannel(_ lane: CaptureLane, as route: CaptureRoute, in format: InputFormat) -> String? {
+        if !format.supports(route) { return tr("The source does not have the selected channel") }
+        // A Sender always gives all that it has.
+        if lane.route == .allChannels, route == .merged, !lane.source.isSenderBacked {
+            return tr("All channels is unavailable. Using Merged.")
+        }
+        return nil
+    }
+
     /// The short capture status of an add-on source that is not delivering audio, in Windows'
     /// words (`controller.rs`); the Sources page explains it at length.
     nonisolated static func addonCaptureStatus(_ addon: AddonRecord?, sourceID: String) -> String {
@@ -1780,12 +1790,8 @@ final class SystemAudioTap {
             }
             return tr("Waiting for the source")
         }
-        if let input = slot.input, !lanes[lane].source.isSenderBacked, !input.format.supports(lanes[lane].route) {
-            if lanes[lane].route == .allChannels, sources[lane].route == .merged {
-                return tr("All channels is unavailable. Using Merged.")
-            }
-            return tr("The source does not have the selected channel")
-        }
+        if let format = slot.input?.format,
+           let problem = Self.missingChannel(lanes[lane], as: sources[lane].route, in: format) { return problem }
         if !Self.hasHeardPlayback, slot.silence.hasLasted(at: ProcessInfo.processInfo.systemUptime) {
             return tr("Only silence arrives. If you can hear the sound, allow Backtracking in System Settings > Privacy & Security > Screen & System Audio Recording.")
         }
@@ -2474,6 +2480,35 @@ private func verifyMacFrequencyCapture() throws {
         }
     }
 }
+
+extension SystemAudioTap {
+    /// A lane that asks for a channel its source does not have says so, with a Sender too. Of
+    /// more than two channels a Sender gives all, whatever the lane asks for.
+    static func verifyMissingChannels() throws {
+        func told(_ source: CaptureSource, _ format: InputFormat) -> [String: String] {
+            var problems: [String: String] = [:]
+            for route in CaptureRoute.allCases {
+                let lane = CaptureLane(source: source, route: route)
+                problems[route.label] = missingChannel(lane, as: channels(of: lane, from: format).route, in: format)
+            }
+            return problems
+        }
+        func sender(_ channels: UInt32) -> [String: String] {
+            told(.sender("verify"), InputFormat(senderID: "", senderChannels: channels, sampleRate: 48_000))
+        }
+        let missing = "The source does not have the selected channel"
+        let mono = sender(1), stereo = sender(2), wide = sender(6)
+        let playback = told(.system, InputFormat(syntheticChannelNames: ["FL", "FR"]))
+        guard mono == ["Right": missing, "Center": missing, "Mid": missing, "Side": missing],
+              stereo == ["Center": missing], wide.isEmpty,
+              playback == ["Center": missing, "All channels": "All channels is unavailable. Using Merged."] else {
+            throw CaptureError("Channels that a source does not have: \(mono), \(stereo), \(wide), \(playback)")
+        }
+    }
+}
+
+@MainActor
+func verifyMacMissingChannels() throws { try SystemAudioTap.verifyMissingChannels() }
 
 func verifyMacCaptureRouting() throws {
     try verifyMacMultiSourceCapture()
