@@ -2300,32 +2300,29 @@ private func verifyMacRetainSilenceOption() throws {
     }
     push(retained, a: 0.00002, b: -0.00003, sequence: 2)
     bt_tracks_pause(retained.core)
-    var sharedFirst: UInt64? = nil
+    let first = bt_tracks_first_frame(retained.core)
+    let end = bt_tracks_end_frame(retained.core)
+    guard end - first == UInt64(blockFrames * 2),
+          let frozen = bt_tracks_freeze(retained.core, first, end) else {
+        throw CaptureError("Quiet retention changed the A/B frame boundaries")
+    }
+    defer { bt_frozen_free(frozen) }
     let expectedLanes: [(UInt32, Float)] = [(0, 0.00002), (1, -0.00003)]
     for (lane, value) in expectedLanes {
-        guard let snapshot = bt_tracks_snapshot(retained.core, lane) else {
-            throw CaptureError("Quiet-retained track has no snapshot")
-        }
-        defer { bt_snapshot_free(snapshot) }
-        let first = bt_snapshot_first_frame(snapshot)
-        guard bt_snapshot_frame_count(snapshot) == UInt64(blockFrames * 2),
-              sharedFirst == nil || sharedFirst == first else {
-            throw CaptureError("Quiet retention changed the A/B frame boundaries")
-        }
-        sharedFirst = first
         let sections: [(UInt64, Float)] = [(0, 0), (UInt64(blockFrames), value)]
         for (offset, expected) in sections {
             let count = 64
-            var minimum = [Float](repeating: 0, count: count)
-            var maximum = [Float](repeating: 0, count: count)
+            // What nothing draws keeps a value that no lane has.
+            var minimum = [Float](repeating: 1, count: count)
+            var maximum = [Float](repeating: 1, count: count)
             let start = first + offset
-            let frames = minimum.withUnsafeMutableBufferPointer { low in
+            minimum.withUnsafeMutableBufferPointer { low in
                 maximum.withUnsafeMutableBufferPointer { high in
-                    bt_snapshot_waveform_range(snapshot, 0, start, start + UInt64(count),
-                                               low.baseAddress, high.baseAddress, UInt32(count))
+                    bt_frozen_waveform(frozen, BtRow(lane: lane, view: 0), nil, start, start + UInt64(count),
+                                       low.baseAddress, high.baseAddress, UInt32(count))
                 }
             }
-            guard frames == UInt64(count), minimum.allSatisfy({ abs($0 - expected) < 0.000000001 }),
+            guard minimum.allSatisfy({ abs($0 - expected) < 0.000000001 }),
                   maximum.allSatisfy({ abs($0 - expected) < 0.000000001 }) else {
                 throw CaptureError("Quiet retention changed the original sample values")
             }
@@ -2519,17 +2516,13 @@ func verifyMacCaptureRouting() throws {
             }
         }
         bt_tracks_pause(timeline.core)
-        guard let snapshotA = bt_tracks_snapshot(timeline.core, 0) else { throw CaptureError("Missing snapshot A") }
-        defer { bt_snapshot_free(snapshotA) }
-        guard let snapshotB = bt_tracks_snapshot(timeline.core, 1) else { throw CaptureError("Missing snapshot B") }
-        defer { bt_snapshot_free(snapshotB) }
-
-        let first = bt_snapshot_first_frame(snapshotA)
-        guard first == bt_snapshot_first_frame(snapshotB),
-              bt_snapshot_frame_count(snapshotA) == UInt64(frameCount),
-              bt_snapshot_frame_count(snapshotB) == UInt64(frameCount) else {
+        let first = bt_tracks_first_frame(timeline.core)
+        let last = bt_tracks_end_frame(timeline.core)
+        guard last - first == UInt64(frameCount),
+              let frozen = bt_tracks_freeze(timeline.core, first, last) else {
             throw CaptureError("The synchronized tracks lost or misaligned frames")
         }
+        defer { bt_frozen_free(frozen) }
         let start = first + 37
         let end = first + 173
 
@@ -2552,52 +2545,43 @@ func verifyMacCaptureRouting() throws {
             }
         }
 
-        func verifyPair(_ expected: [[Float]], routed: Bool, forceMono: UInt32 = 0) throws {
-            var a: UnsafeMutablePointer<CChar>?
-            var b: UnsafeMutablePointer<CChar>?
-            let written = directory.path.withCString { path in
-                if routed {
-                    return bt_snapshots_export_pair_routed_frames_with_profile(
-                        snapshotA, snapshotB, start, end, path, 48_000, 32,
-                        routes[0].wavRouteCode, routes[1].wavRouteCode, forceMono, &a, &b
-                    )
-                }
-                return bt_snapshots_export_pair_frames_with_profile(
-                    snapshotA, snapshotB, start, end, path, 48_000, 32, &a, &b
-                )
+        /// Writes these rows as the app does, or every lane whole without any.
+        func export(_ rows: [RowIdentity], routes: [CaptureRoute], forceMono: Bool) throws -> [URL] {
+            let lanes = CoreLanes(routes: routes.map(\.wavRouteCode))
+            let written: OpaquePointer? = lanes.withClip(
+                of: frozen, start..<end, rows: rows, fades: BtFades(fade_in: 0, fade_out: 0),
+                forceMono: forceMono, pairBinaural: false
+            ) { clip in
+                directory.path.withCString { bt_clip_write(clip, $0, 48_000, 32, 2, nil) }
             }
-            guard written == 1, let pathA = a, let pathB = b else {
-                throw CaptureError("Could not export the A/B take")
+            guard let files = written else { throw CaptureError("Could not export the A/B take") }
+            defer { bt_clip_files_free(files) }
+            return (0..<bt_clip_files_count(files)).compactMap { index in
+                bt_clip_file(files, index).map { URL(fileURLWithPath: String(cString: $0)) }
             }
-            defer {
-                bt_string_free(pathA)
-                bt_string_free(pathB)
-            }
-            let urlA = URL(fileURLWithPath: String(cString: pathA))
-            let urlB = URL(fileURLWithPath: String(cString: pathB))
-            guard urlA.lastPathComponent.hasSuffix("-A.wav"), urlB.lastPathComponent.hasSuffix("-B.wav"),
-                  urlA.lastPathComponent.dropLast(6) == urlB.lastPathComponent.dropLast(6) else {
-                throw CaptureError("A/B files do not share a take name")
-            }
-            try verifyFile(urlA, expected: expected[0])
-            try verifyFile(urlB, expected: expected[1])
         }
 
-        try verifyPair(captured, routed: false)
-        try verifyPair(routed, routed: true)
-        try verifyPair(mono, routed: true, forceMono: 1)
+        func verifyPair(_ expected: [[Float]], routes: [CaptureRoute], forceMono: Bool) throws {
+            let files = try export([], routes: routes, forceMono: forceMono)
+            let names = files.map { $0.deletingPathExtension().lastPathComponent }
+            guard names.count == 2, names[0].hasSuffix("-A"), names[1].hasSuffix("-B"),
+                  names[0].dropLast(2) == names[1].dropLast(2) else {
+                throw CaptureError("A/B files do not share a take name")
+            }
+            try verifyFile(files[0], expected: expected[0])
+            try verifyFile(files[1], expected: expected[1])
+        }
+
+        try verifyPair(captured, routes: [.merged, .merged], forceMono: false)
+        try verifyPair(routed, routes: routes, forceMono: false)
+        try verifyPair(mono, routes: routes, forceMono: true)
 
         if routes[1] == .side {
-            let layouts: [(UInt32, [Float])] = [(0, routed[1]), (1, mono[1])]
+            let layouts: [(Bool, [Float])] = [(false, routed[1]), (true, mono[1])]
             for (forceMono, expected) in layouts {
-                let exported = directory.path.withCString {
-                    bt_snapshot_export_routed_frames_with_profile(
-                        snapshotB, start, end, $0, 48_000, 32, routes[1].wavRouteCode, forceMono
-                    )
-                }
-                guard let exported else { throw CaptureError("Could not export the single Side take") }
-                defer { bt_string_free(exported) }
-                try verifyFile(URL(fileURLWithPath: String(cString: exported)), expected: expected)
+                let files = try export([.whole(lane: 1)], routes: routes, forceMono: forceMono)
+                guard files.count == 1 else { throw CaptureError("Could not export the single Side take") }
+                try verifyFile(files[0], expected: expected)
             }
         }
     }

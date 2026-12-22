@@ -117,7 +117,7 @@ no_audio, no_selection, failed, timeout.
 BtFrozenPositions points directly to a backtracking_core::FrozenPositionTrack from
 the same crate; track_ffi.rs can borrow it as &FrozenPositionTrack for preview/export.
 Clone that value when its lifetime must extend beyond the caller's handle.
-bt_capture_clock_ns uses the Sender clock. Map timestamps via
+The times of position keys are on the Sender clock. Map them via
 SynchronizedCapture::retained_frame_at. Forward take_frame_clock_eviction values to
 bt_positions_clock_evicted_before before retaining or freezing. Each live lane has a
 6 MiB key budget. Retention starts at max(first, clock_floor); ordinary retention

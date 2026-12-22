@@ -182,13 +182,17 @@ mod tests {
         Some((keeps, places, moved))
     }
 
+    /// The channels that the packets of a lane have.
+    unsafe fn source_channels(core: *const BtTracks, lane: u32) -> usize {
+        (*core).queue(lane).unwrap().channels()
+    }
+
     unsafe fn frame(core: *const BtTracks, lane: u32, take: usize) -> Vec<f32> {
-        let snapshot = bt_tracks_snapshot(core, lane);
-        let channels = (*snapshot).channels;
-        let first = (take * 480 + 240) * channels;
-        let frame = (&(*snapshot).samples)[first..first + channels].to_vec();
-        drop(Box::from_raw(snapshot));
-        frame
+        let reader = (*core).reader.lock().unwrap();
+        let capture = reader.synchronized.capture();
+        let snapshot = capture.track_snapshot(lane as usize).unwrap();
+        let first = (take * 480 + 240) * snapshot.channels;
+        snapshot.samples[first..first + snapshot.channels].to_vec()
     }
 
     #[test]
@@ -205,7 +209,7 @@ mod tests {
             assert_eq!(moved, [0, 1, 0, 0]);
             let late = [0.25; 480];
             let time = 1_010_000_000;
-            assert_eq!(bt_tracks_source_channels(core, 1), 2);
+            assert_eq!(source_channels(core, 1), 2);
             assert_eq!(
                 bt_tracks_push_packet(core, 1, 1, late.as_ptr(), 480, time, 48_000.0),
                 0
@@ -220,7 +224,7 @@ mod tests {
                 [0, 1, 2].map(|lane| bt_tracks_channels(core, lane)),
                 [2, 2, 0]
             );
-            assert_eq!(bt_tracks_source_channels(core, 1), 1);
+            assert_eq!(source_channels(core, 1), 1);
             assert_eq!(bt_tracks_has_outlived_channels(core), 0);
             push(core, 0, 2, &[0.5, -0.5]);
             push(core, 1, 2, &[0.125]);
@@ -369,7 +373,7 @@ mod tests {
             ] {
                 assert_eq!(go_on(core, held, now), None, "{held:?} then {now:?}");
             }
-            assert_eq!(bt_tracks_source_channels(core, 0), 3);
+            assert_eq!(source_channels(core, 0), 3);
             push(core, 0, 1, &[0.5, -0.5, 0.25]);
             // Channels in groups go by both.
             let (keeps, places, _) = go_on(

@@ -1,7 +1,6 @@
 mod continuing;
 
 use std::ffi::{c_char, CStr, CString};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::slice;
@@ -9,12 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use crate::export::{export_routed_track_refs, TrackAudio};
 use crate::{
     cleanup, discover_senders, discover_snapshot_targets, request_sender_snapshot, ChannelRoute,
-    DurationChoice, Fades, FrozenCapture, Lane, MeterReadings, PreviewGate, SenderInfo,
-    SenderReceiver, Snapshot, SynchronizedCapture, TakeLabel, TimedAudioQueue, WavExportProfile,
-    WavSampleFormat, WaveformView, DEFAULT_MAX_BUFFER_SAMPLES, MAX_LANES,
+    DurationChoice, FrozenCapture, Lane, MeterReadings, PreviewGate, SenderInfo, SenderReceiver,
+    SynchronizedCapture, TakeLabel, TimedAudioQueue, WaveformView, DEFAULT_MAX_BUFFER_SAMPLES,
+    MAX_LANES,
 };
 
 struct TrackSender {
@@ -148,18 +146,6 @@ fn sample_rate(rate: f64) -> Option<u32> {
 }
 
 #[no_mangle]
-extern "C" fn bt_tracks_new(
-    rate: f64,
-    a_channels: u32,
-    b_channels: u32,
-    history_secs: u32,
-) -> *mut BtTracks {
-    let widths = [a_channels, b_channels];
-    new_tracks(rate, &widths[..if b_channels == 0 { 1 } else { 2 }], history_secs,
-        DEFAULT_MAX_BUFFER_SAMPLES)
-}
-
-#[no_mangle]
 unsafe extern "C" fn bt_tracks_new_lanes(
     rate: f64, widths: *const u32, count: usize, history_secs: u32, physical_memory: u64,
 ) -> *mut BtTracks {
@@ -228,7 +214,8 @@ unsafe extern "C" fn bt_tracks_push_interleaved(
     timestamp_ns: u64,
     source_rate: f64,
 ) -> u32 {
-    let channels = bt_tracks_source_channels(core, lane);
+    let queue = core.as_ref().and_then(|core| core.queue(lane));
+    let channels = queue.map_or(0, |queue| queue.channels() as u32);
     bt_tracks_push_packet(
         core,
         lane,
@@ -238,13 +225,6 @@ unsafe extern "C" fn bt_tracks_push_interleaved(
         timestamp_ns,
         source_rate,
     )
-}
-
-/// The channels that the packets of a lane have.
-#[no_mangle]
-unsafe extern "C" fn bt_tracks_source_channels(core: *const BtTracks, lane: u32) -> u32 {
-    let queue = core.as_ref().and_then(|core| core.queue(lane));
-    queue.map_or(0, |queue| queue.channels() as u32)
 }
 
 /// Takes no packet from a producer that was made for another number of channels, which can still
@@ -440,33 +420,6 @@ unsafe extern "C" fn bt_tracks_meter_readings(core: *const BtTracks, lane: u32) 
                 .track_meter_readings(lane as usize)
         })
         .unwrap_or_default()
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_tracks_waveform(
-    core: *const BtTracks,
-    lane: u32,
-    view: u32,
-    minimum: *mut f32,
-    maximum: *mut f32,
-    bins: u32,
-) -> u64 {
-    let Some(core) = core.as_ref() else { return 0 };
-    let Some(view) = WaveformView::from_code(view) else {
-        return 0;
-    };
-    if minimum.is_null() || maximum.is_null() {
-        return 0;
-    }
-    let Ok(reader) = core.reader.lock() else {
-        return 0;
-    };
-    let minimum = slice::from_raw_parts_mut(minimum, bins as usize);
-    let maximum = slice::from_raw_parts_mut(maximum, bins as usize);
-    reader
-        .synchronized
-        .capture()
-        .track_waveform(lane as usize, view, minimum, maximum) as u64
 }
 
 #[no_mangle]
@@ -681,486 +634,25 @@ unsafe extern "C" fn bt_tracks_channels(core: *const BtTracks, lane: u32) -> u32
         .map_or(0, |channels| channels as u32)
 }
 
-#[no_mangle]
-unsafe extern "C" fn bt_tracks_snapshot(core: *const BtTracks, lane: u32) -> *mut Snapshot {
-    core.as_ref()
-        .and_then(|core| core.reader.lock().ok())
-        .and_then(|reader| reader.synchronized.capture().track_snapshot(lane as usize))
-        .map_or(ptr::null_mut(), |snapshot| {
-            Box::into_raw(Box::new(snapshot))
-        })
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_tracks_snapshot_range(
-    core: *const BtTracks, lane: u32, first: u64, end: u64,
-) -> *mut Snapshot {
-    core.as_ref()
-        .and_then(|core| core.reader.lock().ok())
-        .and_then(|reader| reader.synchronized.capture().track_snapshot_range(lane as usize, first..end))
-        .map_or(ptr::null_mut(), |snapshot| Box::into_raw(Box::new(snapshot)))
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_first_frame(snapshot: *const Snapshot) -> u64 {
-    snapshot.as_ref().map_or(0, |snapshot| snapshot.first_frame)
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_frame_count(snapshot: *const Snapshot) -> u64 {
-    snapshot
-        .as_ref()
-        .map_or(0, |snapshot| snapshot.frame_count() as u64)
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_channels(snapshot: *const Snapshot) -> u32 {
-    snapshot
-        .as_ref()
-        .map_or(0, |snapshot| snapshot.channels as u32)
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_waveform(
-    snapshot: *const Snapshot,
-    view: u32,
-    minimum: *mut f32,
-    maximum: *mut f32,
-    bins: u32,
-) -> u64 {
-    let Some(snapshot) = snapshot.as_ref() else {
-        return 0;
-    };
-    let Some(view) = WaveformView::from_code(view) else {
-        return 0;
-    };
-    if minimum.is_null() || maximum.is_null() {
-        return 0;
-    }
-    let minimum = slice::from_raw_parts_mut(minimum, bins as usize);
-    let maximum = slice::from_raw_parts_mut(maximum, bins as usize);
-    crate::waveform::view_peaks(&snapshot.samples, snapshot.channels, view, minimum, maximum);
-    snapshot.frame_count() as u64
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_waveform_range(
-    snapshot: *const Snapshot, view: u32, first: u64, end: u64,
-    minimum: *mut f32, maximum: *mut f32, bins: u32,
-) -> u64 {
-    let (Some(snapshot), Some(view)) = (snapshot.as_ref(), WaveformView::from_code(view)) else { return 0 };
-    if minimum.is_null() || maximum.is_null() { return 0; }
-    let Some(frames) = relative_frames(snapshot, first, end) else { return 0 };
-    let Some(samples) = snapshot.frames(frames) else { return 0 };
-    crate::waveform::view_peaks(
-        samples, snapshot.channels, view,
-        slice::from_raw_parts_mut(minimum, bins as usize), slice::from_raw_parts_mut(maximum, bins as usize),
-    );
-    end - first
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_export_frames_with_profile(
-    snapshot: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-) -> *mut c_char {
-    bt_snapshot_export_routed_frames_with_profile(
-        snapshot,
-        first_frame,
-        end_frame,
-        directory,
-        sample_rate,
-        bits_per_sample,
-        ChannelRoute::Merged as u32,
-        0,
-    )
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshot_export_routed_frames_with_profile(
-    snapshot: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route: u32,
-    force_mono: u32,
-) -> *mut c_char {
-    bt_snapshot_export_routed_faded_frames(
-        snapshot, first_frame, end_frame, directory, sample_rate, bits_per_sample, route,
-        force_mono, 0, 0,
-    )
-}
-
-/// Exports `first_frame..end_frame` with a fade in and a fade out of the given lengths, in
-/// the snapshot's own frames. Ramps longer than the clip are shortened to fit it.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn bt_snapshot_export_routed_faded_frames(
-    snapshot: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route: u32,
-    force_mono: u32,
-    fade_in: u64,
-    fade_out: u64,
-) -> *mut c_char {
-    bt_snapshot_export_labelled_frames(
-        snapshot, first_frame, end_frame, directory, sample_rate, bits_per_sample, route,
-        force_mono, fade_in, fade_out, ptr::null(), 0,
-    )
-}
-
-/// Like [`bt_snapshot_export_routed_faded_frames`], naming the file after its source and lane:
-/// `Backtracking_<source>_<lane>_<date>…`. `source_name` is UTF-8 and may be null or empty,
-/// which puts the lane after the take as the unnamed exports do; `lane` is 0 for none, 1 for
-/// A and 2 for B.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn bt_snapshot_export_labelled_frames(
-    snapshot: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route: u32,
-    force_mono: u32,
-    fade_in: u64,
-    fade_out: u64,
-    source_name: *const c_char,
-    lane: u32,
-) -> *mut c_char {
-    let Some(snapshot) = snapshot.as_ref() else {
-        return ptr::null_mut();
-    };
-    let Some(frames) = relative_frames(snapshot, first_frame, end_frame) else {
-        return ptr::null_mut();
-    };
-    let Some(route) = ChannelRoute::from_code(route) else {
-        return ptr::null_mut();
-    };
-    let Some(lane) = lane_arg(lane) else {
-        return ptr::null_mut();
-    };
-    let Some(source) = source_name_arg(source_name) else {
-        return ptr::null_mut();
-    };
-    let Some(mut paths) = export_snapshots(
-        &[snapshot],
-        frames,
-        directory,
-        sample_rate,
-        bits_per_sample,
-        &[route],
-        force_mono != 0,
-        Fades::new(fade_in, fade_out),
-        &[TakeLabel::new(source, lane)],
-    ) else {
-        return ptr::null_mut();
-    };
-    paths.remove(0).into_raw()
-}
-
-/// A source name passed in from C: null is no name, and text that is not UTF-8 is refused.
-unsafe fn source_name_arg(name: *const c_char) -> Option<String> {
-    if name.is_null() {
-        return Some(String::new());
-    }
-    CStr::from_ptr(name).to_str().ok().map(str::to_owned)
-}
-
-/// A lane passed in from C: 0 is none, 1 is A, through 64 for BL.
-fn lane_arg(lane: u32) -> Option<Option<Lane>> {
-    if lane == 0 {
-        Some(None)
-    } else {
-        Lane::from_index(lane as usize - 1).map(Some)
-    }
-}
-
 /// How the files of a source and lane are named, up to the date, for showing in settings.
-/// Takes the same `source_name` and `lane` as [`bt_snapshot_export_labelled_frames`]; free
-/// the result with `bt_string_free`. Null for a lane it does not know or text that is not
-/// UTF-8.
+/// `source_name` may be null for a source without a name, and `lane` is 0 for none, or 1 for A
+/// through 64 for BL. Free the result with `bt_string_free`. Null for another lane, or a name
+/// that is not UTF-8.
 #[no_mangle]
 unsafe extern "C" fn bt_take_file_prefix(source_name: *const c_char, lane: u32) -> *mut c_char {
-    let (Some(source), Some(lane)) = (source_name_arg(source_name), lane_arg(lane)) else {
+    let source = match source_name.is_null() {
+        true => Some(""),
+        false => CStr::from_ptr(source_name).to_str().ok(),
+    };
+    let lane = match lane {
+        0 => Some(None),
+        lane => Lane::from_index(lane as usize - 1).map(Some),
+    };
+    let (Some(source), Some(lane)) = (source, lane) else {
         return ptr::null_mut();
     };
-    CString::new(TakeLabel::new(source, lane).file_prefix()).map_or(ptr::null_mut(), CString::into_raw)
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshots_export_pair_frames_with_profile(
-    snapshot_a: *const Snapshot,
-    snapshot_b: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    path_a: *mut *mut c_char,
-    path_b: *mut *mut c_char,
-) -> i32 {
-    bt_snapshots_export_pair_routed_frames_with_profile(
-        snapshot_a,
-        snapshot_b,
-        first_frame,
-        end_frame,
-        directory,
-        sample_rate,
-        bits_per_sample,
-        ChannelRoute::Merged as u32,
-        ChannelRoute::Merged as u32,
-        0,
-        path_a,
-        path_b,
-    )
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshots_export_pair_routed_frames_with_profile(
-    snapshot_a: *const Snapshot,
-    snapshot_b: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route_a: u32,
-    route_b: u32,
-    force_mono: u32,
-    path_a: *mut *mut c_char,
-    path_b: *mut *mut c_char,
-) -> i32 {
-    bt_snapshots_export_pair_routed_faded_frames(
-        snapshot_a, snapshot_b, first_frame, end_frame, directory, sample_rate,
-        bits_per_sample, route_a, route_b, force_mono, 0, 0, path_a, path_b,
-    )
-}
-
-/// The A/B form of [`bt_snapshot_export_routed_faded_frames`]: both files fade at the same frames.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn bt_snapshots_export_pair_routed_faded_frames(
-    snapshot_a: *const Snapshot,
-    snapshot_b: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route_a: u32,
-    route_b: u32,
-    force_mono: u32,
-    fade_in: u64,
-    fade_out: u64,
-    path_a: *mut *mut c_char,
-    path_b: *mut *mut c_char,
-) -> i32 {
-    bt_snapshots_export_pair_labelled_frames(
-        snapshot_a, snapshot_b, first_frame, end_frame, directory, sample_rate,
-        bits_per_sample, route_a, route_b, force_mono, fade_in, fade_out, ptr::null(),
-        ptr::null(), path_a, path_b,
-    )
-}
-
-/// The A/B form of [`bt_snapshot_export_labelled_frames`]: each file is named after its own
-/// source, as lane A and lane B.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn bt_snapshots_export_pair_labelled_frames(
-    snapshot_a: *const Snapshot,
-    snapshot_b: *const Snapshot,
-    first_frame: u64,
-    end_frame: u64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    route_a: u32,
-    route_b: u32,
-    force_mono: u32,
-    fade_in: u64,
-    fade_out: u64,
-    source_name_a: *const c_char,
-    source_name_b: *const c_char,
-    path_a: *mut *mut c_char,
-    path_b: *mut *mut c_char,
-) -> i32 {
-    let Some(frames) = snapshot_a
-        .as_ref()
-        .and_then(|snapshot| relative_frames(snapshot, first_frame, end_frame))
-    else {
-        return 0;
-    };
-    let (Some(route_a), Some(route_b)) = (
-        ChannelRoute::from_code(route_a),
-        ChannelRoute::from_code(route_b),
-    ) else {
-        return 0;
-    };
-    let (Some(source_a), Some(source_b)) =
-        (source_name_arg(source_name_a), source_name_arg(source_name_b))
-    else {
-        return 0;
-    };
-    export_pair(
-        [snapshot_a, snapshot_b],
-        frames,
-        directory,
-        [sample_rate, bits_per_sample],
-        [route_a, route_b],
-        force_mono != 0,
-        Fades::new(fade_in, fade_out),
-        [TakeLabel::new(source_a, Some(Lane::A)), TakeLabel::new(source_b, Some(Lane::B))],
-        [path_a, path_b],
-    )
-}
-
-#[no_mangle]
-unsafe extern "C" fn bt_snapshots_export_pair_with_profile(
-    snapshot_a: *const Snapshot,
-    snapshot_b: *const Snapshot,
-    start: f64,
-    end: f64,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    path_a: *mut *mut c_char,
-    path_b: *mut *mut c_char,
-) -> i32 {
-    let Some(snapshot) = snapshot_a.as_ref() else {
-        return 0;
-    };
-    if !(0.0..=1.0).contains(&start) || !(0.0..=1.0).contains(&end) || start >= end {
-        return 0;
-    }
-    let count = snapshot.frame_count() as f64;
-    let frames = (start * count).floor() as usize..(end * count).ceil() as usize;
-    export_pair(
-        [snapshot_a, snapshot_b],
-        frames,
-        directory,
-        [sample_rate, bits_per_sample],
-        [ChannelRoute::Merged; 2],
-        false,
-        Fades::NONE,
-        Lane::BOTH.map(|lane| TakeLabel::new("", Some(lane))),
-        [path_a, path_b],
-    )
-}
-
-fn relative_frames(snapshot: &Snapshot, first: u64, end: u64) -> Option<Range<usize>> {
-    if first >= end || first < snapshot.first_frame || end > snapshot.frame_range().end {
-        return None;
-    }
-    Some((first - snapshot.first_frame) as usize..(end - snapshot.first_frame) as usize)
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn export_pair(
-    [snapshot_a, snapshot_b]: [*const Snapshot; 2],
-    frames: Range<usize>,
-    directory: *const c_char,
-    [sample_rate, bits_per_sample]: [u32; 2],
-    routes: [ChannelRoute; 2],
-    force_mono: bool,
-    fades: Fades,
-    labels: [TakeLabel; 2],
-    [path_a, path_b]: [*mut *mut c_char; 2],
-) -> i32 {
-    if path_a.is_null() || path_b.is_null() || path_a == path_b {
-        return 0;
-    }
-    *path_a = ptr::null_mut();
-    *path_b = ptr::null_mut();
-    let (Some(a), Some(b)) = (snapshot_a.as_ref(), snapshot_b.as_ref()) else {
-        return 0;
-    };
-    let Some(mut paths) = export_snapshots(
-        &[a, b],
-        frames,
-        directory,
-        sample_rate,
-        bits_per_sample,
-        &routes,
-        force_mono,
-        fades,
-        &labels,
-    ) else {
-        return 0;
-    };
-    *path_a = paths.remove(0).into_raw();
-    *path_b = paths.remove(0).into_raw();
-    1
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn export_snapshots<T: TrackAudio>(
-    snapshots: &[&T],
-    frames: Range<usize>,
-    directory: *const c_char,
-    sample_rate: u32,
-    bits_per_sample: u32,
-    routes: &[ChannelRoute],
-    force_mono: bool,
-    fades: Fades,
-    labels: &[TakeLabel],
-) -> Option<Vec<CString>> {
-    let directory = export_directory(directory)?;
-    let sample_format = WavSampleFormat::from_bits_per_sample(bits_per_sample)?;
-    let profile = WavExportProfile {
-        sample_rate,
-        sample_format,
-    };
-    let paths = export_routed_track_refs(
-        directory,
-        snapshots,
-        frames,
-        profile,
-        routes,
-        force_mono,
-        // The desktop apps capture system audio and have no tempo to report.
-        None,
-        fades,
-        labels,
-    )
-    .ok()?;
-    encode_export_paths(paths)
-}
-
-pub(crate) unsafe fn export_directory<'a>(directory: *const c_char) -> Option<&'a Path> {
-    if directory.is_null() {
-        return None;
-    }
-    let directory = CStr::from_ptr(directory).to_str().ok()?;
-    (!directory.is_empty()).then(|| Path::new(directory))
-}
-
-fn remove_export_paths(paths: &[PathBuf]) {
-    for path in paths {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-pub(crate) fn encode_export_paths(paths: Vec<PathBuf>) -> Option<Vec<CString>> {
-    let result: Option<Vec<CString>> = paths
-        .iter()
-        .map(|path| CString::new(path.to_str()?).ok())
-        .collect();
-    if result.is_none() {
-        remove_export_paths(&paths);
-    }
-    result
+    CString::new(TakeLabel::new(source, lane).file_prefix())
+        .map_or(ptr::null_mut(), CString::into_raw)
 }
 
 #[no_mangle]
@@ -1252,67 +744,34 @@ extern "C" fn bt_lane_letter(index: u32) -> *mut c_char {
 mod display_tests {
     use super::*;
 
+    /// The frames that a lane holds, and their audio.
+    unsafe fn held(core: *const BtTracks, lane: usize) -> (std::ops::Range<u64>, Vec<f32>) {
+        let reader = (*core).reader.lock().unwrap();
+        let snapshot = reader.synchronized.capture().track_snapshot(lane).unwrap();
+        (snapshot.frame_range(), snapshot.samples)
+    }
+
     #[test]
-    fn labelled_ffi_exports_name_files_after_their_sources_and_lanes() {
-        let directory = std::env::temp_dir()
-            .join(format!("bt-labelled-ffi-{}", std::process::id()));
-        let folder = CString::new(directory.to_str().unwrap()).unwrap();
-        let lane = Snapshot { sample_rate: 48_000, channels: 1, samples: vec![0.25; 4_800], first_frame: 100 };
-        let name = |path: *mut c_char| unsafe {
-            assert!(!path.is_null());
-            let path = CString::from_raw(path);
-            Path::new(path.to_str().unwrap()).file_name().unwrap().to_str().unwrap().to_owned()
-        };
-        let spotify = CString::new("Spotify").unwrap();
-        let mic = CString::new("系統 mic").unwrap();
-        unsafe {
-            let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
-            assert_eq!(
-                bt_snapshots_export_pair_labelled_frames(
-                    &lane, &lane, 100, 4_900, folder.as_ptr(), 48_000, 32, 5, 5, 0, 0, 0,
-                    spotify.as_ptr(), mic.as_ptr(), &mut a, &mut b,
-                ),
-                1
-            );
-            let (a, b) = (name(a), name(b));
-            assert!(a.starts_with("Backtracking_Spotify_A_"), "{a}");
-            assert!(b.starts_with("Backtracking_系統 mic_B_"), "{b}");
-
-            // One lane on its own keeps its letter; a single source shows none.
-            let single = bt_snapshot_export_labelled_frames(
-                &lane, 100, 4_900, folder.as_ptr(), 48_000, 32, 5, 0, 0, 0, mic.as_ptr(), 2,
-            );
-            assert!(name(single).starts_with("Backtracking_系統 mic_B_"));
-            let single = bt_snapshot_export_labelled_frames(
-                &lane, 100, 4_900, folder.as_ptr(), 48_000, 32, 5, 0, 0, 0, spotify.as_ptr(), 0,
-            );
-            let single = name(single);
-            assert!(single.starts_with("Backtracking_Spotify_2"), "{single}");
-
-            // An unknown lane and a name that is not UTF-8 write nothing.
-            let bad = [0xffu8, 0x00];
-            for (source, lane_code) in [(spotify.as_ptr(), 65), (bad.as_ptr().cast(), 1)] {
-                assert!(bt_snapshot_export_labelled_frames(
-                    &lane, 100, 4_900, folder.as_ptr(), 48_000, 32, 5, 0, 0, 0, source, lane_code,
-                )
-                .is_null());
-            }
-        }
-        let written = std::fs::read_dir(&directory).unwrap().count();
-        assert_eq!(written, 4);
-        std::fs::remove_dir_all(directory).unwrap();
-
-        // Settings show how those names begin.
+    fn settings_show_how_the_files_of_a_lane_are_named() {
         let prefix = |name: *const c_char, lane| unsafe {
             let text = bt_take_file_prefix(name, lane);
             (!text.is_null()).then(|| CString::from_raw(text).into_string().unwrap())
         };
-        assert_eq!(prefix(mic.as_ptr(), 2).as_deref(), Some("Backtracking_系統 mic_B_"));
-        assert_eq!(prefix(spotify.as_ptr(), 0).as_deref(), Some("Backtracking_Spotify_"));
+        let spotify = c"Spotify".as_ptr();
+        assert_eq!(
+            prefix(c"系統 mic".as_ptr(), 2).as_deref(),
+            Some("Backtracking_系統 mic_B_")
+        );
+        assert_eq!(prefix(spotify, 0).as_deref(), Some("Backtracking_Spotify_"));
         // Without a source name the lane follows the take, so the beginning is the same.
         assert_eq!(prefix(ptr::null(), 1).as_deref(), Some("Backtracking_"));
-        assert_eq!(prefix(spotify.as_ptr(), 64).as_deref(), Some("Backtracking_Spotify_BL_"));
-        assert_eq!(prefix(spotify.as_ptr(), 65), None);
+        assert_eq!(
+            prefix(spotify, 64).as_deref(),
+            Some("Backtracking_Spotify_BL_")
+        );
+        // A lane that there is not, and a name that is not UTF-8.
+        assert_eq!(prefix(spotify, 65), None);
+        assert_eq!(prefix(c"\xff".as_ptr(), 1), None);
     }
 
     #[test]
@@ -1344,7 +803,7 @@ mod display_tests {
     fn tracks_silence_mode_ffi_flushes_old_policy_and_keeps_aligned_quiet_samples() {
         unsafe {
             bt_tracks_set_retain_silence(ptr::null(), 1);
-            let core = bt_tracks_new(1_000., 1, 1, 10);
+            let core = new_tracks(1_000., &[1, 1], 10, DEFAULT_MAX_BUFFER_SAMPLES);
             assert!(!core.is_null());
             let a = [0.000_1; 100];
             let b = [-0.000_2; 100];
@@ -1355,13 +814,10 @@ mod display_tests {
             assert_eq!(bt_tracks_push_interleaved(core, 0, a.as_ptr(), 100, 10_000_000_000, 1_000.), 100);
             assert_eq!(bt_tracks_push_interleaved(core, 1, b.as_ptr(), 100, 10_000_000_000, 1_000.), 100);
             bt_tracks_set_retain_silence(core, 0);
-            let first = bt_tracks_snapshot(core, 0);
-            let second = bt_tracks_snapshot(core, 1);
-            assert_eq!((*first).samples, a);
-            assert_eq!((*second).samples, b);
-            assert_eq!((*first).frame_range(), (*second).frame_range());
-            drop(Box::from_raw(first));
-            drop(Box::from_raw(second));
+            assert_eq!(
+                [held(core, 0), held(core, 1)],
+                [(0..100, a.to_vec()), (0..100, b.to_vec())]
+            );
             assert_eq!(bt_tracks_state(core), 0);
             assert_eq!(bt_tracks_push_interleaved(core, 0, a.as_ptr(), 100, 10_100_000_000, 1_000.), 100);
             assert_eq!(bt_tracks_push_interleaved(core, 1, b.as_ptr(), 100, 10_100_000_000, 1_000.), 100);
@@ -1378,7 +834,7 @@ mod display_tests {
     #[test]
     fn system_lanes_record_silence_where_a_preview_may_have_been_heard() {
         unsafe {
-            let core = bt_tracks_new(1_000., 1, 1, 10);
+            let core = new_tracks(1_000., &[1, 1], 10, DEFAULT_MAX_BUFFER_SAMPLES);
             // Never the gate of a Backtracking that is recording on this computer.
             let gate: &'static PreviewGate = Box::leak(Box::new(PreviewGate::local()));
             (*core).gate = gate;
@@ -1392,15 +848,11 @@ mod display_tests {
             assert_eq!(bt_tracks_push_interleaved(core, 0, a.as_ptr(), 100, 1_000_000_000, 1_000.), 100);
             assert_eq!(bt_tracks_push_interleaved(core, 1, b.as_ptr(), 100, 1_000_000_000, 1_000.), 100);
             bt_tracks_pause(core);
-            let first = bt_tracks_snapshot(core, 0);
-            let second = bt_tracks_snapshot(core, 1);
             let expected: Vec<f32> =
                 (0..100).map(|frame| if (50..80).contains(&frame) { 0.0 } else { 0.5 }).collect();
-            assert_eq!((*first).samples, expected);
+            assert_eq!(held(core, 0).1, expected);
             // Lane B records something else, so it keeps all of it.
-            assert_eq!((*second).samples, b);
-            drop(Box::from_raw(first));
-            drop(Box::from_raw(second));
+            assert_eq!(held(core, 1).1, b);
             bt_tracks_free(core);
         }
     }
@@ -1408,7 +860,7 @@ mod display_tests {
     #[test]
     fn setting_the_same_silence_mode_does_not_force_flush_a_late_lane() {
         unsafe {
-            let core = bt_tracks_new(1_000., 1, 1, 10);
+            let core = new_tracks(1_000., &[1, 1], 10, DEFAULT_MAX_BUFFER_SAMPLES);
             bt_tracks_set_retain_silence(core, 1);
             let a = [0.000_1; 10];
             let b = [-0.000_2; 10];
@@ -1419,62 +871,11 @@ mod display_tests {
             assert_eq!(bt_tracks_end_frame(core), 0);
             assert_eq!(bt_tracks_push_interleaved(core, 1, b.as_ptr(), 10, 0, 1_000.), 10);
             bt_tracks_pause(core);
-            let first = bt_tracks_snapshot(core, 0);
-            let second = bt_tracks_snapshot(core, 1);
-            assert_eq!((*first).samples, a);
-            assert_eq!((*second).samples, b);
-            drop(Box::from_raw(first));
-            drop(Box::from_raw(second));
+            assert_eq!(
+                [held(core, 0), held(core, 1)],
+                [(0..10, a.to_vec()), (0..10, b.to_vec())]
+            );
             bt_tracks_free(core);
-        }
-    }
-
-    #[test]
-    fn frozen_both_lanes_remain_renderable_while_capture_wraps_and_shrinks() {
-        let mut capture = crate::Capture::new_tracks(100, 1, Some(1), DurationChoice::Minutes10).unwrap();
-        capture.push_interleaved(&[0.2, -0.3].repeat(2_000)).unwrap();
-        let material = [capture.track_snapshot_range(0, 1_100..1_500).unwrap(),
-            capture.track_snapshot_range(1, 1_100..1_500).unwrap()];
-        capture.set_retention(DurationChoice::Seconds10);
-        capture.push_interleaved(&[0.75, 0.65].repeat(3_000)).unwrap();
-        assert!(capture.frame_range().start > material[0].frame_range().end);
-        assert_eq!(material[0].frame_range(), material[1].frame_range());
-        for (snapshot, expected) in material.iter().zip([0.2, -0.3]) {
-            let mut low = [0.0; 4];
-            let mut high = [0.0; 4];
-            unsafe {
-                assert_eq!(bt_snapshot_waveform_range(snapshot, 0, 1_200, 1_204,
-                    low.as_mut_ptr(), high.as_mut_ptr(), 4), 4);
-            }
-            assert_eq!(low, [expected; 4]);
-            assert_eq!(high, [expected; 4]);
-        }
-    }
-
-    #[test]
-    fn frozen_waveform_range_keeps_absolute_frames_and_channel_layout() {
-        let snapshot = Snapshot {
-            sample_rate: 100,
-            channels: 2,
-            first_frame: 100,
-            samples: vec![0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4],
-        };
-        let mut low = [0.0; 2];
-        let mut high = [0.0; 2];
-        unsafe {
-            assert_eq!(bt_snapshot_waveform_range(
-                &snapshot, 1, 102, 104, low.as_mut_ptr(), high.as_mut_ptr(), 2,
-            ), 2);
-            assert_eq!(low, [0.3, 0.4]);
-            assert_eq!(high, [0.3, 0.4]);
-            assert_eq!(bt_snapshot_waveform_range(
-                &snapshot, 2, 102, 104, low.as_mut_ptr(), high.as_mut_ptr(), 2,
-            ), 2);
-            assert_eq!(low, [-0.3, -0.4]);
-            assert_eq!(high, [-0.3, -0.4]);
-            assert_eq!(bt_snapshot_waveform_range(
-                &snapshot, 0, 99, 104, low.as_mut_ptr(), high.as_mut_ptr(), 2,
-            ), 0);
         }
     }
 

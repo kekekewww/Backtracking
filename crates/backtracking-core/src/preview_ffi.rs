@@ -1,10 +1,10 @@
-//! The C interface to selection previews and fades, for the macOS app, which edits snapshots
-//! and draws its waveform natively.
+//! The C interface to selection previews and fades, for the macOS app, which draws its waveform
+//! natively. `bt_clip_play` starts what a slot plays.
 
 use std::ptr;
 use std::slice;
 
-use crate::{dragged_fades, fade_waveform_bins, ChannelRoute, FadeEnd, Fades, Preview, PreviewSlot, Snapshot};
+use crate::{dragged_fades, fade_waveform_bins, FadeEnd, Fades, PreviewSlot};
 
 #[no_mangle]
 extern "C" fn bt_preview_slot_new() -> *mut PreviewSlot {
@@ -48,55 +48,6 @@ unsafe extern "C" fn bt_preview_slot_free(slot: *mut PreviewSlot) {
         // Waits out a render that a device stopped a moment ago may still be finishing.
         (*slot).clear();
         drop(Box::from_raw(slot));
-    }
-}
-
-/// Plays `first_frame..end_frame` of one or two snapshots, routed as their WAVs are exported,
-/// in place of whatever the slot held. Returns 1 when it plays and 0, leaving the slot as it
-/// was, when the snapshots do not all hold the selection at one rate or a route does not fit.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn bt_preview_slot_play(
-    slot: *const PreviewSlot,
-    snapshots: *const *const Snapshot,
-    count: usize,
-    routes: *const u32,
-    first_frame: u64,
-    end_frame: u64,
-    force_mono: u32,
-    fades: Fades,
-) -> i32 {
-    let Some(slot) = slot.as_ref() else { return 0 };
-    if snapshots.is_null() || routes.is_null() || !(1..=2).contains(&count) {
-        return 0;
-    }
-    let Some(snapshots) = slice::from_raw_parts(snapshots, count)
-        .iter()
-        .map(|&snapshot| snapshot.as_ref())
-        .collect::<Option<Vec<&Snapshot>>>()
-    else {
-        return 0;
-    };
-    let Some(routes) = slice::from_raw_parts(routes, count)
-        .iter()
-        .map(|&route| ChannelRoute::from_code(route))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return 0;
-    };
-    if first_frame >= end_frame {
-        return 0;
-    }
-    // SAFETY: the header asks the caller to keep the snapshots alive while the slot holds them.
-    let preview = Preview::from_snapshots(
-        &snapshots, first_frame..end_frame, &routes, force_mono != 0, fades,
-    );
-    match preview {
-        Some(preview) => {
-            slot.play(preview);
-            1
-        }
-        None => 0,
     }
 }
 
@@ -244,31 +195,27 @@ unsafe extern "C" fn bt_waveform_fade_bins(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ChannelRoute, FrozenTrack, Preview};
 
-    /// The route code of a lane exported as it was captured.
-    const MERGED: u32 = 5;
-
-    fn snapshot(first_frame: u64, frames: usize) -> Snapshot {
-        Snapshot { sample_rate: 48_000, channels: 1, samples: vec![1.0; frames], first_frame }
+    /// Plays these frames of a mono lane that holds `held` frames at full scale from `first` on.
+    unsafe fn play(
+        slot: *const PreviewSlot,
+        first: u64,
+        held: usize,
+        frames: std::ops::Range<u64>,
+        fades: Fades,
+    ) {
+        let track = FrozenTrack::from_interleaved(48_000, 1, first, &vec![1.0; held]).unwrap();
+        let preview = Preview::new(&[track], frames, &[ChannelRoute::Merged], false, fades);
+        (*slot).play(preview.unwrap());
     }
 
     #[test]
-    fn a_slot_plays_a_snapshot_selection_and_reports_its_position() {
-        let slot = bt_preview_slot_new();
-        let source = snapshot(1_000, 1_000);
-        let snapshots = [&source as *const Snapshot];
-        let routes = [MERGED];
+    fn a_slot_plays_a_selection_and_reports_its_position() {
+        let slot = bt_preview_slot_new_local();
         unsafe {
             assert_eq!(bt_preview_slot_position(slot, ptr::null_mut()), 0);
-            // Out of the snapshot, empty, or with an unknown route: nothing plays.
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 900, 1_100, 0,
-                Fades::NONE), 0);
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 1_100, 1_100, 0,
-                Fades::NONE), 0);
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, [99].as_ptr(), 1_100, 1_200, 0,
-                Fades::NONE), 0);
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 1_100, 1_200, 0,
-                Fades::new(10, 0)), 1);
+            play(slot, 1_000, 1_000, 1_100..1_200, Fades::new(10, 0));
 
             let mut frame = 0;
             assert_eq!(bt_preview_slot_position(slot, &mut frame), 1);
@@ -295,13 +242,9 @@ mod tests {
 
     #[test]
     fn a_stopped_slot_falls_silent_and_another_rate_renders_silence() {
-        let slot = bt_preview_slot_new();
-        let source = snapshot(0, 48_000);
-        let snapshots = [&source as *const Snapshot];
-        let routes = [MERGED];
+        let slot = bt_preview_slot_new_local();
         unsafe {
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 0, 48_000, 0,
-                Fades::NONE), 1);
+            play(slot, 0, 48_000, 0..48_000, Fades::NONE);
             let mut buffer = [9.0f32; 128];
             assert_eq!(bt_preview_slot_render(slot, buffer.as_mut_ptr(), ptr::null_mut(), 128, 44_100), 0);
             assert!(buffer.iter().all(|&sample| sample == 0.0));
@@ -311,8 +254,7 @@ mod tests {
             assert_eq!(bt_preview_slot_reap(slot), 0);
 
             // One that plays falls silent over a few milliseconds.
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 0, 48_000, 0,
-                Fades::NONE), 1);
+            play(slot, 0, 48_000, 0..48_000, Fades::NONE);
             assert!(bt_preview_slot_render(slot, buffer.as_mut_ptr(), ptr::null_mut(), 128, 48_000) > 0);
             bt_preview_slot_stop(slot);
             assert_eq!(bt_preview_slot_position(slot, ptr::null_mut()), 2);
@@ -328,13 +270,9 @@ mod tests {
 
     #[test]
     fn fades_change_while_playing_and_drag_and_fit_as_in_core() {
-        let slot = bt_preview_slot_new();
-        let source = snapshot(0, 100);
-        let snapshots = [&source as *const Snapshot];
-        let routes = [MERGED];
+        let slot = bt_preview_slot_new_local();
         unsafe {
-            assert_eq!(bt_preview_slot_play(slot, snapshots.as_ptr(), 1, routes.as_ptr(), 0, 100, 0,
-                Fades::NONE), 1);
+            play(slot, 0, 100, 0..100, Fades::NONE);
             bt_preview_slot_set_fades(slot, Fades::new(0, 50));
             let mut buffer = [0.0f32; 100];
             bt_preview_slot_render(slot, buffer.as_mut_ptr(), ptr::null_mut(), 100, 48_000);

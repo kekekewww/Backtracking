@@ -56,7 +56,7 @@ impl Preview {
         if lanes.is_empty() {
             return None;
         }
-        let mut sources = Vec::new();
+        let mut tracks = Vec::new();
         let mut wide = Vec::new();
         for (lane_index, lane) in lanes.iter().enumerate() {
             let width = lane.track.channels();
@@ -81,13 +81,13 @@ impl Preview {
                     _ => return None,
                 }
             };
-            sources.push((Source::Track(lane.track.clone()), placement));
+            tracks.push((lane.track.clone(), placement));
         }
         let wide = (!wide.is_empty()).then(|| WideRender {
             active: AtomicBool::new(false),
             lanes: UnsafeCell::new(wide),
         });
-        Self::prepared(sources, wide, frames, fades)
+        Self::prepared(tracks, wide, frames, fades)
     }
 }
 
@@ -212,9 +212,9 @@ impl WideLane {
         })
     }
 
-    pub(super) fn read(&mut self, source: &Source, first: u64, frames: usize) {
-        let input = &mut self.input[..frames * source.channels()];
-        if !source.read_frames(first, input) {
+    pub(super) fn read(&mut self, track: &FrozenTrack, first: u64, frames: usize) {
+        let input = &mut self.input[..frames * track.channels()];
+        if !track.read_frames(first, input) {
             input.fill(0.);
         }
     }
@@ -223,9 +223,9 @@ impl WideLane {
         &self.input[offset * width..(offset + 1) * width]
     }
 
-    pub(super) fn mix(&mut self, source: &Source, first: u64, mixed: &mut [[f32; 2]]) {
-        self.read(source, first, mixed.len());
-        let width = source.channels();
+    pub(super) fn mix(&mut self, track: &FrozenTrack, first: u64, mixed: &mut [[f32; 2]]) {
+        self.read(track, first, mixed.len());
+        let width = track.channels();
         let input = &mut self.input[..mixed.len() * width];
         let group = self.range.len();
         if group != width {

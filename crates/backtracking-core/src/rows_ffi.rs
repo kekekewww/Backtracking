@@ -3,12 +3,12 @@
 
 use std::borrow::Cow;
 use std::ffi::{c_char, CStr, CString};
+use std::path::{Path, PathBuf};
 use std::{ptr, slice};
 
 use crate::rows::{
     group_of_pair, shown_index, Clip, ClipFiles, ClipLane, LaneGroup, LaneRow, RowChoice,
 };
-use crate::track_ffi::{encode_export_paths, export_directory};
 use crate::waveform::{PairGroup, PairSide, SpectrumRow, SPECTRUM_BANDS};
 use crate::wide_export::WideExportMode;
 use crate::{
@@ -331,6 +331,28 @@ unsafe extern "C" fn bt_export_bit_depths(bits: *mut u32, capacity: usize) -> us
     copy_list(&every, bits, capacity)
 }
 
+unsafe fn folder<'a>(directory: *const c_char) -> Option<&'a Path> {
+    if directory.is_null() {
+        return None;
+    }
+    let directory = CStr::from_ptr(directory).to_str().ok()?;
+    (!directory.is_empty()).then(|| Path::new(directory))
+}
+
+/// The paths as C reads them. Without the files when one of them cannot be told to C.
+fn for_c(paths: Vec<PathBuf>) -> Option<Vec<CString>> {
+    let told: Option<_> = paths
+        .iter()
+        .map(|path| CString::new(path.to_str()?).ok())
+        .collect();
+    if told.is_none() {
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    told
+}
+
 #[no_mangle]
 unsafe extern "C" fn bt_clip_write(
     clip: *const BtClip,
@@ -341,7 +363,7 @@ unsafe extern "C" fn bt_clip_write(
     error_out: *mut *mut c_char,
 ) -> *mut BtClipFiles {
     let write = || -> Result<BtClipFiles, String> {
-        let output = export_directory(directory).ok_or("Invalid export folder")?;
+        let output = folder(directory).ok_or("Invalid export folder")?;
         let sample_format =
             WavSampleFormat::from_bits_per_sample(bits_per_sample).ok_or("Invalid WAV encoding")?;
         let wide_mode = match wide_mode {
@@ -362,7 +384,7 @@ unsafe extern "C" fn bt_clip_write(
         } = with_clip(clip, |clip| clip.write(output, profile, wide_mode))?
             .map_err(|error| error.to_string())?;
         Ok(BtClipFiles {
-            paths: encode_export_paths(paths).ok_or("Export path is not valid UTF-8")?,
+            paths: for_c(paths).ok_or("Export path is not valid UTF-8")?,
             lanes,
             objects_in_mono,
         })
@@ -424,7 +446,6 @@ unsafe extern "C" fn bt_clip_files_free(files: *mut BtClipFiles) {
 mod tests {
     use super::*;
     use crate::{Capture, DurationChoice, Position, PositionKey, PositionTrack};
-    use std::path::Path;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A lane of one channel, one of two, and one of three speakers and two objects. Channel
