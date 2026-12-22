@@ -116,7 +116,8 @@ fn main() {
 #[cfg(target_os = "windows")]
 fn start_addons(data_root: std::path::PathBuf, primary: bool) -> addons::AddonManager {
     let manager = if primary {
-        addons::AddonManager::new(data_root, env!("CARGO_PKG_VERSION"))
+        let language = backtracking_ui::text::Language::current();
+        addons::AddonManager::new(data_root, env!("CARGO_PKG_VERSION"), language.tag())
     } else {
         addons::AddonManager::connect_existing(data_root)
     };

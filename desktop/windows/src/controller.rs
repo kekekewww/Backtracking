@@ -2736,6 +2736,7 @@ mod tests {
                 actions: Vec::new(),
                 control_allowed: false,
                 control_asked: false,
+                log: None,
                 sources: vec![Source {
                     id: "main".into(),
                     name: "Six channels".into(),

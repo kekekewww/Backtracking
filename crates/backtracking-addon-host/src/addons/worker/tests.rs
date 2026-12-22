@@ -10,16 +10,17 @@ use serde_json::{Value, json};
 use super::super::bridge::Bridge;
 use super::super::preferences::SavedAddon;
 use super::super::testing::{
-    TestDir, child, control_package, info, link, test_package, write_folder,
+    ADDON_SAID, TestDir, child, control_package, info, link, log_lines, test_package,
+    write_failing, write_folder,
 };
-use super::super::{AddonHandle, AddonManager};
+use super::super::{AddonHandle, AddonManager, VersionChange};
 use super::*;
 
 const CONTROL_ID: &str = "com.example.control";
 const WAIT: Duration = Duration::from_secs(5);
 
 fn worker(root: &Path) -> Worker {
-    let host = Host::bind("test").unwrap();
+    let host = Host::bind("test", "en").unwrap();
     Worker::new(root.to_owned(), host, Arc::new(Shared::default())).unwrap()
 }
 
@@ -76,6 +77,7 @@ fn runtime(connection: Option<Connection>, run: u64) -> Runtime {
         restart_after_stop: false,
         run,
         control: PendingControls::default(),
+        log: None,
     }
 }
 
@@ -87,7 +89,12 @@ fn connected(worker: &mut Worker, capabilities: Vec<Capability>) -> (String, Cli
     let token = random_token().unwrap();
     worker
         .host
-        .expect_addon(&id, &token, BTreeMap::new())
+        .expect_addon(
+            &id,
+            &token,
+            BTreeMap::new(),
+            &info.manifest.as_ref().unwrap().capabilities,
+        )
         .unwrap();
     let port = worker.host.port();
     let data = worker.root.clone();
@@ -546,6 +553,147 @@ fn hello_deadline_uses_process_launch_and_accepts_only_before_ten_seconds() {
     assert!(!hello_expired(now, now + HELLO_TIMEOUT, true));
 }
 
+#[test]
+fn an_addon_that_is_late_with_its_hello_gets_two_more_starts() {
+    let dir = TestDir::new();
+    let mut worker = worker(&dir.0);
+    for (earlier, again, then) in [
+        (0, true, AddonState::Stopped),
+        (1, true, AddonState::Stopped),
+        (2, false, AddonState::NotResponding),
+    ] {
+        let mut run = runtime(None, 1);
+        run.started = Instant::now().checked_sub(HELLO_TIMEOUT).unwrap();
+        run.log = Some(Log::open(&dir.0, "com.example.test", true).unwrap());
+        let id = add(&mut worker, info(Vec::new()), Some(run));
+        let entry = worker.entries.get_mut(&id).unwrap();
+        entry.restarts.exits.extend(vec![Instant::now(); earlier]);
+        worker.poll();
+        let entry = &worker.entries[&id];
+        assert_eq!(entry.info.state, AddonState::Stopping);
+        let run = entry.runtime.as_ref().unwrap();
+        assert_eq!(run.restart_after_stop, again);
+        assert_eq!(run.stop.as_ref().unwrap().1, then);
+        assert_eq!(
+            log_lines(Path::new(entry.info.log.as_ref().unwrap())),
+            ["--- It did not connect and send hello within 10 seconds"]
+        );
+    }
+}
+
+#[test]
+fn a_new_language_reaches_running_addons_and_those_that_connect_later() {
+    let dir = TestDir::new();
+    let mut worker = worker(&dir.0);
+    let (_, mut client) = connected(&mut worker, Vec::new());
+    assert_eq!(client.language(), "en");
+    worker.command(Command::Language("zh-Hant".into()));
+    assert_eq!(
+        next_message(&mut worker, &mut client),
+        json!({"type": "language", "language": "zh-Hant"})
+    );
+    assert_eq!(client.language(), "zh-Hant");
+    let (_, client) = connected(&mut worker, Vec::new());
+    assert_eq!(client.language(), "zh-Hant");
+}
+
+// The log.
+
+#[test]
+fn a_failing_addon_leaves_a_log_until_it_is_removed() {
+    let dir = TestDir::new();
+    let id = "com.example.test";
+    write_failing(&dir.0, id);
+    let manager = started(&dir);
+    let handle = manager.handle();
+    wait_until("the add-on", || handle.snapshot().addon(id).is_some());
+    let info = || handle.snapshot().addon(id).unwrap().clone();
+    assert_eq!(info().log, None);
+    answer(handle.set_enabled(id, true)).unwrap();
+    wait_until("the third exit", || {
+        matches!(info().state, AddonState::Failed(_))
+    });
+    let path = PathBuf::from(info().log.unwrap());
+    let lines = log_lines(&path);
+    let count = |start: &str| lines.iter().filter(|line| line.starts_with(start)).count();
+    for line in [
+        "--- Started Test 1, process ",
+        ADDON_SAID[0],
+        ADDON_SAID[1],
+        "--- Ended with exit code 7",
+    ] {
+        assert_eq!(count(line), 3, "{line}: {lines:#?}");
+    }
+    answer(handle.remove(id, false)).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_log_says_why_the_host_ended_an_addon() {
+    let dir = TestDir::new();
+    let mut worker = worker(&dir.0);
+    let (id, mut client) = connected(&mut worker, Vec::new());
+    let entry = worker.entries.get_mut(&id).unwrap();
+    entry.runtime.as_mut().unwrap().log = Some(Log::open(&dir.0, &id, true).unwrap());
+    let hello =
+        br#"{"type":"hello","contract":1,"token":"a","id":"com.example.test","version":"1"}"#;
+    client.send(&decode_addon(hello).unwrap()).unwrap();
+    wait_until("the log", || {
+        worker.poll();
+        worker.entries[&id].info.log.is_some()
+    });
+    let path = worker.entries[&id].info.log.as_ref().unwrap();
+    let lines = log_lines(Path::new(path));
+    assert_eq!(
+        lines[0],
+        "--- It sent an invalid message (hello may only be sent once)"
+    );
+}
+
+#[test]
+fn a_refused_connection_is_in_the_log_of_the_addon_that_waits() {
+    let dir = TestDir::new();
+    let mut worker = worker(&dir.0);
+    let mut waiting = |id: &str| {
+        let mut info = info(Vec::new());
+        info.id = id.into();
+        let mut run = runtime(None, 1);
+        run.log = Some(Log::open(&dir.0, id, true).unwrap());
+        add(&mut worker, info, Some(run))
+    };
+    let (id, other) = (waiting("com.example.test"), waiting("com.example.other"));
+    let token = random_token().unwrap();
+    worker
+        .host
+        .expect_addon(&id, &token, BTreeMap::new(), &[])
+        .unwrap();
+    let (port, data, client_id) = (worker.host.port(), dir.0.clone(), id.clone());
+    let client = thread::spawn(move || {
+        Client::connect(port, "another", data, &client_id, "1", WAIT)
+            .err()
+            .unwrap()
+    });
+    wait_until("the refusal", || {
+        worker.poll();
+        client.is_finished()
+    });
+    client.join().unwrap();
+    let path = worker.entries[&id].info.log.as_ref().unwrap();
+    let lines = log_lines(Path::new(path));
+    assert!(
+        matches!(&lines[..], [line] if line.starts_with("--- Refused a connection: ")),
+        "{lines:?}"
+    );
+    assert_eq!(worker.entries[&other].info.log, None);
+    // One that does not say which add-on it is can come from each that waits.
+    worker.refused(None, "no hello");
+    let path = worker.entries[&other].info.log.as_ref().unwrap();
+    assert_eq!(
+        log_lines(Path::new(path)),
+        ["--- Refused a connection: no hello"]
+    );
+}
+
 // Control of Backtracking.
 
 fn send_control(worker: &mut Worker, id: &str, line: &str) {
@@ -699,7 +847,7 @@ fn wait_for_grant(manager: &AddonManager, wanted: Option<bool>) {
 }
 
 fn started(dir: &TestDir) -> AddonManager {
-    AddonManager::new(dir.0.clone(), "test").unwrap()
+    AddonManager::new(dir.0.clone(), "test", "en").unwrap()
 }
 
 #[test]
@@ -895,7 +1043,9 @@ fn primary_startup_cleans_stale_files_but_a_second_manager_cannot_clean() {
     assert!(!lock.exists() && !private.exists());
     let stage = dir.0.join("addons/.com.example.test.install-1-1");
     fs::create_dir(&stage).unwrap();
-    let refusal = AddonManager::new(dir.0.clone(), "test").err().unwrap();
+    let refusal = AddonManager::new(dir.0.clone(), "test", "en")
+        .err()
+        .unwrap();
     assert!(refusal.text().contains("Another Backtracking"), "{refusal}");
     assert!(stage.exists());
     drop(manager);
@@ -939,10 +1089,12 @@ fn reviewed_package_installs_and_cancelled_reviews_leave_no_private_copies() {
     in_both_windows(|dir, handle| {
         let id = "com.example.original";
         let original = test_package(&dir.0, id, "original");
+        let change = || answer(handle.inspect(original.clone())).unwrap().change;
         for _ in 0..3 {
-            answer(handle.inspect(original.clone())).unwrap();
+            assert_eq!(change(), None);
         }
         assert_eq!(reviewed_install(&handle, &original).manifest.id, id);
+        assert_eq!(change(), Some(VersionChange::Same));
         let program = dir.0.join("addons").join(id).join("test.exe");
         assert_eq!(fs::read_to_string(program).unwrap(), "1");
     });

@@ -26,15 +26,18 @@ fn output(value: Value) -> *mut c_char {
 pub unsafe extern "C" fn bt_addon_host_new(
     root: *const c_char,
     version: *const c_char,
+    language: *const c_char,
     role: u32,
 ) -> *mut BtAddonHost {
-    let (Some(root), Some(version)) = (unsafe { input(root) }, unsafe { input(version) }) else {
+    let [Some(root), Some(version), Some(language)] =
+        [root, version, language].map(|text| unsafe { input(text) })
+    else {
         return std::ptr::null_mut();
     };
     if role > 1 || !Path::new(root).is_absolute() || version.is_empty() {
         return std::ptr::null_mut();
     }
-    BtAddonHost::new(root.into(), version.into(), role)
+    BtAddonHost::new(root.into(), version.into(), language.into(), role)
         .map_or(std::ptr::null_mut(), |h| Box::into_raw(Box::new(h)))
 }
 #[unsafe(no_mangle)]

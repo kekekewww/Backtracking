@@ -304,9 +304,11 @@ struct AddonRecord: Codable, Equatable {
     let actions: [AddonAction]
     let control_allowed: Bool
     let control_asked: Bool
+    /// The file with what the add-on printed and what the host saw of it, once there is something to read.
+    var log: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, manifest, enabled, state, pid, message, sources, settings, actions, control_allowed, control_asked
+        case id, manifest, enabled, state, pid, message, sources, settings, actions, control_allowed, control_asked, log
         case reason = "reason_parts"
     }
 
@@ -450,6 +452,8 @@ struct AddonInspectResult: Codable, Equatable {
     let entry_count: Int
     let unpacked_size: UInt64
     let review_id: String
+    /// newer | same | older than the installed version; nil when there is none or nobody can tell.
+    let change: String?
 }
 
 // MARK: - Control Protocol Models (Pkg 17)
@@ -671,7 +675,9 @@ final class AddonHostClient {
         let role: UInt32 = primary ? UInt32(BT_ADDON_PRIMARY) : UInt32(BT_ADDON_SECONDARY)
         guard let ptr = dataRoot.withCString({ rootC in
             appVersion.withCString { verC in
-                bt_addon_host_new(rootC, verC, role)
+                AppLanguage.current.tag.withCString { langC in
+                    bt_addon_host_new(rootC, verC, langC, role)
+                }
             }
         }) else {
             return nil
@@ -1561,8 +1567,24 @@ struct ResolvedLook: Equatable {
 // MARK: - Formatting & Helpers
 
 enum AddonFormatting {
+    /// A file named like an add-on package, the folder of an add-on that is not packed, or the
+    /// `addon.json` in it (Rust `is_package`).
     static func isPackageURL(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == "btaddon"
+        if url.pathExtension.lowercased() == "btaddon" || url.lastPathComponent == "addon.json" { return true }
+        var isFolder: ObjCBool = false
+        let manifest = url.appendingPathComponent("addon.json").path
+        return FileManager.default.fileExists(atPath: manifest, isDirectory: &isFolder) && !isFolder.boolValue
+    }
+
+    /// What the user is asked about a package that was read; `change` is that to the installed version.
+    static func installQuestion(replacing: Bool, change: String?) -> String {
+        guard replacing else { return tr("Install this add-on?") }
+        switch change {
+        case "newer": return tr("Update this add-on?")
+        case "same": return tr("Install the same version again?")
+        case "older": return tr("Go back to an older version?")
+        default: return tr("Replace the installed version?")
+        }
     }
 
     static func linkIsOpenable(_ link: String) -> Bool {
@@ -1746,6 +1768,66 @@ extension AddonHostClient {
         guard refused == "附加元件尚未安裝", broken.hasPrefix("套件已損壞：無法讀取它的 addon.json："),
               unavailable.hasPrefix("附加元件的資料夾可能正由另一個 Backtracking 使用（") else {
             throw MessageError("Reasons in Traditional Chinese: \(refused ?? "none"), \(broken), \(unavailable)")
+        }
+    }
+
+    /// An add-on that is not packed installs from its folder, and what is read later is compared
+    /// with the version that is installed.
+    static func verifyUnpackedInstall() throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-unpacked-\(UUID().uuidString)")
+        let root = scratch.appendingPathComponent("root")
+        let folder = scratch.appendingPathComponent("work")
+        let manifest = folder.appendingPathComponent("addon.json")
+        let program = folder.appendingPathComponent("tone")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for url in [root, folder] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try Data("#!/bin/sh\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        func writeManifest(version: String) throws {
+            let run = ["program": "tone"]
+            let fields: [String: Any] = [
+                "contract": 1, "id": "com.example.unpacked", "name": "Unpacked", "version": version,
+                "author": "Verify", "description": "Verify", "capabilities": ["settings"],
+                "run": ["macos-aarch64": run, "macos-x86_64": run],
+            ]
+            try JSONSerialization.data(withJSONObject: fields).write(to: manifest)
+        }
+        guard let client = AddonHostClient(dataRoot: root.path, appVersion: "0.2.1", primary: true) else {
+            throw MessageError("AddonHostClient failed to start")
+        }
+        defer { client.shutdownAndFree() }
+        func pump(until done: () -> Bool) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !done() && ProcessInfo.processInfo.systemUptime < deadline {
+                client.pollSnapshot()
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        func inspect(_ url: URL) throws -> AddonInspectResult {
+            var answer: Result<AddonInspectResult, MessageError>?
+            client.inspect(path: url.path) { answer = $0 }
+            pump { answer != nil }
+            guard let result = answer else { throw MessageError("The add-on host did not read \(url.lastPathComponent)") }
+            return try result.get()
+        }
+        try writeManifest(version: "1.0")
+        let taken = [folder, manifest, program, scratch].map(AddonFormatting.isPackageURL)
+        let first = try inspect(folder)
+        var installed: Result<AddonPackageSummary, MessageError>?
+        client.install(path: folder.path, reviewID: first.review_id) { installed = $0 }
+        pump { installed != nil }
+        guard let answer = installed else { throw MessageError("The add-on host did not install the folder") }
+        let version = try answer.get().manifest.version
+        var changes = [first.change]
+        for next in ["1.0", "1.1", "0.9"] {
+            try writeManifest(version: next)
+            changes.append(try inspect(manifest).change)
+        }
+        let expected: [String?] = [nil, "same", "newer", "older"]
+        guard taken == [true, true, false, false], version == "1.0", changes == expected else {
+            throw MessageError("Add-on from a folder: taken \(taken), installed \(version), changes \(changes)")
         }
     }
 

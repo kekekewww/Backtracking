@@ -63,13 +63,15 @@ Backtracking.
 2. On the **Add-ons** page, switch on **Let this add-on control Backtracking** under
    Backtracking Agent.
 
-The card then says `MCP server running at http://127.0.0.1:47615/mcp` and has these buttons:
+The card then says `MCP server running at http://127.0.0.1:47615/mcp` and has these buttons. It is
+in Traditional Chinese when Backtracking's windows are.
 
 - **Copy Claude Code command** copies `claude mcp add backtracking -- "<program>" --stdio`.
 - **Copy Claude Desktop entry** copies an `mcpServers` entry that starts `--stdio`.
 - **Show connection details** shows the HTTP address and the token for 2 minutes.
 - **Copy HTTP command with token** copies a Claude Code command for the HTTP address, with the
-  token in an `Authorization` header. Keep it private.
+  token in an `Authorization` header. Keep it private. Windows leaves it out of its clipboard
+  history.
 - **New token** makes a new token. HTTP clients given the old one stop working; `--stdio`
   clients pick up the new one by themselves.
 

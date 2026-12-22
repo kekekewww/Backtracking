@@ -103,6 +103,7 @@ pub(crate) fn dispatch(h: &AddonHandle, request: Request) -> Result<Pending> {
                         .map(|n| format!("{n:02x}"))
                         .collect::<String>()
                 );
+                v["change"] = json!(inspection.change);
                 v
             }));
         }

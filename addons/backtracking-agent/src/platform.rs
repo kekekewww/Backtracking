@@ -87,15 +87,17 @@ fn create_private(path: &Path) -> io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Puts `text` on the clipboard.
+/// With this on the clipboard, Windows keeps what is there out of its history and off the user's
+/// other devices.
 #[cfg(windows)]
-pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::GlobalFree;
+const NOT_KEPT: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("ExcludeClipboardContentFromMonitorProcessing");
+
+/// Puts `text` on the clipboard. A `secret` stays there only until something else is copied.
+#[cfg(windows)]
+pub fn copy_to_clipboard(text: &str, secret: bool) -> io::Result<()> {
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
-    use windows_sys::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
@@ -114,29 +116,15 @@ pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let result = (|| {
-        // SAFETY: the clipboard is open; the memory is handed to it on success.
+        // SAFETY: the clipboard is open here.
         unsafe {
             if EmptyClipboard() == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
-            if memory.is_null() {
-                return Err(io::Error::last_os_error());
+            if secret {
+                put_on_clipboard(RegisterClipboardFormatW(NOT_KEPT), &[0])?;
             }
-            let target = GlobalLock(memory).cast::<u16>();
-            if target.is_null() {
-                let error = io::Error::last_os_error();
-                GlobalFree(memory);
-                return Err(error);
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), target, wide.len());
-            GlobalUnlock(memory);
-            if SetClipboardData(u32::from(CF_UNICODETEXT), memory).is_null() {
-                let error = io::Error::last_os_error();
-                GlobalFree(memory);
-                return Err(error);
-            }
-            Ok(())
+            put_on_clipboard(u32::from(CF_UNICODETEXT), &wide)
         }
     })();
     // SAFETY: opened above.
@@ -144,8 +132,37 @@ pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
     result
 }
 
+/// # Safety
+///
+/// The clipboard has to be open.
+#[cfg(windows)]
+unsafe fn put_on_clipboard(format: u32, data: &[u16]) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::SetClipboardData;
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    let memory = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
+    if memory.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let target = GlobalLock(memory).cast::<u16>();
+    if !target.is_null() {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+        GlobalUnlock(memory);
+        // The clipboard owns the memory from here on.
+        if !SetClipboardData(format, memory).is_null() {
+            return Ok(());
+        }
+    }
+    let error = io::Error::last_os_error();
+    GlobalFree(memory);
+    Err(error)
+}
+
 #[cfg(target_os = "macos")]
-pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
+pub fn copy_to_clipboard(text: &str, _secret: bool) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let mut child = Command::new("/usr/bin/pbcopy")
         .env("LC_CTYPE", "UTF-8")
@@ -162,7 +179,7 @@ pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn copy_to_clipboard(_text: &str) -> io::Result<()> {
+pub fn copy_to_clipboard(_text: &str, _secret: bool) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "copying is only offered on Windows",
@@ -291,8 +308,49 @@ mod windows {
 mod tests {
     use super::*;
 
+    /// One test starts a program, which must not happen while the other one has moved this
+    /// process away from the user's desktop.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(windows)]
+    #[test]
+    fn a_secret_is_kept_out_of_the_clipboard_history() {
+        use windows_sys::Win32::System::DataExchange::{
+            IsClipboardFormatAvailable, RegisterClipboardFormatW,
+        };
+        use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CloseWindowStation, CreateWindowStationW, GetProcessWindowStation,
+            SetProcessWindowStation,
+        };
+        const ALL_ACCESS: u32 = 0x37f;
+        let _one = ONE_AT_A_TIME.lock().unwrap();
+        // Each window station has a clipboard of its own, so that of the user stays as it is.
+        // SAFETY: plain calls; the station is closed once the process has left it.
+        unsafe {
+            let own = GetProcessWindowStation();
+            let station = CreateWindowStationW(std::ptr::null(), 0, ALL_ACCESS, std::ptr::null());
+            assert!(!station.is_null(), "{}", io::Error::last_os_error());
+            assert_ne!(SetProcessWindowStation(station), 0);
+            let copied = [true, false].map(|secret| {
+                let result = copy_to_clipboard("text", secret);
+                let has = |format| IsClipboardFormatAvailable(format) != 0;
+                let marked = has(RegisterClipboardFormatW(NOT_KEPT));
+                (result, has(u32::from(CF_UNICODETEXT)), marked)
+            });
+            assert_ne!(SetProcessWindowStation(own), 0);
+            CloseWindowStation(station);
+            for ((result, text, marked), secret) in copied.into_iter().zip([true, false]) {
+                result.unwrap();
+                assert!(text);
+                assert_eq!(marked, secret);
+            }
+        }
+    }
+
     #[test]
     fn a_private_file_is_written_whole_and_replaces_the_old_one() {
+        let _one = ONE_AT_A_TIME.lock().unwrap();
         let folder = std::env::temp_dir().join(format!("agent-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();

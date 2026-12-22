@@ -36,7 +36,7 @@ Windows 上請把要取樣的程式輸出到預設播放裝置。若 DAW 使用 
 - **macOS 桌面版**。下次啟動時套用。也可以在「系統設定 → 一般 → 語言與地區」為 Backtracking 指定語言，兩處是同一個設定。
 - **macOS 上的插件**。使用自己的設定，選擇後立即套用。
 
-檔名一律使用英文。附加元件的名稱、設定與訊息由附加元件決定使用哪種語言。
+檔名一律使用英文。附加元件的名稱、設定與訊息由附加元件決定使用哪種語言；Backtracking 會告訴它目前的介面語言。
 
 ### 保留安靜片段
 
@@ -274,9 +274,9 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 附加元件（add-on）是獨立的程式，Backtracking 會啟動它並擷取它送出的音訊。附加元件可以提供新的音訊來源、開啟檔案、提供外觀或控制，並有自己的設定與按鈕。附加元件檔案的副檔名是 `.btaddon`。Windows 與 macOS 桌面版支援附加元件，VST3／CLAP 插件尚未支援。
 
-**安裝。** 把 `.btaddon` 檔拖到 Backtracking 視窗，或在「選項」的 **附加元件／Add-ons** 頁按 **從檔案安裝…／Install from file…**。Backtracking 先顯示確認畫面：名稱、版本、作者、它會執行的程式、解壓後的大小，以及它要求的功能。按 **安裝／Install** 之前不會寫入任何東西。附加元件是以你的權限執行的程式，沒有沙箱，請只安裝你信任的附加元件。裝好後它會立刻啟動，之後每次開啟 Backtracking 也會啟動。
+**安裝。** 把 `.btaddon` 檔拖到 Backtracking 視窗，或在「選項」的 **附加元件／Add-ons** 頁按 **從檔案安裝…／Install from file…**。Backtracking 先顯示確認畫面：名稱、版本、作者、它會執行的程式、解壓後的大小，以及它要求的功能。按 **安裝／Install** 之前不會寫入任何東西。附加元件是以你的權限執行的程式，沒有沙箱，請只安裝你信任的附加元件。裝好後它會立刻啟動，之後每次開啟 Backtracking 也會啟動。如果已經裝了同一個附加元件，畫面會說明這是更新、相同版本還是較舊的版本；它的設定和資料都會保留。在 macOS 也可以從 Finder 直接開啟 `.btaddon` 檔。
 
-**管理。** **附加元件／Add-ons** 頁列出每個附加元件的狀態、最新訊息、設定與按鈕。取消勾選 **啟用／Enabled** 可停用。**移除…／Remove…** 會移除程式，並可選擇一併刪除它保存的資料。Windows 裝在 `%LOCALAPPDATA%\Backtracking\addons`（資料在 `%LOCALAPPDATA%\Backtracking\addon-data`）；macOS 裝在 `~/Library/Application Support/Backtracking/addons`（資料在 `~/Library/Application Support/Backtracking/addon-data`）。
+**管理。** **附加元件／Add-ons** 頁列出每個附加元件的狀態、最新訊息、設定與按鈕。取消勾選 **啟用／Enabled** 可停用。附加元件無法執行或印出訊息時，會多一個 **開啟記錄／Open log** 按鈕，裡面有它印出的內容和結束的原因，回報問題時可以附上。**移除…／Remove…** 會移除程式和記錄，並可選擇一併刪除它保存的資料。Windows 裝在 `%LOCALAPPDATA%\Backtracking\addons`（資料在 `%LOCALAPPDATA%\Backtracking\addon-data`）；macOS 裝在 `~/Library/Application Support/Backtracking/addons`（資料在 `~/Library/Application Support/Backtracking/addon-data`）。
 
 **使用附加元件的來源。** 附加元件提供的來源會出現在「選項」的 **來源／Sources** 頁的 **音訊來源／Audio source** 清單。選了這種來源後：
 
@@ -286,7 +286,7 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 **使用附加元件的外觀。** 具有 `appearance` 功能的附加元件可以為視窗提供一套外觀：波形、選區、背景、外框、旗標等的顏色，以及外框寬度、圓角和波形線條的粗細。外觀預設不會套用：到「選項」的 **外觀／Appearance** 頁，在 **附加元件的外觀／Look from add-on** 選擇一個正在提供外觀的執行中附加元件。一次只會套用一個外觀，選 **無／None** 即恢復 Backtracking 自己的外觀。這個選擇會被保存；若該附加元件沒有執行或目前沒有提供外觀，視窗會使用自己的外觀，這一列也會註明它目前沒有提供外觀，等它再次提供時就會自動套用。外觀只會改變視窗的樣子：擷取、選取、匯出、檔案、快速鍵、版面（外框寬度除外）、文字，以及錄音、等待、暫停與錯誤的標記都維持原樣。外觀啟用期間，它的外框寬度會取代你設定的寬度（視窗大小不變，波形區域隨之調整），但你自己選的外框顏色仍優先於外觀的外框顏色，背景透明度也仍依你的設定。若某個值會讓波形、選區、旗標、播放線、聲道名稱或擷取狀態標記難以看清，Backtracking 會忽略那個值，改用自己的。
 
-想自己寫附加元件，請看 [`ADDON_CONTRACT.md`](ADDON_CONTRACT.md)。
+想自己寫附加元件，請看 [`ADDON_CONTRACT.md`](ADDON_CONTRACT.md)。試用時不必先打包，把附加元件的資料夾拖到 Backtracking 視窗就能安裝。
 
 ### 讓附加元件控制 Backtracking（桌面版）
 
@@ -294,7 +294,7 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 - 預設不允許。在「選項」的 **附加元件／Add-ons** 頁，這種附加元件會多一個勾選框 **允許此附加元件控制 Backtracking（開始與暫停錄音、選取、儲存檔案、變更來源）／Let this add-on control Backtracking (start and pause recording, select, save files, change sources)**。未勾選時，它的每個要求都會被拒絕；若它曾經要求過，勾選框下方會註明 **它要求控制 Backtracking，已被拒絕／It asked to control Backtracking and was refused**。安裝確認畫面也會列出這項功能。
 - 允許後，它可以讀取 Backtracking 目前的狀態（是否在擷取、各來源、保留的長度、選區、目前顯示的範圍、存檔資料夾），開始、暫停與清除擷取，框選一段、選擇分開編輯的列、縮放，把選區存成 WAV 檔，試聽選區，以及新增或移除來源。
-- 存檔等同把選區拖出視窗：寫出的檔案和 **儲存快照／Save snapshot** 對同一個選區寫出的相同，附加元件會收到每個檔案的路徑、來源字母、聲道數、取樣率與長度。
+- 存檔等同把選區拖出視窗：寫出的檔案和 **儲存快照／Save snapshot** 對同一個選區寫出的相同，附加元件會收到每個檔案的路徑、來源字母、聲道數、取樣率與長度。它可以指定其他資料夾；在 Windows 上必須是磁碟機代號的路徑，不能是網路位置（`\\伺服器\共用`），除非位於你自己的存檔資料夾內。
 - 新增或移除來源和在 **來源／Sources** 頁操作一樣，會重新開始記錄歷史，原本保留的音訊會消失。需要的部分請先存檔。
 - 附加元件動手時，狀態列會註明是誰做的，例如 **已開始擷取・由 Example control 操作／Capture started · by Example control**；它框選的選區顯示為 **選區・由 Example control 操作／Selection · by Example control**。
 - 你正在拖曳、拖出或存檔時，附加元件的要求會被告知「忙碌中」，不會打斷你。
@@ -307,12 +307,12 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 1. 像其他附加元件一樣安裝 `backtracking-agent.btaddon`。
 2. 在 **附加元件／Add-ons** 頁勾選 Backtracking Agent 的 **允許此附加元件控制 Backtracking／Let this add-on control Backtracking**。勾選之前，用戶端可以連上，但每個要求都會被拒絕，附加元件的區塊也會這樣註明。
-3. 按 **Copy Claude Code command**，在終端機執行複製的指令；或按 **Copy Claude Desktop entry**，把它加進 Claude Desktop 的設定。兩者都會以 `--stdio` 啟動附加元件的程式，它會自己找到執行中的附加元件。
+3. 按 **複製 Claude Code 指令／Copy Claude Code command**，在終端機執行複製的指令；或按 **複製 Claude Desktop 設定／Copy Claude Desktop entry**，把它加進 Claude Desktop 的設定。兩者都會以 `--stdio` 啟動附加元件的程式，它會自己找到執行中的附加元件。
 
 - 用戶端操作時，Backtracking 必須開著，而且這個附加元件要啟用。否則用戶端會立刻收到說明。
-- 附加元件只在這台電腦上（`127.0.0.1`）服務，而且要有它的權杖（token）。以 `--stdio` 啟動的用戶端會自己讀取權杖；需要 `http://` 位址的用戶端，可按 **Show connection details** 顯示權杖 2 分鐘，按 **New token** 可換一個新的。
+- 附加元件只在這台電腦上（`127.0.0.1`）服務，而且要有它的權杖（token）。以 `--stdio` 啟動的用戶端會自己讀取權杖；需要 `http://` 位址的用戶端，可按 **顯示連線資訊／Show connection details** 顯示權杖 2 分鐘，按 **產生新權杖／New token** 可換一個新的。
 - 透過用戶端新增或移除來源，和上述一樣會重新開始記錄歷史。用戶端做的每件事，狀態列都會註明 **・由 Backtracking Agent 操作／· by Backtracking Agent**。
-- 附加元件區塊的文字只有英文。
+- 附加元件區塊的文字與 Backtracking 的介面語言相同。
 
 ### 多聲道來源
 
@@ -404,7 +404,7 @@ The windows come in English and Traditional Chinese. By default they follow the 
 - **macOS desktop app**. The new language is used from the next start. You can also choose a language for Backtracking under **System Settings → General → Language & Region**; it is the same setting.
 - **Plug-in on macOS**. It has its own setting, which applies at once.
 
-File names are always in English. An add-on decides itself what language its name, settings and messages are in.
+File names are always in English. An add-on decides itself what language its name, settings and messages are in; Backtracking tells it the language of the windows.
 
 ### Keep quiet sections
 
@@ -640,9 +640,9 @@ Enable **Export every file as mono** to export each WAV in mono. Stereo Merged a
 
 An add-on is a separate program that Backtracking starts and captures audio from. An add-on can provide new audio sources, open files, offer a look or control, and have its own settings and buttons. Add-on files end in `.btaddon`. Both the Windows and macOS desktop apps host add-ons; the VST3/CLAP plug-ins do not.
 
-**Install.** Drop a `.btaddon` file on a Backtracking window, or press **Install from file…** on the **Add-ons** page of Options. Backtracking first shows a confirmation: the name, version, author, the program it will run, its unpacked size, and what it asks for. Nothing is written before you press **Install**. An add-on is a program that runs with your own permissions and is not sandboxed, so install only add-ons you trust. Once installed it starts at once, and again each time Backtracking starts.
+**Install.** Drop a `.btaddon` file on a Backtracking window, or press **Install from file…** on the **Add-ons** page of Options. Backtracking first shows a confirmation: the name, version, author, the program it will run, its unpacked size, and what it asks for. Nothing is written before you press **Install**. An add-on is a program that runs with your own permissions and is not sandboxed, so install only add-ons you trust. Once installed it starts at once, and again each time Backtracking starts. If you have the add-on already, the confirmation says whether this is an update, the same version or an older one; its settings and data are kept. On macOS you can also open the `.btaddon` file from the Finder.
 
-**Manage.** The **Add-ons** page lists each add-on with its state, its latest message, its settings, and its buttons. Clear **Enabled** to turn one off. **Remove…** removes the program and offers to delete the data it saved as well. On Windows add-ons live in `%LOCALAPPDATA%\Backtracking\addons` and their data in `%LOCALAPPDATA%\Backtracking\addon-data`; on macOS they live in `~/Library/Application Support/Backtracking/addons` and `~/Library/Application Support/Backtracking/addon-data`.
+**Manage.** The **Add-ons** page lists each add-on with its state, its latest message, its settings, and its buttons. Clear **Enabled** to turn one off. When an add-on cannot run or has printed something, there is an **Open log** button. The log holds what it printed and why it ended, which helps when you report a problem. **Remove…** removes the program and its log and offers to delete the data it saved as well. On Windows add-ons live in `%LOCALAPPDATA%\Backtracking\addons` and their data in `%LOCALAPPDATA%\Backtracking\addon-data`; on macOS they live in `~/Library/Application Support/Backtracking/addons` and `~/Library/Application Support/Backtracking/addon-data`.
 
 **Use an add-on's source.** Sources that add-ons provide appear in the **Audio source** list on the **Sources** page of Options. With such a source selected:
 
@@ -652,7 +652,7 @@ An add-on is a separate program that Backtracking starts and captures audio from
 
 **Use an add-on's look.** An add-on with the `appearance` capability can offer a look for the window: colors for the waveform, the selection, the backgrounds, the border, the flags and more, and the border width, corner rounding and the thickness of the waveform's line. A look is off until you choose it: on the **Appearance** page of Options, pick a running add-on that offers one under **Look from add-on**. Only one look is on at a time, and **None** brings back Backtracking's own look. The choice is saved. When that add-on is not running or offers no look, the window shows its own look and the row says the add-on is not offering one right now; its look comes back when it does. A look changes only how the window looks: capture, selection, export, files, shortcuts, layout (other than the border width), text, and the recording, waiting, paused and error marks stay as they are. While a look is on, its border width replaces yours (the window keeps its size and the waveform area adjusts), but a border color you chose yourself still wins over the look's, and your background transparency still applies. Backtracking ignores any value that would make the waveform, the selection, the flags, the playhead, channel names or the capture status hard to see, and uses its own there instead.
 
-To write an add-on, see [`ADDON_CONTRACT.md`](ADDON_CONTRACT.md).
+To write an add-on, see [`ADDON_CONTRACT.md`](ADDON_CONTRACT.md). You need not pack it to try it: drop its folder on a Backtracking window.
 
 ### Let an add-on control Backtracking (desktop)
 
@@ -660,7 +660,7 @@ An add-on with the `control` capability can work Backtracking the way a person a
 
 - It is off until you allow it. On the **Add-ons** page of Options such an add-on has a check box, **Let this add-on control Backtracking (start and pause recording, select, save files, change sources)**. While it is clear, every request from the add-on is refused; when the add-on has asked, the line under the box says **It asked to control Backtracking and was refused**. The install confirmation lists the capability too.
 - Once allowed, it can read what Backtracking is doing (whether it is capturing, the sources, how much is held, the selection, what the window shows, the save folder), start, pause and clear capture, select a stretch, choose the rows to edit separately, zoom, save the selection as WAV files, play the selection, and add or remove sources.
-- Saving is the add-on's way to drag a clip out of the window: it writes the files **Save snapshot** writes for the same selection, and the add-on is told each file's path, lane letter, channel count, sample rate and length.
+- Saving is the add-on's way to drag a clip out of the window: it writes the files **Save snapshot** writes for the same selection, and the add-on is told each file's path, lane letter, channel count, sample rate and length. It can name another folder. On Windows that has to be on a drive letter: a network address (`\\server\share`) is refused unless it is in the folder you save to yourself.
 - Adding or removing a source starts a new history, as it does on the **Sources** page: the audio held until then is gone. Save what you want to keep first.
 - While an add-on acts, the status line says which one, for example **Capture started · by Example control**; a selection it made reads **Selection · by Example control**.
 - While you are dragging, dragging out or saving, its requests are told Backtracking is busy rather than interrupting you.
@@ -678,7 +678,7 @@ The **Backtracking Agent** add-on lets Claude Code, Claude Desktop or another MC
 - Backtracking must be running with the add-on on whenever the client works. If it is not, the client is told so at once.
 - The add-on serves the client only on this computer (`127.0.0.1`), and only with its token. Clients started with `--stdio` read the token themselves; **Show connection details** shows it for 2 minutes for clients that need the `http://` address, and **New token** replaces it.
 - Adding or removing a source through the client starts a new history, as above. The status line says **· by Backtracking Agent** for everything the client does.
-- The add-on's card is in English only.
+- The add-on's card is in the language of Backtracking's windows.
 
 ### Multichannel sources
 

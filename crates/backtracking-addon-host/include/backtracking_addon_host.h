@@ -7,9 +7,11 @@ extern "C" {
 #endif
 typedef struct BtAddonHost BtAddonHost;
 enum { BT_ADDON_PRIMARY = 0, BT_ADDON_SECONDARY = 1 };
-/* Strings are NUL-terminated UTF-8. NULL on invalid arguments.
+/* Strings are NUL-terminated UTF-8. NULL on invalid arguments. The add-ons are
+   told app_version and language, the tag of the app's own texts: "en", "zh-Hant".
    Startup is asynchronous; inspect snapshot.ready and snapshot.error. */
-BtAddonHost *bt_addon_host_new(const char *absolute_root, const char *app_version, uint32_t role);
+BtAddonHost *bt_addon_host_new(const char *absolute_root, const char *app_version, const char *language,
+                               uint32_t role);
 uint64_t bt_addon_host_generation(const BtAddonHost *host);
 char *bt_addon_host_snapshot(const BtAddonHost *host);
 char *bt_addon_host_command(const BtAddonHost *host, const char *command_json);

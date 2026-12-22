@@ -74,8 +74,8 @@ fn control_example_waits_for_consent_then_pauses_selects_saves_and_resumes() {
     fs::create_dir_all(&data).unwrap();
     let folder = data.join("out");
 
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon(&manifest.id, "control-test", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon(&manifest.id, "control-test", BTreeMap::new(), &manifest.capabilities)
         .unwrap();
     let mut child = ChildGuard(
         Command::new(executable)

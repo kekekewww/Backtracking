@@ -83,6 +83,7 @@ mod text;
 
 use addon_sources::AddonSources;
 use addons_page::{AddonsPage, PageRequest};
+use commands::Refusal;
 use hotkeys_page::HotkeysPage;
 use look::AddonLook;
 use spectrum::WaveformColors;
@@ -950,6 +951,29 @@ fn menu_entries(
 
 fn unusable_folder() -> io::Error {
     io::Error::other(tr("The folder's path cannot be stored."))
+}
+
+/// Opens a web address or a file with the program that Windows has for it.
+fn shell_open(target: &std::ffi::OsStr) -> io::Result<()> {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    use windows::core::{HSTRING, PCWSTR, w};
+    let target = HSTRING::from(target);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // It reports success with a value above 32.
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn folder_not_opened(error: &io::Error) -> String {
@@ -2307,6 +2331,7 @@ enum OptionsAction {
     SelectSnapshotFolder,
     OpenSnapshotFolder,
     PickAddonFile,
+    OpenLog(PathBuf),
     /// Choose a file for this add-on to open.
     OpenAddonFile(String),
     OpenLink(String),
@@ -5161,6 +5186,12 @@ impl Recorder {
             Some(OptionsAction::PickAddonFile) => self.pick_addon_file(frame),
             Some(OptionsAction::OpenAddonFile(id)) => self.pick_file_for_addon(frame, &id),
             Some(OptionsAction::OpenLink(link)) => self.open_link(&link),
+            Some(OptionsAction::OpenLog(path)) => {
+                if let Err(reason) = shell_open(path.as_os_str()) {
+                    self.message =
+                        tr_with("Could not open the log: {reason}", &[("reason", &reason)]);
+                }
+            }
             Some(OptionsAction::Hide) => self.hide_to_tray(ctx),
             Some(OptionsAction::Show) => self.show(ctx),
             Some(OptionsAction::Quit) => self.quit(ctx),
@@ -5513,6 +5544,9 @@ impl Recorder {
             ) {
                 self.language.language().make_current();
                 self.save_preference(Key::Language, self.language.preference());
+                if let Some(addons) = self.controller.addons() {
+                    addons.set_language(Language::current().tag());
+                }
                 // What it says is still in the language it was written in.
                 self.message.clear();
             }
@@ -6332,6 +6366,7 @@ impl Recorder {
         {
             PageRequest::PickFile => Some(OptionsAction::PickAddonFile),
             PageRequest::OpenLink(link) => Some(OptionsAction::OpenLink(link)),
+            PageRequest::OpenLog(path) => Some(OptionsAction::OpenLog(path)),
         }
     }
 
@@ -6351,6 +6386,10 @@ impl Recorder {
         let chosen = rfd::FileDialog::new()
             .set_title(language.tr("Install an add-on"))
             .add_filter(language.tr("Backtracking add-on"), &["btaddon"])
+            .add_filter(
+                language.tr("Add-on that is not packed (addon.json)"),
+                &["json"],
+            )
             .set_parent(frame)
             .pick_file();
         if let Some(path) = chosen {
@@ -6361,26 +6400,11 @@ impl Recorder {
 
     /// Opens an add-on's homepage in the default browser, only after the user clicked it.
     fn open_link(&mut self, link: &str) {
-        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        use windows::core::{HSTRING, PCWSTR, w};
         if !addons_page::link_is_openable(link) {
             return;
         }
-        let file = HSTRING::from(link);
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &file,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        // ShellExecute reports success with a value above 32.
-        if result.0 as isize <= 32 {
-            self.message =
-                tr_with("Could not open the link: {reason}", &[("reason", &io::Error::last_os_error().to_string())]);
+        if let Err(reason) = shell_open(link.as_ref()) {
+            self.message = tr_with("Could not open the link: {reason}", &[("reason", &reason)]);
         }
     }
 
@@ -6742,12 +6766,19 @@ impl Recorder {
     /// Queues the files of `saves` that `snapshot` has the audio for.
     fn save_frozen(&mut self, saves: Vec<SnapshotSpec>, snapshot: &EditSnapshot) {
         for spec in saves {
-            let by_user = spec.tag.is_none();
+            let tag = spec.tag;
             if let Some(clip) = spec.frozen_clip(snapshot) {
                 self.pending_snapshot_saves.push_back(clip);
             } else {
-                self.say_of_snapshot(by_user, selection_unavailable().into());
+                self.nothing_to_save(tag, selection_unavailable());
             }
+        }
+    }
+
+    fn nothing_to_save(&mut self, tag: Option<u64>, message: &str) {
+        self.say_of_snapshot(tag.is_none(), message.into());
+        if let Some(tag) = tag {
+            self.finish_control_save(tag, Err(Refusal::no_audio(message)));
         }
     }
 
@@ -6789,8 +6820,9 @@ impl Recorder {
                 self.save_frozen(read.saves, &snapshot);
                 self.retire(snapshot);
             } else {
-                let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
-                self.say_of_snapshot(by_user, tr("No audio captured yet.").into());
+                for spec in read.saves {
+                    self.nothing_to_save(spec.tag, tr("No audio captured yet."));
+                }
             }
         }
         if self
@@ -6823,7 +6855,7 @@ impl Recorder {
                 self.note_exported();
             }
             if let Some(tag) = tag {
-                let outcome = saved.ok_or_else(|| self.message.clone());
+                let outcome = saved.ok_or_else(|| Refusal::unable(self.message.clone()));
                 self.finish_control_save(tag, outcome);
             }
             // The log holds what the status line says, saved or not.

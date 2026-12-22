@@ -74,6 +74,16 @@ pub(in crate::addons) fn create_private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens the end of a file, or a new one for the user alone. Whatever else writes to the file,
+/// what is written here goes to its end.
+pub(in crate::addons) fn append_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .mode(0o600)
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
 /// Opens what may not be a file at all, without waiting for its other end.
 pub(in crate::addons) fn open_untrusted(path: &Path) -> io::Result<File> {
     OpenOptions::new()

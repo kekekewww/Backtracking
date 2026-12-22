@@ -38,7 +38,7 @@ fn success(v: Value) -> Value {
     json!({"schema":1,"ok":true,"value":v})
 }
 impl BtAddonHost {
-    pub(crate) fn new(root: PathBuf, version: String, role: u32) -> Option<Self> {
+    pub(crate) fn new(root: PathBuf, version: String, language: String, role: u32) -> Option<Self> {
         let shared = Arc::new(Shared {
             closing: OnceLock::new(),
             finished: Mutex::new(false),
@@ -52,7 +52,13 @@ impl BtAddonHost {
         std::thread::Builder::new()
             .name("addon API".into())
             .spawn(move || {
-                state.run(root, version, role, rx);
+                state.run(rx, || {
+                    if role == 0 {
+                        AddonManager::new(root, &version, &language)
+                    } else {
+                        AddonManager::connect_existing(root)
+                    }
+                });
                 *state.finished.lock().unwrap() = true;
                 state.finished_changed.notify_all();
             })
@@ -222,20 +228,13 @@ impl Drop for BtAddonHost {
 impl Shared {
     fn run(
         self: &Arc<Self>,
-        root: PathBuf,
-        version: String,
-        role: u32,
         rx: mpsc::Receiver<(u64, Request)>,
+        start: impl FnOnce() -> Result<AddonManager>,
     ) {
         if self.closing.get().is_some() {
             return;
         }
-        let result = if role == 0 {
-            AddonManager::new(root, &version)
-        } else {
-            AddonManager::connect_existing(root)
-        };
-        let mut manager = match result {
+        let mut manager = match start() {
             Ok(manager) => manager,
             Err(e) => {
                 *self.manager.lock().unwrap() = Err(e);

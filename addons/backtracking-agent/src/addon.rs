@@ -21,6 +21,7 @@ use crate::bridge::{Bridge, Job, Outcome, STOPPING};
 use crate::endpoint::{self, Endpoint, ENDPOINT_FILE};
 use crate::http::Server;
 use crate::platform;
+use crate::text::Language;
 
 /// How much longer than the host's own bound a request waits, as `Client::control` does.
 pub const REPLY_MARGIN: Duration = Duration::from_secs(5);
@@ -55,8 +56,9 @@ pub fn run() -> Result<(), String> {
     let token = Arc::new(RwLock::new(
         endpoint::load_or_make_token(&data).map_err(|error| format!("Keep the token: {error}"))?,
     ));
+    let language = Language::from_tag(client.language());
     client
-        .send(&describe())
+        .send(&describe(language))
         .map_err(|error| error.to_string())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -68,6 +70,7 @@ pub fn run() -> Result<(), String> {
     let wanted = port_setting(client.settings().get(PORT_SETTING));
     let mut agent = Agent {
         client,
+        language,
         endpoint_path: data.join(ENDPOINT_FILE),
         data,
         program,
@@ -76,7 +79,7 @@ pub fn run() -> Result<(), String> {
         runtime,
         server: None,
         wanted_port: wanted,
-        port_note: None,
+        port_refused: None,
         allowed: None,
         pending: BTreeMap::new(),
         queue: VecDeque::new(),
@@ -91,7 +94,9 @@ pub fn run() -> Result<(), String> {
         crate::VERSION,
         agent.program.display()
     ));
-    agent.listen()?;
+    agent
+        .listen()
+        .map_err(|error| Language::English.no_server(error))?;
     let result = agent.serve(&jobs);
     agent.stop();
     result
@@ -105,6 +110,7 @@ struct Pending {
 
 struct Agent {
     client: Client,
+    language: Language,
     data: PathBuf,
     endpoint_path: PathBuf,
     program: PathBuf,
@@ -115,7 +121,7 @@ struct Agent {
     /// The port in the user's setting; 0 is any free port.
     wanted_port: u16,
     /// Why the server is not on the wanted port.
-    port_note: Option<String>,
+    port_refused: Option<String>,
     allowed: Option<bool>,
     pending: BTreeMap<String, Pending>,
     queue: VecDeque<Job>,
@@ -136,18 +142,15 @@ impl Agent {
         let start = |port| Server::start(runtime, port, token.clone(), bridge.clone());
         let server = match start(self.wanted_port) {
             Ok(server) => {
-                self.port_note = None;
+                self.port_refused = None;
                 server
             }
             Err(error) if self.wanted_port != 0 => {
-                let server = start(0).map_err(|error| format!("Serve on 127.0.0.1: {error}"))?;
-                self.port_note = Some(format!(
-                    "Port {} could not be used ({error}), so the server took port {} instead.",
-                    self.wanted_port, server.port
-                ));
+                let server = start(0).map_err(|error| error.to_string())?;
+                self.port_refused = Some(error.to_string());
                 server
             }
-            Err(error) => return Err(format!("Serve on 127.0.0.1: {error}")),
+            Err(error) => return Err(error.to_string()),
         };
         self.log.line(&format!("serving {}", server.url()));
         self.server = Some(server);
@@ -177,7 +180,7 @@ impl Agent {
                 .line(&format!("could not write the connection file: {error}"));
             self.note(
                 MessageLevel::Error,
-                format!("Could not write the connection file: {error}"),
+                self.language.no_connection_file(error),
             );
         }
     }
@@ -247,12 +250,16 @@ impl Agent {
             }
             HostMessage::SetSetting { key, value } if key == PORT_SETTING => {
                 let wanted = port_setting(Some(&value));
-                if wanted != self.wanted_port || self.port_note.is_some() {
+                if wanted != self.wanted_port || self.port_refused.is_some() {
                     self.wanted_port = wanted;
                     if let Err(error) = self.listen() {
-                        self.note(MessageLevel::Error, error);
+                        self.note(MessageLevel::Error, self.language.no_server(error));
                     }
                 }
+            }
+            HostMessage::Language { language } => {
+                self.language = Language::from_tag(&language);
+                let _ = self.client.send(&describe(self.language));
             }
             HostMessage::RunAction { id } => self.action(&id),
             _ => {}
@@ -268,16 +275,11 @@ impl Agent {
             }
             ACTION_COPY_CODE => {
                 let line = claude_code_command(&program);
-                self.copy(&line, format!("Copied for a terminal: {line}"));
+                self.copy(&line, false, self.language.copied_code(&line));
             }
             ACTION_COPY_DESKTOP => {
                 let entry = claude_desktop_entry(&program);
-                self.copy(
-                    &entry,
-                    "Copied the mcpServers entry for claude_desktop_config.json (Claude Desktop: \
-                     Settings > Developer > Edit Config)."
-                        .into(),
-                );
+                self.copy(&entry, false, self.language.copied_desktop().into());
             }
             ACTION_COPY_HTTP => {
                 let token = self
@@ -290,12 +292,7 @@ impl Agent {
                      Bearer {token}\"",
                     self.url()
                 );
-                self.copy(
-                    &line,
-                    "Copied a Claude Code command for the HTTP address, with the token. Keep it \
-                     private."
-                        .into(),
-                );
+                self.copy(&line, true, self.language.copied_http().into());
             }
             ACTION_NEW_TOKEN => match endpoint::renew_token(&self.data) {
                 Ok(token) => {
@@ -305,23 +302,18 @@ impl Agent {
                     self.publish();
                     self.details_until = None;
                     self.log.line("made a new token");
-                    self.note(
-                        MessageLevel::Info,
-                        "Made a new token. HTTP clients set up with the old one need the new one; \
-                         clients started with --stdio pick it up by themselves."
-                            .into(),
-                    );
+                    self.note(MessageLevel::Info, self.language.made_token().into());
                 }
-                Err(error) => self.note(MessageLevel::Error, format!("No new token: {error}")),
+                Err(error) => self.note(MessageLevel::Error, self.language.no_token(error)),
             },
             _ => {}
         }
     }
 
-    fn copy(&mut self, text: &str, done: String) {
-        match platform::copy_to_clipboard(text) {
+    fn copy(&mut self, text: &str, secret: bool, done: String) {
+        match platform::copy_to_clipboard(text, secret) {
             Ok(()) => self.note(MessageLevel::Info, done),
-            Err(error) => self.note(MessageLevel::Error, format!("Could not copy: {error}")),
+            Err(error) => self.note(MessageLevel::Error, self.language.not_copied(error)),
         }
     }
 
@@ -348,11 +340,13 @@ impl Agent {
             .read()
             .map(|token| token.clone())
             .unwrap_or_default();
+        let refused = self.port_refused.as_deref();
         let wanted = status(&Status {
+            language: self.language,
             url: &self.url(),
             program: &self.program,
             allowed: self.allowed,
-            port_note: self.port_note.as_deref(),
+            port_refused: refused.map(|reason| (self.wanted_port, reason)),
             details_token: self.details_until.map(|_| token.as_str()),
             note: self
                 .note
@@ -450,10 +444,12 @@ impl Drop for Agent {
 
 /// What the Add-ons page message is made from.
 struct Status<'a> {
+    language: Language,
     url: &'a str,
     program: &'a Path,
     allowed: Option<bool>,
-    port_note: Option<&'a str>,
+    /// The port the user wants, and why the server is not on it.
+    port_refused: Option<(u16, &'a str)>,
     /// The token, while the user asked to see the connection details.
     details_token: Option<&'a str>,
     note: Option<(MessageLevel, &'a str)>,
@@ -461,47 +457,25 @@ struct Status<'a> {
 
 /// The one line on the Add-ons page. The token appears only while the user asked for it.
 fn status(status: &Status<'_>) -> (MessageLevel, String) {
+    let (language, url) = (status.language, status.url);
     let (level, text) = if let Some(token) = status.details_token {
-        (
-            MessageLevel::Info,
-            format!(
-                "Address {} with the header Authorization: Bearer {token} . Clients started with \
-                 --stdio need neither. Shown for 2 minutes.",
-                status.url
-            ),
-        )
+        (MessageLevel::Info, language.details(url, token))
     } else if let Some((level, text)) = status.note {
         (level, text.to_owned())
-    } else if let Some(note) = status.port_note {
+    } else if let Some((port, reason)) = status.port_refused {
         (
             MessageLevel::Warning,
-            format!("{note} MCP server at {}.", status.url),
+            language.other_port(port, reason, url),
         )
     } else if status.allowed != Some(true) {
-        (
-            MessageLevel::Warning,
-            format!(
-                "MCP server running at {}. Clients can connect but cannot act until you switch \
-                 on \"Let this add-on control Backtracking\" below.",
-                status.url
-            ),
-        )
+        (MessageLevel::Warning, language.not_allowed(url))
     } else {
-        let full = format!(
-            "MCP server running at {}. To connect a client, press Copy Claude Code command, or \
-             have it start: \"{}\" --stdio",
-            status.url,
-            status.program.display()
-        );
         // A long program path would be cut off; the buttons carry it whole.
+        let full = language.ready(url, status.program);
         let text = if full.chars().count() <= MESSAGE_CHARS {
             full
         } else {
-            format!(
-                "MCP server running at {}. To connect a client, press Copy Claude Code command \
-                 or Copy Claude Desktop entry.",
-                status.url
-            )
+            language.ready_with_buttons(url)
         };
         (MessageLevel::Info, text)
     };
@@ -531,17 +505,13 @@ fn port_setting(value: Option<&serde_json::Value>) -> u16 {
         .map_or(DEFAULT_PORT, |port| port as u16)
 }
 
-fn describe() -> AddonMessage {
+fn describe(language: Language) -> AddonMessage {
     AddonMessage::Describe {
         sources: Vec::new(),
         settings: vec![Setting {
             key: PORT_SETTING.into(),
-            label: "Port on 127.0.0.1".into(),
-            help: Some(
-                "0 picks a free port at each start. Clients started with --stdio find the port \
-                 by themselves; only clients given the http:// address need it to stay the same."
-                    .into(),
-            ),
+            label: language.port().into(),
+            help: Some(language.port_help().into()),
             kind: SettingKind::Number {
                 default: f64::from(DEFAULT_PORT),
                 min: 0.0,
@@ -550,11 +520,11 @@ fn describe() -> AddonMessage {
             },
         }],
         actions: [
-            (ACTION_COPY_CODE, "Copy Claude Code command"),
-            (ACTION_COPY_DESKTOP, "Copy Claude Desktop entry"),
-            (ACTION_DETAILS, "Show connection details"),
-            (ACTION_COPY_HTTP, "Copy HTTP command with token"),
-            (ACTION_NEW_TOKEN, "New token"),
+            (ACTION_COPY_CODE, language.copy_code()),
+            (ACTION_COPY_DESKTOP, language.copy_desktop()),
+            (ACTION_DETAILS, language.show_details()),
+            (ACTION_COPY_HTTP, language.copy_http()),
+            (ACTION_NEW_TOKEN, language.new_token()),
         ]
         .into_iter()
         .map(|(id, label)| Action {
@@ -599,12 +569,13 @@ mod tests {
 
     fn base<'a>() -> Status<'a> {
         Status {
+            language: Language::English,
             url: "http://127.0.0.1:47615/mcp",
             program: Path::new(
                 "C:\\Users\\someone\\AppData\\Local\\Backtracking\\addons\\com.kamelkyp.backtracking.agent\\bin\\backtracking-agent.exe",
             ),
             allowed: Some(true),
-            port_note: None,
+            port_refused: None,
             details_token: None,
             note: None,
         }
@@ -643,6 +614,37 @@ mod tests {
         assert!(status(&details).1.contains(&token));
         for other in [base(), off] {
             assert!(!status(&other).1.contains(&token));
+        }
+    }
+
+    #[test]
+    fn the_card_fits_and_is_valid_in_every_language() {
+        let token = "ab".repeat(32);
+        for language in [Language::English, Language::TraditionalChinese] {
+            assert!(backtracking_addon::protocol::encode_addon(&describe(language)).is_ok());
+            for card in [
+                Status { ..base() },
+                Status {
+                    allowed: Some(false),
+                    ..base()
+                },
+                Status {
+                    port_refused: Some((DEFAULT_PORT, "it is in use")),
+                    ..base()
+                },
+                Status {
+                    details_token: Some(&token),
+                    ..base()
+                },
+            ] {
+                let (level, text) = status(&Status { language, ..card });
+                assert!(text.contains("47615"), "{text}");
+                assert!(text.chars().count() < MESSAGE_CHARS, "cut off: {text}");
+                let chinese = text.chars().any(|c| ('\u{4e00}'..'\u{9fff}').contains(&c));
+                assert_eq!(chinese, language == Language::TraditionalChinese, "{text}");
+                let message = AddonMessage::Message { level, text };
+                assert!(backtracking_addon::protocol::encode_addon(&message).is_ok());
+            }
         }
     }
 

@@ -19,6 +19,7 @@ use backtracking_addon::protocol::{
 use backtracking_addon::{Error, Result};
 
 use super::control::PendingControls;
+use super::log::{self, Log};
 use super::packages::PreparedPackage;
 use super::preferences::{self, SavedState};
 use super::process::{AddonProcess, random_token};
@@ -34,6 +35,8 @@ use super::{
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// For the log.
+const NOT_ENDED: &str = "It did not end within 2 seconds, so Backtracking ended it";
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const EXITS_IN_WINDOW: usize = 3;
 /// How long to wait for a command while no add-on runs.
@@ -54,6 +57,7 @@ pub(super) enum Command {
         run: u64,
         reply: ControlReply,
     },
+    Language(String),
     /// Ends every add-on that still runs at this time.
     Shutdown(Instant),
 }
@@ -77,7 +81,7 @@ impl Command {
             | Self::ControlAllowed(_, _, reply) => {
                 let _ = reply.send(Err(reason));
             }
-            Self::ControlReply { .. } | Self::Shutdown(_) => {}
+            Self::ControlReply { .. } | Self::Language(_) | Self::Shutdown(_) => {}
         }
     }
 }
@@ -117,11 +121,23 @@ struct Runtime {
     run: u64,
     /// Control requests waiting for the main window's reply, with when they time out.
     control: PendingControls,
+    /// An add-on also runs without one.
+    log: Option<Log>,
+}
+
+impl Runtime {
+    fn note(&mut self, text: impl Display) {
+        if let Some(log) = &mut self.log {
+            log.note(text);
+        }
+    }
 }
 
 struct Entry {
     info: AddonInfo,
     runtime: Option<Runtime>,
+    /// It has run since the app started or it was installed, so its log goes on.
+    logged: bool,
     restarts: RestartPolicy,
     position_filter: PositionFilter,
     appearance: Option<Appearance>,
@@ -132,6 +148,7 @@ impl Entry {
         Self {
             info,
             runtime: None,
+            logged: false,
             restarts: RestartPolicy::default(),
             position_filter: PositionFilter::default(),
             appearance: None,
@@ -160,7 +177,16 @@ impl Entry {
             actions: Vec::new(),
             control_allowed,
             control_asked: false,
+            log: None,
         })
+    }
+
+    /// Lets the user open the log of this run.
+    fn offer_log(&mut self) {
+        let log = self.runtime.as_ref().and_then(|run| run.log.as_ref());
+        if let Some(path) = log.and_then(Log::path) {
+            self.info.log = Some(path.to_owned());
+        }
     }
 
     fn clear_description(&mut self) {
@@ -369,7 +395,18 @@ impl Worker {
         match command {
             Command::Inspect(path, reply) => {
                 let root = self.root.clone();
-                let task = move || Ok(PreparedPackage::new(&root, &path)?.inspected());
+                let installed: BTreeMap<_, _> = self
+                    .entries
+                    .iter()
+                    .filter_map(|(id, entry)| {
+                        Some((id.clone(), entry.info.manifest.as_ref()?.version.clone()))
+                    })
+                    .collect();
+                let task = move || {
+                    let package = PreparedPackage::new(&root, &path)?;
+                    let old = installed.get(&package.info.manifest.id);
+                    Ok(package.inspected(old.map(String::as_str)))
+                };
                 spawn_task("inspect add-on", task, reply, self.lease.clone());
             }
             Command::Install(path, identity, reply) => {
@@ -441,6 +478,7 @@ impl Worker {
                 run,
                 reply,
             } => self.answer_control(&addon_id, run, reply),
+            Command::Language(language) => self.set_language(language),
             Command::Shutdown(deadline) => self.shutdown(deadline),
         }
     }
@@ -462,6 +500,21 @@ impl Worker {
             self.stop(id, AddonState::Stopped);
             Ok(())
         }
+    }
+
+    fn set_language(&mut self, language: String) {
+        let message = HostMessage::Language {
+            language: language.clone(),
+        };
+        let running = self
+            .entries
+            .values_mut()
+            .filter_map(|entry| entry.runtime.as_mut())
+            .filter(|runtime| runtime.stop.is_none());
+        for connection in running.filter_map(|runtime| runtime.connection.as_mut()) {
+            let _ = connection.send(&message);
+        }
+        self.host.set_language(language);
     }
 
     /// Tells every running add-on that asked for it about files the user saved.
@@ -682,6 +735,7 @@ impl Worker {
             return Ok(());
         }
         entry.clear_description();
+        let mut log = None;
         let result = (|| {
             let manifest = entry.info.manifest.as_ref().ok_or_else(broken_package)?;
             let run = manifest.current_run()?;
@@ -700,7 +754,8 @@ impl Worker {
             } else {
                 BTreeMap::new()
             };
-            self.host.expect_addon(id, &token, settings)?;
+            self.host
+                .expect_addon(id, &token, settings, &manifest.capabilities)?;
             let env = [
                 (
                     "BACKTRACKING_ADDON_PORT",
@@ -710,14 +765,27 @@ impl Worker {
                 ("BACKTRACKING_ADDON_DATA", data.into_os_string()),
             ]
             .map(|(name, value)| (OsString::from(name), value));
+            log = Log::open(&self.root, id, !entry.logged).ok();
+            entry.logged = true;
             let started = Instant::now();
-            let process = AddonProcess::launch(&cwd.join(&run.program), &run.args, &cwd, &env)
-                .map_err(|reason| {
+            let program = cwd.join(&run.program);
+            let output = log.as_ref().map(Log::file);
+            let process = AddonProcess::launch(&program, &run.args, &cwd, &env, output).map_err(
+                |reason| {
                     Error::shown_with(
                         "Its program cannot be started ({reason})",
                         &[("reason", &reason)],
                     )
-                })?;
+                },
+            )?;
+            if let Some(log) = &mut log {
+                log.note(format_args!(
+                    "Started {} {}, process {}",
+                    manifest.name,
+                    manifest.version,
+                    process.id()
+                ));
+            }
             self.runs += 1;
             Ok(Runtime {
                 process,
@@ -729,6 +797,7 @@ impl Worker {
                 restart_after_stop: false,
                 run: self.runs,
                 control: PendingControls::default(),
+                log: log.take(),
             })
         })();
         match result {
@@ -742,6 +811,9 @@ impl Worker {
             }
             Err(reason) => {
                 self.host.forget_addon(id);
+                if let Some(log) = &mut log {
+                    log.note(&reason);
+                }
                 if entry.info.manifest.is_some() {
                     entry.info.state = AddonState::Failed(Error::clone(&reason));
                 }
@@ -760,12 +832,20 @@ impl Worker {
         if let Some(runtime) = &mut entry.runtime {
             runtime.restart_after_stop = false;
             if runtime.stop.is_none() {
+                if let AddonState::Failed(reason) = &final_state {
+                    runtime.note(reason);
+                }
                 if let Some(connection) = &mut runtime.connection {
                     let _ = connection.send(&HostMessage::Quit);
+                    runtime.note("Asked it to end");
                 }
+                let went_wrong = final_state != AddonState::Stopped;
                 runtime.stop = Some((Instant::now() + QUIT_TIMEOUT, final_state));
                 entry.info.state = AddonState::Stopping;
                 entry.clear_description();
+                if went_wrong {
+                    entry.offer_log();
+                }
             } else if let Some((_, state)) = &mut runtime.stop {
                 *state = final_state;
             }
@@ -834,9 +914,9 @@ impl Worker {
             Ok(events) => {
                 self.listener_error = None;
                 for event in events {
-                    // Rejections come from unauthenticated peers and must not stop a legitimate run.
-                    if let HostEvent::Connected(connection) = event {
-                        self.connected(connection);
+                    match event {
+                        HostEvent::Connected(connection) => self.connected(connection),
+                        HostEvent::Rejected { id, reason } => self.refused(id.as_deref(), &reason),
                     }
                 }
             }
@@ -863,9 +943,25 @@ impl Worker {
                 });
             }
             runtime.connection = Some(connection);
+            runtime.note("Connected");
             entry.info.state = AddonState::Running;
         } else {
             connection.close();
+        }
+    }
+
+    /// Any program can send what is refused, so it does not stop an add-on. The log of one that
+    /// has yet to connect says so, because it can come from there.
+    fn refused(&mut self, id: Option<&str>, reason: &str) {
+        for (known, entry) in &mut self.entries {
+            if let Some(runtime) = &mut entry.runtime
+                && runtime.connection.is_none()
+                && runtime.stop.is_none()
+                && id.is_none_or(|id| id == known)
+            {
+                runtime.note(format_args!("Refused a connection: {reason}"));
+                entry.offer_log();
+            }
         }
     }
 
@@ -878,8 +974,9 @@ impl Worker {
         if self.shutting_down
             && let Some((_, state)) = runtime.stop.take_if(|(deadline, _)| now >= *deadline)
         {
-            if let Err(reason) = runtime.process.terminate() {
-                self.error = Some(cannot_stop(&entry.info, &reason));
+            match runtime.process.terminate() {
+                Ok(()) => runtime.note(NOT_ENDED),
+                Err(reason) => self.error = Some(cannot_stop(&entry.info, &reason)),
             }
             // Letting go of the process is the final attempt. Do not retry one that could
             // not be ended.
@@ -892,9 +989,18 @@ impl Worker {
         }
         let mut messages = Vec::new();
         let mut failure = None;
+        let mut retry = false;
         let mut restart = false;
+        let mut readable = runtime.log.as_mut().is_some_and(|log| log.poll(now));
         match runtime.process.try_wait() {
             Ok(Some(code)) => {
+                if let Some(log) = &mut runtime.log {
+                    readable = log.check() || runtime.stop.is_none();
+                    log.note(format_args!("Ended with exit code {code}"));
+                    if readable {
+                        entry.info.log = log.path().map(str::to_owned);
+                    }
+                }
                 if let Some((_, state)) = runtime.stop.take() {
                     entry.info.state = state;
                     restart = runtime.restart_after_stop && !self.shutting_down;
@@ -924,13 +1030,22 @@ impl Worker {
             }
             Ok(None) => {
                 if let Some((deadline, _)) = &runtime.stop {
-                    if now >= *deadline
-                        && let Err(reason) = runtime.process.terminate()
-                    {
-                        self.error = Some(cannot_stop(&entry.info, &reason));
+                    if now >= *deadline {
+                        match runtime.process.terminate() {
+                            Ok(()) => runtime.note(NOT_ENDED),
+                            Err(reason) => self.error = Some(cannot_stop(&entry.info, &reason)),
+                        }
                     }
                 } else if hello_expired(runtime.started, now, runtime.connection.is_some()) {
-                    failure = Some(AddonState::NotResponding);
+                    runtime.note("It did not connect and send hello within 10 seconds");
+                    readable = true;
+                    // A computer that has just been switched on can be too busy for that.
+                    retry = entry.restarts.exited(now);
+                    failure = Some(if retry {
+                        AddonState::Stopped
+                    } else {
+                        AddonState::NotResponding
+                    });
                 }
                 if let Some(connection) = &mut runtime.connection {
                     for _ in 0..64 {
@@ -966,8 +1081,14 @@ impl Worker {
         if restart {
             let _ = self.start(id);
         }
+        if readable && let Some(entry) = self.entries.get_mut(id) {
+            entry.offer_log();
+        }
         if let Some(state) = failure {
             self.stop(id, state);
+            if retry && let Some(runtime) = self.entries.get_mut(id).unwrap().runtime.as_mut() {
+                runtime.restart_after_stop = true;
+            }
         }
         for message in messages {
             if let Err(reason) = self.receive(id, message) {
@@ -1240,8 +1361,10 @@ impl Worker {
                 let folder = self.lease.clone();
                 let remove_package = self.remove_package;
                 let removed = id.clone();
+                let root = self.root.clone();
                 let result = self.spawn("remove add-on", move || {
                     remove_package(&addons, &removed)?;
+                    log::remove(&root, &removed);
                     let data_cleanup = if delete_data {
                         folder.remove_addon_data(&removed).map_err(|reason| {
                             Error::shown_with(

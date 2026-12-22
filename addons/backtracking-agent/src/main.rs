@@ -17,6 +17,7 @@ mod endpoint;
 mod http;
 mod platform;
 mod stdio;
+mod text;
 mod tools;
 
 use std::path::PathBuf;

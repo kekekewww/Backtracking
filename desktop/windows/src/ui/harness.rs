@@ -39,8 +39,8 @@
 //!   a real key press arrives, once the steps before it have settled; `key=right-ctrl-tap` is a
 //!   tap of Right Ctrl. A test copy's window never has the keyboard, and a selection's cancel
 //!   keys are read only while it does, so they do nothing here.
-//!   `drop=<file>` drops a file on the main window and `drop-options=<file>` on the Options
-//!   window: the file reaches egui's input as a dropped file, as one from Explorer does.
+//!   `drop=<file>` drops a file or a folder on the main window and `drop-options=<file>` on the
+//!   Options window: it reaches egui's input as a dropped file, as one from Explorer does.
 //!   `remove=<add-on id>` opens the question that comes before removing that add-on.
 //!   `install` presses Install on the confirmation, and `set=<add-on id>:<key>=<JSON value>`
 //!   changes a setting as its control would, with any value. Each of these two waits until
@@ -873,8 +873,8 @@ impl Recorder {
                 }
             }
             Step::Drop(path) | Step::DropOnOptions(path) => {
-                if !path.is_file() {
-                    return Err(format!("{} is not a file", path.display()));
+                if !path.exists() {
+                    return Err(format!("{} does not exist", path.display()));
                 }
                 let harness = self.harness.as_mut().ok_or("the harness has finished")?;
                 if matches!(step, Step::Drop(_)) {

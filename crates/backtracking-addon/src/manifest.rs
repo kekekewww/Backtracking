@@ -20,6 +20,38 @@ pub enum Capability {
     Control,
 }
 
+impl Capability {
+    const ALL: [Self; 7] = [
+        Self::Source,
+        Self::OpenFiles,
+        Self::Settings,
+        Self::Actions,
+        Self::Clips,
+        Self::Appearance,
+        Self::Control,
+    ];
+
+    /// The name in `addon.json` and in `welcome`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::OpenFiles => "open-files",
+            Self::Settings => "settings",
+            Self::Actions => "actions",
+            Self::Clips => "clips",
+            Self::Appearance => "appearance",
+            Self::Control => "control",
+        }
+    }
+
+    /// `None` for one that a later version adds.
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|capability| capability.name() == name)
+    }
+}
+
 /// File types accepted by an add-on with the `open-files` capability.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OpenFiles {
@@ -49,6 +81,10 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     pub capabilities: Vec<Capability>,
+    /// Names of capabilities that the add-on can do without. [`Manifest::parse`] adds those this
+    /// version knows to `capabilities`; the others are for a later version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional_capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_files: Option<OpenFiles>,
     pub run: BTreeMap<String, RunEntry>,
@@ -74,7 +110,7 @@ impl Manifest {
             for capability in capabilities {
                 if let Some(name) = capability
                     .as_str()
-                    .filter(|_| Capability::deserialize(capability).is_err())
+                    .filter(|name| Capability::from_name(name).is_none())
                 {
                     return Err(Error::shown_with(
                         "It uses {feature}, which needs a newer version of Backtracking",
@@ -83,8 +119,14 @@ impl Manifest {
                 }
             }
         }
-        let manifest: Self = serde_json::from_str(input)
+        let mut manifest: Self = serde_json::from_str(input)
             .map_err(|error| Error::new(format!("Cannot read addon.json: {error}")))?;
+        for name in &manifest.optional_capabilities {
+            let known = Capability::from_name(name);
+            if let Some(capability) = known.filter(|one| !manifest.capabilities.contains(one)) {
+                manifest.capabilities.push(capability);
+            }
+        }
         manifest.validate()?;
         Ok(manifest)
     }
@@ -107,6 +149,9 @@ impl Manifest {
         validate_text("version", &self.version, 32)?;
         validate_text("author", &self.author, 80)?;
         validate_text("description", &self.description, 400)?;
+        for name in &self.optional_capabilities {
+            validate_text("optional_capabilities", name, 80)?;
+        }
         for (field, value) in [("name", &self.name), ("version", &self.version)] {
             if value.trim().is_empty() {
                 return Err(Error::new(format!("addon.json {field} must not be empty")));
@@ -415,6 +460,32 @@ mod tests {
             error.contains("future-feature") && error.contains("newer version of Backtracking"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn an_optional_capability_is_used_where_it_is_known() {
+        for capability in Capability::ALL {
+            assert_eq!(json!(capability), capability.name());
+        }
+        let mut value = valid();
+        value["capabilities"] = json!(["source"]);
+        value["optional_capabilities"] = json!(["future-feature", "control", "source", "control"]);
+        let manifest = parse(&value).unwrap();
+        assert_eq!(
+            manifest.capabilities,
+            [Capability::Source, Capability::Control]
+        );
+        // It says the same after it was written and read again, as between two windows.
+        let again = Manifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(again, manifest);
+        for broken in [json!("control"), json!([1]), json!(["a".repeat(81)])] {
+            value["optional_capabilities"] = broken;
+            assert!(
+                parse(&value).is_err(),
+                "accepted {}",
+                value["optional_capabilities"]
+            );
+        }
     }
 
     #[test]

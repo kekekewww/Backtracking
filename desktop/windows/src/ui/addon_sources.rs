@@ -21,10 +21,10 @@ use backtracking_ui::{
 use eframe::egui::{self, Color32, Stroke};
 
 use super::addons_page::{
-    ERROR_TEXT, PROBLEM, Tone, is_package, problem_line, reply_state, state_line, state_words,
+    ERROR_TEXT, PROBLEM, Tone, problem_line, reply_state, state_line, state_words,
 };
 use super::text::{Language, Words, tr};
-use crate::addons::{AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState};
+use crate::addons::{AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState, is_package};
 
 /// After a seek the add-on is silent for a moment while it prepares the new position. The
 /// position that was asked for stays on screen for at most this long.
@@ -1037,6 +1037,7 @@ mod tests {
             actions: Vec::new(),
             control_allowed: false,
             control_asked: false,
+            log: None,
         }
     }
 

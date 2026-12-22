@@ -50,6 +50,7 @@ pub(super) fn manifest(capabilities: Vec<Capability>) -> Manifest {
                 extensions: vec!["wav".into()],
             }),
         capabilities,
+        optional_capabilities: Vec::new(),
         run: BTreeMap::from([(
             current_platform().unwrap().into(),
             RunEntry {
@@ -112,6 +113,7 @@ pub(super) fn info(capabilities: Vec<Capability>) -> AddonInfo {
         }],
         control_allowed: false,
         control_asked: false,
+        log: None,
     }
 }
 
@@ -182,6 +184,51 @@ pub(super) fn child() -> AddonProcess {
         ],
         executable.parent().unwrap(),
         &[("BACKTRACKING_PROCESS_UNIT_TEST_CHILD".into(), "1".into())],
+        None,
     )
     .unwrap()
+}
+
+/// What `helper_addon` prints before it ends with exit code 7.
+pub(super) const ADDON_SAID: [&str; 2] = ["This is the add-on", "It cannot go on"];
+
+/// With these, the program of the tests is that add-on.
+pub(super) fn addon_arguments() -> Vec<String> {
+    [
+        "--exact",
+        "addons::process::tests::helper_addon",
+        "--nocapture",
+    ]
+    .map(Into::into)
+    .into()
+}
+
+/// The lines of a log, without the time in those of the host.
+pub(super) fn log_lines(path: &Path) -> Vec<String> {
+    let time = "--- 2026-12-22 14:03:05 ".len();
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| match line.strip_prefix("--- ") {
+            Some(_) => format!("--- {}", &line[time..]),
+            None => line.to_owned(),
+        })
+        .collect()
+}
+
+/// An installed add-on that fails at each start.
+pub(super) fn write_failing(root: &Path, id: &str) {
+    let folder = root.join("addons").join(id);
+    write_folder(&folder, id, "1");
+    let mut manifest = manifest(Vec::new());
+    manifest.id = id.into();
+    for run in manifest.run.values_mut() {
+        run.args = addon_arguments();
+    }
+    fs::write(
+        folder.join("addon.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::copy(std::env::current_exe().unwrap(), folder.join("test.exe")).unwrap();
 }

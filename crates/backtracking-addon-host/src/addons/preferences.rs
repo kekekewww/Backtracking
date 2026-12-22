@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use backtracking_addon::manifest::validate_id;
-use backtracking_addon::protocol::HostMessage;
+use backtracking_addon::protocol::{HostMessage, Welcome};
 use backtracking_addon::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,12 +58,10 @@ fn read_file(path: &Path) -> Result<SavedState> {
     let saved: SavedState = serde_json::from_slice(&bytes)?;
     for (id, state) in &saved.addons {
         validate_id(id)?;
-        HostMessage::Welcome {
-            contract: 1,
-            app: String::new(),
-            app_version: String::new(),
+        HostMessage::Welcome(Welcome {
             settings: state.settings.clone(),
-        }
+            ..Welcome::default()
+        })
         .validate()?;
     }
     Ok(saved)

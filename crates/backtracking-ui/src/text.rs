@@ -56,6 +56,14 @@ impl Language {
         }
     }
 
+    /// The tag that the settings and the add-ons know this language by.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::TraditionalChinese => "zh-Hant",
+        }
+    }
+
     /// `english` in this language. It has to be a literal, which the tests look up.
     pub fn tr(self, english: &'static str) -> &'static str {
         self.translation(english).unwrap_or(english)
@@ -151,8 +159,7 @@ impl LanguageChoice {
     pub fn preference(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::Fixed(Language::English) => "en",
-            Self::Fixed(Language::TraditionalChinese) => "zh-Hant",
+            Self::Fixed(language) => language.tag(),
         }
     }
 

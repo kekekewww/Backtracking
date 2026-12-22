@@ -61,8 +61,8 @@ fn theme_example_offers_an_appearance_and_a_spectrum_animates_its_border_and_qui
         executable.display()
     );
 
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon(&manifest.id, "theme-test", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon(&manifest.id, "theme-test", BTreeMap::new(), &manifest.capabilities)
         .unwrap();
     let mut child = ChildGuard(
         Command::new(executable)

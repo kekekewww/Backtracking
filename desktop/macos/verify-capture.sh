@@ -90,6 +90,8 @@ enum Verify {
         check("ticket completions", AddonHostClient.verifyTicketCompletions)
         check("control grants", AddonHostClient.verifyControlGate)
         check("reasons of the add-on host", AddonHostClient.verifyReasons)
+        check("an add-on that is not packed", AddonHostClient.verifyUnpackedInstall)
+        check("a package opened from the Finder", verifyMacOpenedPackage)
         check("the window follows control requests", verifyMacControlBatchSnapshotSync)
         check("rates of exported clips", verifyMacClipExportedAtExportRate)
         check("a selection waits for its copy", verifyMacSelectWaitsForFreeze)

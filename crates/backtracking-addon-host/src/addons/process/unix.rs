@@ -18,11 +18,13 @@ pub(in crate::addons) struct AddonProcess {
 }
 
 impl AddonProcess {
+    /// What the program prints goes to the end of `output`.
     pub(in crate::addons) fn launch(
         program: &Path,
         args: &[String],
         cwd: &Path,
         environment: &[(OsString, OsString)],
+        output: Option<&File>,
     ) -> Result<Self> {
         if !program.is_absolute() || !cwd.is_absolute() {
             return Err(Error::new(
@@ -39,6 +41,11 @@ impl AddonProcess {
         } else {
             dir
         };
+        // The guard hands this one on to the program.
+        let output = match output {
+            Some(file) => Stdio::from(file.try_clone()?),
+            None => Stdio::null(),
+        };
         let mut guard = Command::new(dir.join("bt-addon-guard"))
             .arg(program)
             .args(args)
@@ -46,7 +53,7 @@ impl AddonProcess {
             .envs(environment.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(output)
             .spawn()
             .map_err(|error| Error::new(format!("Start add-on guard: {error}")))?;
         let mut line = String::new();

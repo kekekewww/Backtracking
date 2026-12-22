@@ -21,6 +21,7 @@ use serde_json::Value;
 mod bridge;
 mod control;
 mod files;
+mod log;
 mod packages;
 mod preferences;
 mod process;
@@ -30,6 +31,7 @@ mod startup;
 mod testing;
 mod worker;
 
+pub use packages::is_package;
 use worker::{Command, Worker};
 
 /// How long an add-on may take to end after it was asked to.
@@ -49,6 +51,18 @@ pub type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
 pub struct InspectedPackage {
     pub info: PackageInfo,
     pub identity: [u8; 32],
+    /// What it does to an add-on that is installed, as far as the two versions tell.
+    #[serde(default)]
+    pub change: Option<VersionChange>,
+}
+
+/// The version of a package beside the one that is installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionChange {
+    Newer,
+    Same,
+    Older,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +106,10 @@ pub struct AddonInfo {
     /// The add-on asked to control Backtracking while that was off, since it last started.
     #[serde(default)]
     pub control_asked: bool,
+    /// The file with what it printed, once there is something to read: it has printed, or a run
+    /// went wrong, since the app started.
+    #[serde(default)]
+    pub log: Option<String>,
 }
 
 /// One control request an add-on sent, for the main window to carry out.
@@ -356,6 +374,12 @@ impl AddonHandle {
             .map_err(|_| stopped())
     }
 
+    /// The user has chosen another language, which the add-ons can write in as well. The first
+    /// window of the app tells it.
+    pub fn set_language(&self, language: &str) {
+        let _ = self.commands.send(Command::Language(language.into()));
+    }
+
     /// Switch "Let this add-on control Backtracking" for one add-on, and save it.
     pub fn set_control_allowed(&self, id: &str, allowed: bool) -> AddonReply<()> {
         self.request(|reply| Command::ControlAllowed(id.into(), allowed, reply))
@@ -500,14 +524,14 @@ pub struct AddonManager {
 }
 
 impl AddonManager {
-    /// Runs the add-ons in `data_root`, for the first window of the app. `version` is that of
-    /// the app, which the add-ons are told.
-    pub fn new(data_root: PathBuf, version: &str) -> Result<Self> {
+    /// Runs the add-ons in `data_root`, for the first window of the app. They are told the
+    /// `version` of the app and the `language` of its windows, such as `en` or `zh-Hant`.
+    pub fn new(data_root: PathBuf, version: &str, language: &str) -> Result<Self> {
         if !data_root.is_absolute() {
             return Err(Error::new("The add-on data root must be absolute"));
         }
         files::private_dir(&data_root).map_err(startup::cannot_use_folder)?;
-        let host = Host::bind(version).map_err(worker::cannot_listen)?;
+        let host = Host::bind(version, language).map_err(worker::cannot_listen)?;
         let (commands, receive) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let worker = Worker::new(data_root.clone(), host, shared.clone())?;

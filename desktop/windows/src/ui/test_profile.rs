@@ -326,7 +326,7 @@ fn seed_test_profile() {
         fs::write(broken.join("addon.json"), "{ \"contract\": 1, \"id\": ").unwrap();
     }
 
-    let manager = AddonManager::new(root.clone(), env!("CARGO_PKG_VERSION")).unwrap();
+    let manager = AddonManager::new(root.clone(), env!("CARGO_PKG_VERSION"), "en").unwrap();
     let handle = manager.handle();
     fn reply<T>(reply: AddonReply<T>) -> T {
         reply

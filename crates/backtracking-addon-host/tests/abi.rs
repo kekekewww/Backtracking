@@ -15,7 +15,8 @@ struct Host(*mut BtAddonHost);
 impl Host {
     fn new(root: &Path) -> Self {
         let root = CString::new(root.to_str().unwrap()).unwrap();
-        let host = unsafe { bt_addon_host_new(root.as_ptr(), c"0.2.1".as_ptr(), 0) };
+        let host =
+            unsafe { bt_addon_host_new(root.as_ptr(), c"0.2.1".as_ptr(), c"en".as_ptr(), 0) };
         assert!(!host.is_null());
         Self(host)
     }

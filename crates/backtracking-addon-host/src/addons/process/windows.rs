@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io;
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -8,7 +9,8 @@ use std::ptr::{null, null_mut};
 
 use backtracking_addon::{Error, Result};
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -41,11 +43,13 @@ pub(in crate::addons) struct AddonProcess {
 }
 
 impl AddonProcess {
+    /// What the program prints goes to the end of `output`.
     pub(in crate::addons) fn launch(
         program: &Path,
         args: &[String],
         cwd: &Path,
         environment: &[(OsString, OsString)],
+        output: Option<&File>,
     ) -> Result<Self> {
         if !program.is_absolute() || !cwd.is_absolute() {
             return Err(Error::new(
@@ -105,18 +109,20 @@ impl AddonProcess {
             },
             "Open add-on standard streams",
         )?;
-        let job_handle = job.as_raw_handle();
-        let stream_handle = null_stream.as_raw_handle();
+        let output = output.map(inheritable).transpose()?;
+        let jobs = [job.as_raw_handle()];
+        let mut streams = vec![null_stream.as_raw_handle()];
+        streams.extend(output.as_ref().map(AsRawHandle::as_raw_handle));
         let mut attributes = Attributes::new(2)?;
-        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &job_handle)?;
-        // Restrict inheritance to NUL, rather than passing unrelated host handles.
-        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &stream_handle)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &jobs)?;
+        // Restrict inheritance to these, rather than passing unrelated host handles.
+        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, &streams)?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = stream_handle;
-        startup.StartupInfo.hStdOutput = stream_handle;
-        startup.StartupInfo.hStdError = stream_handle;
+        startup.StartupInfo.hStdInput = streams[0];
+        startup.StartupInfo.hStdOutput = streams[streams.len() - 1];
+        startup.StartupInfo.hStdError = streams[streams.len() - 1];
         startup.lpAttributeList = attributes.as_mut_ptr();
         let mut information = PROCESS_INFORMATION::default();
         let created = unsafe {
@@ -191,7 +197,7 @@ impl AddonProcess {
 }
 
 // Closing `job` kills any descendants, even when the main process already exited.
-// All handles are non-inherited except the explicitly listed NUL stream handle.
+// All handles are non-inherited except the explicitly listed handles of the standard streams.
 
 pub(in crate::addons) fn random_token() -> Result<String> {
     let mut bytes = [0_u8; 32];
@@ -248,14 +254,15 @@ impl Attributes {
         self.storage.as_mut_ptr().cast()
     }
 
-    fn set(&mut self, kind: usize, handle: &HANDLE) -> Result<()> {
+    /// The list keeps only a pointer to the handles.
+    fn set(&mut self, kind: usize, handles: &[HANDLE]) -> Result<()> {
         if unsafe {
             UpdateProcThreadAttribute(
                 self.as_mut_ptr(),
                 0,
                 kind,
-                (handle as *const HANDLE).cast(),
-                size_of::<HANDLE>(),
+                handles.as_ptr().cast(),
+                size_of_val(handles),
                 null_mut(),
                 null(),
             )
@@ -282,6 +289,16 @@ fn owned(handle: HANDLE, operation: &str) -> Result<OwnedHandle> {
         // The creating API transferred this handle to the caller.
         Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
     }
+}
+
+/// Another handle for the file, which a new process can be given.
+fn inheritable(file: &File) -> Result<File> {
+    let copy = file.try_clone()?;
+    let handle = copy.as_raw_handle();
+    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(last_error("Hand the log to the add-on"));
+    }
+    Ok(copy)
 }
 
 fn last_error(operation: &str) -> Error {
@@ -433,6 +450,7 @@ mod tests {
             ],
             executable.parent().unwrap(),
             &[(HOST_FLAG.into(), directory.0.as_os_str().to_owned())],
+            None,
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

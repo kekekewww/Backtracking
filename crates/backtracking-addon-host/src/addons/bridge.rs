@@ -435,8 +435,9 @@ fn forward(root: &Path, command: Command, stopping: &AtomicBool) {
         Command::ControlAllowed(id, allowed, reply) => {
             (WireCommand::ControlAllowed { id, allowed }, reply)
         }
-        // Control requests are carried out by the primary window, which answers them itself.
-        Command::ControlReply { .. } | Command::Shutdown(_) => return,
+        // Control requests are carried out by the primary window, which answers them itself. The
+        // add-ons write in the language of that window.
+        Command::ControlReply { .. } | Command::Language(_) | Command::Shutdown(_) => return,
     };
     let _ = reply.send(match ask(command) {
         Ok(ResponseData::Done) => Ok(()),
@@ -732,7 +733,7 @@ mod tests {
         let broken = root.0.join("addons/com.example.broken");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("addon.json"), b"not json").unwrap();
-        let primary = AddonManager::new(root.0.clone(), "test").unwrap();
+        let primary = AddonManager::new(root.0.clone(), "test", "en").unwrap();
         let secondary = connect(root.0.clone()).unwrap();
         let handle = secondary.handle();
         // A reason comes through in its parts, so that this window can translate it.
@@ -853,7 +854,7 @@ mod tests {
     #[test]
     fn bridge_rejects_wrong_token_and_internal_protocol_messages() {
         let root = TestDir::new();
-        let _primary = AddonManager::new(root.0.clone(), "test").unwrap();
+        let _primary = AddonManager::new(root.0.clone(), "test", "en").unwrap();
         let endpoint = read_endpoint(&root.0).unwrap();
         let mut wrong = endpoint.clone();
         wrong.token = "0".repeat(64);
@@ -882,7 +883,7 @@ mod tests {
     #[test]
     fn bridge_rejects_oversized_frames_before_reading_payloads() {
         let root = TestDir::new();
-        let _primary = AddonManager::new(root.0.clone(), "test").unwrap();
+        let _primary = AddonManager::new(root.0.clone(), "test", "en").unwrap();
         let endpoint = read_endpoint(&root.0).unwrap();
         let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).unwrap();
         socket

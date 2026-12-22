@@ -1,7 +1,8 @@
 //! A synchronous connection helper for add-on authors.
+use crate::manifest::Capability;
 use crate::protocol::{
     self, AddonMessage, Appearance, ControlCommand, ControlError, ControlReply, ControlResult,
-    HostMessage, MAX_APPEARANCE_MESSAGES_PER_SECOND, MAX_CONTROL_IN_FLIGHT,
+    HostMessage, Welcome, MAX_APPEARANCE_MESSAGES_PER_SECOND, MAX_CONTROL_IN_FLIGHT,
 };
 use crate::transport::{below_rate_limit, Wire};
 use crate::{Error, Result};
@@ -16,7 +17,7 @@ const CONTROL_MARGIN: Duration = Duration::from_secs(5);
 
 pub struct Client {
     wire: Wire,
-    settings: BTreeMap<String, Value>,
+    welcome: Welcome,
     data_dir: PathBuf,
     transport_updates: VecDeque<Instant>,
     /// When `positions` were sent in the last second, for each source.
@@ -95,14 +96,10 @@ impl Client {
         loop {
             if let Some(line) = wire.receive()? {
                 match protocol::decode_host(&line)? {
-                    HostMessage::Welcome {
-                        contract: 1,
-                        settings,
-                        ..
-                    } => {
+                    HostMessage::Welcome(welcome) if welcome.contract == 1 => {
                         return Ok(Self {
                             wire,
-                            settings,
+                            welcome,
                             data_dir,
                             transport_updates: VecDeque::new(),
                             position_updates: BTreeMap::new(),
@@ -114,7 +111,7 @@ impl Client {
                             control_allowed: None,
                         })
                     }
-                    HostMessage::Welcome { .. } => {
+                    HostMessage::Welcome(_) => {
                         return Err(Error::new("The host uses an unsupported add-on contract"))
                     }
                     HostMessage::Rejected { reason } => {
@@ -139,8 +136,29 @@ impl Client {
     }
 
     pub fn settings(&self) -> &BTreeMap<String, Value> {
-        &self.settings
+        &self.welcome.settings
     }
+
+    /// The version of the Backtracking that started the add-on.
+    pub fn app_version(&self) -> &str {
+        &self.welcome.app_version
+    }
+
+    /// The language of Backtracking's windows, such as `en` or `zh-Hant`, for the labels and
+    /// messages of the add-on. When the user changes it, `try_recv` returns
+    /// [`HostMessage::Language`]. Versions up to 0.2.2 do not tell theirs, which is `en`.
+    pub fn language(&self) -> &str {
+        self.welcome.language.as_deref().unwrap_or("en")
+    }
+
+    /// Whether this Backtracking offers the add-on a capability that its manifest names.
+    /// `None` when it does not say: versions up to 0.2.2 have everything in `capabilities`, and
+    /// nothing that is only in `optional_capabilities`.
+    pub fn offers(&self, capability: Capability) -> Option<bool> {
+        let offered = self.welcome.capabilities.as_ref()?;
+        Some(offered.iter().any(|name| name == capability.name()))
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -227,8 +245,12 @@ impl Client {
             .receive()?
             .map(|line| protocol::decode_host(&line))
             .transpose()?;
-        if let Some(HostMessage::ControlAccess { allowed }) = &message {
-            self.control_allowed = Some(*allowed);
+        match &message {
+            Some(HostMessage::ControlAccess { allowed }) => self.control_allowed = Some(*allowed),
+            Some(HostMessage::Language { language }) => {
+                self.welcome.language = Some(language.clone());
+            }
+            _ => {}
         }
         Ok(message)
     }
