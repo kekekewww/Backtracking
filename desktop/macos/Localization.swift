@@ -25,6 +25,9 @@ enum AppLanguage: Equatable {
         self = language.lowercased() == "zh" ? .zhHant : .english
     }
 
+    /// The tag that the add-ons know this language by.
+    var tag: String { self == .zhHant ? "zh-Hant" : "en" }
+
     /// Writes the windows in this language. Called before the first of them is made.
     func makeCurrent() {
         Self.current = self

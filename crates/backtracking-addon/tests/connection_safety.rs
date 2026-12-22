@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 const ID: &str = "com.example.test";
 
 fn host() -> Host {
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon(ID, "secret", BTreeMap::new()).unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon(ID, "secret", BTreeMap::new(), &[])
+        .unwrap();
     host
 }
 
@@ -133,7 +134,7 @@ fn a_successful_token_cannot_authenticate_a_second_connection() {
 fn a_peer_that_does_not_read_fills_its_queue_without_stalling_another_peer() {
     // Blocking writes or an unbounded output queue would prevent this sender from reporting back.
     let mut host = host();
-    host.expect_addon("com.example.other", "secret", BTreeMap::new())
+    host.expect_addon("com.example.other", "secret", BTreeMap::new(), &[])
         .unwrap();
     let (slow_raw, mut slow) = connect(&mut host, ID);
     let (tx, rx) = mpsc::channel();

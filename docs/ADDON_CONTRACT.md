@@ -58,6 +58,7 @@ A package is a ZIP file with the extension `.btaddon`. `addon.json` is at its ro
 | `name`, `version`, `author`, `description` | Required. Plain text without control characters. `name` and `author` at most 80 characters, `version` at most 32, `description` at most 400. `name` and `version` must not be empty. |
 | `homepage`, `license` | Optional. `homepage` must start with `https://`. |
 | `capabilities` | Required. A list of the names in section 1. A name this version of Backtracking does not know makes the package invalid, with a message that a newer Backtracking is needed. |
+| `optional_capabilities` | Optional. Names of capabilities the add-on can do without. Those this version of Backtracking knows count as if they were in `capabilities`; the others are ignored, so the add-on installs without them. `welcome` tells the add-on which ones it has (section 4.1). Versions up to 0.2.2 ignore the whole list, and refuse a package that has `open-files` only here. |
 | `open_files` | Required when `open-files` is declared, otherwise absent: `{ "description": "Audio files", "extensions": ["wav"] }`. `extensions` has 1 to 32 entries of 1 to 12 lower-case letters or digits, without the dot. |
 | `run` | Required. Keys are `windows-x86_64`, `windows-aarch64`, `macos-aarch64`, `macos-x86_64`, `linux-x86_64`. A package without an entry for the running platform is refused with a message that says so. |
 | `run.*.program` | A relative path inside the package (see the path rules below). The file must exist in the package. |
@@ -82,6 +83,12 @@ folder.
 The add-on's own files go in `<data>/addon-data/<id>/`, which survives updates and is deleted only
 when the user removes the add-on and chooses to delete its data.
 
+An add-on you are working on need not be packed. Drop its folder, or the `addon.json` in it, on a
+Backtracking window, or choose the `addon.json` with "Install from file…". Backtracking packs the
+folder itself, so everything in it is installed, the rules above apply, and the program of every
+platform in `run` has to be there. It installs a copy: do it again after a change. The settings and
+the data are kept.
+
 ## 3. Starting and stopping
 
 Backtracking starts an enabled add-on's program when the app starts, and when the user enables it.
@@ -93,8 +100,18 @@ The working directory is the install folder. Three environment variables are set
 | `BACKTRACKING_ADDON_TOKEN` | A random token for this run. Send it in `hello`. It is accepted once. |
 | `BACKTRACKING_ADDON_DATA` | The add-on's writable data folder. It exists. |
 
-The program has no console window and its standard streams are not read. It must connect and send
-`hello` within 10 seconds, or it is stopped and shown as "Not responding".
+The program has no console window, and nothing arrives on its standard input. It must connect and
+send `hello` within 10 seconds, or Backtracking ends it and starts it again. After the third time
+within 60 seconds it stays stopped and is shown as "Not responding".
+
+**The log.** What the program writes to its standard output and standard error goes to the file
+`<data>/addon-logs/<id>.log`. Backtracking adds lines of its own, which start with `---`: when the
+program was started, when it connected, why a connection was refused, and the code it ended with.
+The user opens the file with "Open log" on the Add-ons page, once the program has printed something
+or a run went wrong. Do not print the token or anything else that is secret. Many languages hold
+back what a program prints when nobody watches it, so flush it, or run Python with `-u`. Each start
+of Backtracking begins a new log, and one that gets longer than 1 MiB starts over; the one before
+is kept as `<id>_old.log`. Both are deleted with the add-on.
 
 To stop an add-on, Backtracking sends `quit`, waits up to 2 seconds for the process to exit, then
 ends it. All add-on processes are ended when Backtracking exits, also if Backtracking crashes. An
@@ -109,7 +126,9 @@ The add-on opens one TCP connection to `127.0.0.1:<BACKTRACKING_ADDON_PORT>`. Ea
 JSON object on one line, UTF-8, ended by `\n`, at most 65 536 bytes including the `\n`. Every
 message has a `type`.
 Both sides ignore message types and fields they do not know, so later contract versions can add
-them.
+them. A few values can get company as well. Backtracking leaves out a setting whose `kind` it does
+not know, reads an unknown `level` of a `message` as `info`, and an unknown `state` of a
+`transport` as `stopped`. Versions up to 0.2.2 stop the add-on instead.
 
 There are no request numbers, except in the requests of the `control` capability (section 4.4).
 The add-on reports its state with `describe`; when something the host asked for changes that state,
@@ -127,11 +146,19 @@ Add-on to host, first line:
 Host to add-on:
 
 ```json
-{"type":"welcome","contract":1,"app":"Backtracking","app_version":"0.3.0","settings":{"level":"-12"}}
+{"type":"welcome","contract":1,"app":"Backtracking","app_version":"0.3.0","settings":{"level":"-12"},
+ "language":"zh-Hant","capabilities":["source","settings","actions"]}
 ```
 
 `settings` holds the stored value of every setting the user has changed; a missing key means the
-default. If the token, id or contract number is wrong the host answers
+default. `language` is the language of Backtracking's windows, `en` or `zh-Hant` (Traditional
+Chinese) so far. Backtracking shows the names, labels and messages of an add-on as they are, so
+send them in that language if you can, and in English for one you do not have. `capabilities` lists
+what the add-on may use: those of its manifest, and the optional ones that this Backtracking knows.
+Versions up to 0.2.2 send neither: their windows are in English, and the add-on has everything in
+its `capabilities` and nothing that is only in `optional_capabilities`.
+
+If the token, id or contract number is wrong the host answers
 `{"type":"rejected","reason":"…"}` and closes the connection.
 
 ### 4.2 Add-on to host
@@ -409,6 +436,7 @@ showing it. They do not stop the add-on.
 | `clip_exported` | Backtracking has written a clip (`clips`). | `files` (absolute paths), `sample_rate`, `frames` |
 | `control_access` | Right after `welcome`, and whenever the user changes the switch (`control`). | `allowed` |
 | `control_reply` | A `control` request is answered (`control`). | `id`, and `result` or `error` |
+| `language` | The user changes the language of the windows. Send `describe` and `message` again in that language. On macOS the change waits for the next start, and `welcome` tells it. | `language` |
 | `quit` | The add-on should exit. | none |
 
 Backtracking remembers the format the user picked for each source. After an add-on's first
@@ -471,7 +499,7 @@ tooltips do.
 | `clear_selection` | none | Drops the selection, as Escape does. |
 | `choose_rows` | `lane`, or `first` and `last` (each `{"lane":"A","row":1}`), or neither | Which rows the selection covers: every row of one lane, the rows from `first` to `last`, or with neither every row ("Edit separately" off). Turns "Edit separately" on when needed. |
 | `set_view` | `seconds`, or `start_frame` and `end_frame`, or neither | Shows the newest `seconds`, those frames, or everything held. |
-| `save` | optional `folder` (absolute; made when missing) | Writes the selection, or everything held when nothing is selected, as WAV files, exactly as Save does, into `folder` or the folder Save uses. |
+| `save` | optional `folder` (absolute; made when missing) | Writes the selection, or everything held when nothing is selected, as WAV files, exactly as Save does, into `folder` or the folder Save uses. On Windows `folder` has to be on a drive (`D:\Clips`) or in the folder Save uses. Any other network address (`\\server\share`) is refused with `invalid_request`, because it would send the audio to that server. |
 | `play_preview` | none | Plays the selection, as Space does. |
 | `stop_preview` | none | Stops it. |
 | `add_source` | `source`, an `id` from `list_sources` | Adds it as the next lane. |
@@ -532,7 +560,7 @@ selection covers while `separate_rows` is on (`lane`, `row`, `label`); empty mea
 | --- | --- |
 | `not_declared` | The add-on's manifest does not declare `control`. |
 | `not_allowed` | The user has not switched control on for this add-on, or switched it off while the request waited. |
-| `invalid_request` | No usable `id`, no `command`, a field of the wrong type or out of range, or both forms of a command's fields at once. |
+| `invalid_request` | No usable `id`, no `command`, a field of the wrong type or out of range, both forms of a command's fields at once, or a `folder` that `save` does not take. |
 | `request_too_large` | The line is longer than 16 384 bytes. |
 | `unknown_command` | This Backtracking does not know the command. |
 | `too_many_requests` | 8 requests from this add-on are already waiting for replies. |
@@ -640,9 +668,10 @@ earlier take such a packet, and every source captured beside it stops recording.
 
 `contract` is a whole number. Additions that old add-ons and old hosts can ignore (new message
 types, new optional fields) do not change it. A new capability does not change it either: an
-add-on that declares one is refused by a Backtracking that does not know it, and installs on one
-that does. `control` was added this way: a Backtracking from before it, such as the released 0.2.1, shows
-a package that declares it as broken, with the message that a newer Backtracking is needed. New commands, state
+add-on that declares one in `capabilities` is refused by a Backtracking that does not know it, and
+installs on one that does. In `optional_capabilities` it installs on both.
+`control` was added this way: a Backtracking from before it, such as the released 0.2.1, shows
+a package that declares it in `capabilities` as broken, with the message that a newer Backtracking is needed. New commands, state
 fields and error codes may be added to `control` later; ignore fields you do not know and treat
 an unknown `code` like `failed`. A change that would break an existing add-on raises the number, and the host keeps
 accepting the previous number for at least one release.
@@ -652,7 +681,7 @@ accepting the previous number for at least one release.
 On macOS the normal data root is `~/Library/Application Support/Backtracking`.
 The application passes this root (or an isolated test root) to the add-on host.
 Installed folders live in `addons/<id>`, private add-on data in `addon-data/<id>`,
-and Sender registrations in `senders-v1`. Build a package with a matching
+logs in `addon-logs`, and Sender registrations in `senders-v1`. Build a package with a matching
 `macos-aarch64` or `macos-x86_64` run entry. Each named run program must exist
 in the archive. The macOS installer gives the selected program owner execute
 permission and preserves the package's quarantine attribute on extracted files.

@@ -240,12 +240,13 @@ async fn mcp_clients_reach_backtracking_through_http_and_stdio() {
     fs::create_dir_all(&data).unwrap();
     let endpoint_file = data.join("endpoint.json");
 
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     // Port 0: any free port, so that the test does not depend on the default one.
     host.expect_addon(
         ID,
         "agent-test",
         BTreeMap::from([("port".into(), json!(0))]),
+        &[],
     )
     .unwrap();
     let mut child = ChildGuard(

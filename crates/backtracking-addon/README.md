@@ -15,7 +15,8 @@ Write your first add-on (20 steps):
 5. Give your add-on a stable lower-case reverse-domain id.
 6. Use the same id in `Client::connect_from_env` and `addon.json`.
 7. Let Backtracking provide the port, token, and writable data folder.
-8. Read stored overrides from `Client::settings` after connecting.
+8. After connecting, read stored overrides from `Client::settings` and the
+   language for your labels from `Client::language`.
 9. Send `describe` after the welcome handshake.
 10. List only the capabilities declared in your manifest.
 11. Give every source stable ids and its available formats.
@@ -27,7 +28,9 @@ Write your first add-on (20 steps):
 17. Exit promptly when `Client::is_disconnected` becomes true.
 18. Copy [addon.json](examples/test-tone-package/addon.json) and update its metadata.
 19. Build your executable and put it at every path listed under `run`.
-20. Run `cargo run --features install --bin btaddon-pack -- <folder> <out.btaddon>`.
+20. Drop that folder on a Backtracking window to try it. **Open log** on the Add-ons
+    page shows what it printed. To share it, run
+    `cargo run --features install --bin btaddon-pack -- <folder> <out.btaddon>`.
 
 The supplied package manifest targets Windows x86-64. For another supported
 platform, change its `run` key and copy that platform's executable into the

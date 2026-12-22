@@ -8,7 +8,7 @@
 use std::fs;
 use std::io::Read;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -58,7 +58,8 @@ pub(super) enum Action {
     View(Range<u64>),
     /// Shows everything held.
     ViewAll,
-    /// Saves as the Save command does, into `folder`, made when missing.
+    /// Saves as the Save command does, into `folder`. Whatever writes the files makes it when it
+    /// is missing, because the window must not wait for a slow drive.
     Save { folder: PathBuf, tag: Option<u64> },
     /// Writes the files a drag-out would carry, through the drag's own code.
     DragPrepare,
@@ -93,6 +94,14 @@ impl Refusal {
             code,
             message: message.into(),
         }
+    }
+
+    pub(super) fn unable(message: impl Into<String>) -> Self {
+        Self::new(codes::FAILED, message)
+    }
+
+    pub(super) fn no_audio(message: impl Into<String>) -> Self {
+        Self::new(codes::NO_AUDIO, message)
     }
 
     fn error(self) -> ControlError {
@@ -267,9 +276,6 @@ impl Recorder {
                 }
             }
             Action::Save { folder, tag } => {
-                fs::create_dir_all(&folder).map_err(|error| {
-                    Refusal::new(codes::FAILED, format!("{}: {error}", folder.display()))
-                })?;
                 if !self.save_snapshot_tagged(folder, tag) {
                     let message = if self.message.is_empty() {
                         "Nothing could be saved now".to_owned()
@@ -541,12 +547,21 @@ impl Recorder {
             ControlCommand::Save { folder } => {
                 self.control.next_tag += 1;
                 let tag = self.control.next_tag;
-                let folder = folder.map_or_else(|| self.saved_output.clone(), PathBuf::from);
-                self.run_action(Action::Save {
-                    folder,
-                    tag: Some(tag),
-                })
-                .map(|_| Some(Wait::Save { tag }))
+                let own = &self.saved_output;
+                let folder = folder.map_or_else(|| own.clone(), PathBuf::from);
+                if may_save_in(&folder, own) {
+                    self.run_action(Action::Save {
+                        folder,
+                        tag: Some(tag),
+                    })
+                    .map(|_| Some(Wait::Save { tag }))
+                } else {
+                    Err(Refusal::new(
+                        codes::INVALID_REQUEST,
+                        "save.folder must be on a drive of this computer, or in the folder that \
+                         Save uses",
+                    ))
+                }
             }
             ControlCommand::PlayPreview => self.run_action(Action::PlayPreview).map(|_| None),
             ControlCommand::StopPreview => self.run_action(Action::StopPreview).map(|_| None),
@@ -759,7 +774,7 @@ impl Recorder {
     }
 
     /// The files of the save with `tag` are written, or could not be: answer its request.
-    pub(super) fn finish_control_save(&mut self, tag: u64, outcome: Result<ExportedWav, String>) {
+    pub(super) fn finish_control_save(&mut self, tag: u64, outcome: Result<ExportedWav, Refusal>) {
         let Some(index) = self
             .control
             .waiting
@@ -789,9 +804,7 @@ impl Recorder {
                 };
                 handle.control_reply(&call, Ok(result));
             }
-            Err(message) => {
-                handle.control_reply(&call, Err(ControlError::new(codes::FAILED, message)));
-            }
+            Err(refusal) => handle.control_reply(&call, Err(refusal.error())),
         }
     }
 
@@ -944,6 +957,21 @@ fn source_info(source: &CaptureSource) -> SourceInfo {
         kind: kind.into(),
         name: source.label(Language::current()).into(),
     }
+}
+
+/// Whether an add-on may have files saved in `folder`. Whoever talks to the add-on can have chosen
+/// it, and to name a server is to send the recording there.
+fn may_save_in(folder: &Path, own: &Path) -> bool {
+    let on_a_drive = folder.components().next().is_some_and(|first| {
+        matches!(
+            first,
+            Component::Prefix(prefix)
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    });
+    let within_own =
+        folder.starts_with(own) && folder.components().all(|part| part != Component::ParentDir);
+    on_a_drive || within_own
 }
 
 /// Every file a save wrote, read back from its header once it is complete.
@@ -1346,6 +1374,31 @@ mod tests {
             Ok(Some(13 * second..15 * second))
         );
         assert_eq!(view(&mut recorder, 16, 18), Err(codes::NOT_FOUND));
+    }
+
+    #[test]
+    fn an_addon_saves_on_a_drive_or_where_save_does() {
+        let own = Path::new(r"\\nas\audio");
+        for folder in [
+            r"D:\Clips",
+            "D:/Clips",
+            r"\\?\D:\Clips",
+            r"\\nas\audio",
+            r"\\nas\audio\takes",
+        ] {
+            assert!(may_save_in(Path::new(folder), own), "{folder}");
+        }
+        for folder in [
+            r"\\server\share\takes",
+            "//server/share/takes",
+            r"\\?\UNC\server\share",
+            r"\\.\pipe\takes",
+            r"\\nas\audiobooks",
+            r"\\nas\audio\..\..\private",
+            "/takes",
+        ] {
+            assert!(!may_save_in(Path::new(folder), own), "{folder}");
+        }
     }
 
     #[test]

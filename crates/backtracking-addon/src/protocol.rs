@@ -38,7 +38,7 @@ pub enum AddonMessage {
     Describe {
         #[serde(default)]
         sources: Vec<Source>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "known_settings")]
         settings: Vec<Setting>,
         #[serde(default)]
         actions: Vec<Action>,
@@ -84,12 +84,7 @@ pub enum AddonMessage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMessage {
-    Welcome {
-        contract: u32,
-        app: String,
-        app_version: String,
-        settings: BTreeMap<String, Value>,
-    },
+    Welcome(Welcome),
     Rejected {
         reason: String,
     },
@@ -125,10 +120,33 @@ pub enum HostMessage {
     ControlAccess {
         allowed: bool,
     },
+    /// The user has chosen another language for Backtracking's windows. `welcome` told the
+    /// first one.
+    Language {
+        language: String,
+    },
     Quit,
     /// A later contract 1 message that this implementation ignores.
     #[serde(other)]
     Unknown,
+}
+
+/// What the host tells an add-on whose `hello` it accepts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub contract: u32,
+    pub app: String,
+    pub app_version: String,
+    /// The stored value of every setting the user has changed.
+    pub settings: BTreeMap<String, Value>,
+    /// The language of Backtracking's windows, such as `en` or `zh-Hant`. Versions up to 0.2.2
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// The names of the capabilities this Backtracking offers the add-on. Versions up to 0.2.2
+    /// leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,6 +270,8 @@ pub struct Transport {
 pub enum TransportState {
     Playing,
     Paused,
+    /// Also a state that a later version adds.
+    #[serde(other)]
     Stopped,
 }
 
@@ -267,9 +287,11 @@ pub enum TransportCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageLevel {
-    Info,
     Warning,
     Error,
+    /// Also a level that a later version adds.
+    #[serde(other)]
+    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,6 +335,24 @@ pub struct ChoiceOption {
 pub struct Action {
     pub id: String,
     pub label: String,
+}
+
+/// The values of `kind` in [`SettingKind`].
+const SETTING_KINDS: [&str; 4] = ["toggle", "choice", "number", "text"];
+
+/// Leaves out settings of a kind that a later version adds, so that an add-on which has one
+/// works here without it. Everything else about a setting has to be right.
+fn known_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Setting>, D::Error> {
+    Vec::<Value>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|setting| {
+            let kind = setting.get("kind").and_then(Value::as_str);
+            kind.is_none_or(|kind| SETTING_KINDS.contains(&kind))
+        })
+        .map(|setting| serde_json::from_value(setting).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 impl AddonMessage {
@@ -377,8 +417,8 @@ impl AddonMessage {
 impl HostMessage {
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Welcome { settings, .. } => {
-                for key in settings.keys() {
+            Self::Welcome(welcome) => {
+                for key in welcome.settings.keys() {
                     setting_key(key)?;
                 }
             }
@@ -407,6 +447,7 @@ impl HostMessage {
             Self::Rejected { .. }
             | Self::RunAction { .. }
             | Self::ControlAccess { .. }
+            | Self::Language { .. }
             | Self::Quit
             | Self::Unknown => {}
         }
@@ -1199,6 +1240,7 @@ mod tests {
     fn every_host_message_round_trips() {
         let messages = [
             json!({"type":"welcome","contract":1,"app":"Backtracking","app_version":"1","settings":{"mute":true}}),
+            json!({"type":"welcome","contract":1,"app":"Backtracking","app_version":"1","settings":{},"language":"zh-Hant","capabilities":["source","one-of-a-later-version"]}),
             json!({"type":"rejected","reason":"Wrong token"}),
             json!({"type":"set_setting","key":"level","value":"-6"}),
             json!({"type":"run_action","id":"restart"}),
@@ -1206,6 +1248,7 @@ mod tests {
             json!({"type":"select_format","source":"main","format":"5.1"}),
             json!({"type":"transport","source":"main","command":"seek","position":4.0}),
             json!({"type":"clip_exported","files":["/audio/clip.wav"],"sample_rate":48000,"frames":480}),
+            json!({"type":"language","language":"zh-Hant"}),
             json!({"type":"quit"}),
         ];
         for value in messages {
@@ -1239,6 +1282,74 @@ mod tests {
         assert!(decode_host(br#"{"type":"quit","future":true}"#).is_ok());
         assert!(decode_host(br#"{"future":true}"#).is_err());
         assert!(decode_host(br#"{"type":42}"#).is_err());
+    }
+
+    #[test]
+    fn values_of_a_later_version_do_not_stop_an_addon() {
+        let known = [
+            json!({"key":"mute","label":"Mute","kind":"toggle","default":false}),
+            json!({"key":"level","label":"Level","kind":"choice","default":"-12","options":[{"value":"-12","label":"-12 dB"}]}),
+            json!({"key":"frequency","label":"Frequency","kind":"number","default":440,"min":20,"max":20000,"step":1}),
+            json!({"key":"title","label":"Title","kind":"text","default":""}),
+        ];
+        // What this version draws is what the list of kinds has.
+        for (setting, kind) in known.iter().zip(SETTING_KINDS) {
+            assert_eq!(setting["kind"], kind);
+        }
+        let later = json!({"key":"Any key","kind":"color","default":[1,{"deep":null}]});
+        let mut settings = vec![later; 40];
+        settings.splice(20..20, known.iter().cloned());
+        let message = json!({"type":"describe","settings":settings});
+        let AddonMessage::Describe { settings, .. } =
+            decode_addon(&serde_json::to_vec(&message).unwrap()).unwrap()
+        else {
+            panic!("expected describe")
+        };
+        let kept: Vec<_> = settings
+            .iter()
+            .map(|setting| serde_json::to_value(setting).unwrap()["kind"].clone())
+            .collect();
+        assert_eq!(kept, SETTING_KINDS);
+        // Without a kind it is a mistake, and no setting of a later version.
+        for kind in [Value::Null, json!(1)] {
+            let message =
+                json!({"type":"describe","settings":[{"key":"a","label":"A","kind":kind}]});
+            assert!(decode_addon(&serde_json::to_vec(&message).unwrap()).is_err());
+        }
+
+        for (level, read) in [
+            ("info", MessageLevel::Info),
+            ("warning", MessageLevel::Warning),
+            ("error", MessageLevel::Error),
+            ("progress", MessageLevel::Info),
+        ] {
+            let message = json!({"type":"message","level":level,"text":"Hello"});
+            assert_eq!(
+                decode_addon(&serde_json::to_vec(&message).unwrap()).unwrap(),
+                AddonMessage::Message {
+                    level: read,
+                    text: "Hello".into()
+                }
+            );
+        }
+        for (state, read) in [
+            ("playing", TransportState::Playing),
+            ("paused", TransportState::Paused),
+            ("stopped", TransportState::Stopped),
+            ("rewinding", TransportState::Stopped),
+        ] {
+            let message = json!({"type":"transport","source":"main","state":state,"position":0});
+            let read_as = decode_addon(&serde_json::to_vec(&message).unwrap()).unwrap();
+            assert!(
+                matches!(read_as, AddonMessage::Transport { state, .. } if state == read),
+                "{read_as:?}"
+            );
+        }
+        assert_eq!(serde_json::to_value(MessageLevel::Info).unwrap(), "info");
+        assert_eq!(
+            serde_json::to_value(TransportState::Stopped).unwrap(),
+            "stopped"
+        );
     }
 
     #[test]

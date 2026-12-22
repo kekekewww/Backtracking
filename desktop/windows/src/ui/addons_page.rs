@@ -5,7 +5,7 @@
 //! at each one once per frame with `try_recv`, so nothing here waits on the UI thread.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use backtracking_addon::manifest::Manifest;
@@ -21,10 +21,10 @@ use serde_json::Value;
 
 use super::text::{Language, Words};
 use crate::addons::{
-    AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState, InspectedPackage,
+    AddonHandle, AddonInfo, AddonReply, AddonSnapshot, AddonState, InspectedPackage, VersionChange,
+    is_package,
 };
 
-const PACKAGE_EXTENSION: &str = "btaddon";
 /// The colour of a state that needs the user: not responding, failed or broken.
 pub(super) const PROBLEM: Color32 = Color32::from_rgb(246, 196, 118);
 /// A request the add-on or the manager refused.
@@ -37,13 +37,6 @@ const TEXT_SETTING_LIMIT: usize = 200;
 const ADDON_KEY: &str = "";
 /// The "Let this add-on control Backtracking" switch's key in `problems`.
 const CONTROL_KEY: &str = "control:";
-
-/// True for a file named like an add-on package. Its contents are checked by `inspect`.
-pub(super) fn is_package(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(PACKAGE_EXTENSION))
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DroppedPackage {
@@ -289,6 +282,7 @@ pub(super) fn step_decimals(step: f64) -> usize {
 pub(super) enum PageRequest {
     PickFile,
     OpenLink(String),
+    OpenLog(PathBuf),
 }
 
 enum Purpose {
@@ -321,6 +315,7 @@ struct Reviewed {
     info: PackageInfo,
     identity: [u8; 32],
     installed: Installed,
+    change: Option<VersionChange>,
 }
 
 enum Stage {
@@ -493,12 +488,17 @@ impl AddonsPage {
         };
         if let (Some(result), Some(review)) = (read, self.review.as_mut()) {
             review.stage = match result {
-                Ok(InspectedPackage { info, identity }) => {
+                Ok(InspectedPackage {
+                    info,
+                    identity,
+                    change,
+                }) => {
                     let installed = installed(&self.snapshot, &info.manifest.id);
                     Stage::Ready(Box::new(Reviewed {
                         info,
                         identity,
                         installed,
+                        change,
                     }))
                 }
                 Err(reason) => Stage::Refused(reason),
@@ -801,7 +801,8 @@ impl AddonsPage {
             ui.label(language.tr("To add one, choose Install from file, or drop a .btaddon file on a Backtracking window."));
         }
         for addon in &snapshot.addons {
-            ui.push_id(&addon.id, |ui| self.addon_card(ui, addon, language, accent));
+            let card = ui.push_id(&addon.id, |ui| self.addon_card(ui, addon, language, accent));
+            request = request.or(card.inner);
         }
         if !empty {
             ui.separator();
@@ -914,7 +915,7 @@ impl AddonsPage {
         addon: &AddonInfo,
         language: Language,
         accent: Color32,
-    ) {
+    ) -> Option<PageRequest> {
         egui::Frame::new()
             .stroke(Stroke::new(1.0, OPTIONS_CONTROL_OUTLINE))
             .corner_radius(6)
@@ -1031,8 +1032,9 @@ impl AddonsPage {
                     // Removing is not one of the add-on's own buttons.
                     ui.separator();
                 }
-                self.removal_row(ui, addon, language);
-            });
+                self.last_row(ui, addon, language)
+            })
+            .inner
     }
 
     fn settings_and_actions(&mut self, ui: &mut egui::Ui, addon: &AddonInfo, language: Language) {
@@ -1124,23 +1126,37 @@ impl AddonsPage {
         }
     }
 
-    fn removal_row(&mut self, ui: &mut egui::Ui, addon: &AddonInfo, language: Language) {
+    /// What there is for any add-on, or the question whether to remove it.
+    fn last_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        addon: &AddonInfo,
+        language: Language,
+    ) -> Option<PageRequest> {
         let Some(removal) = self
             .removal
             .as_mut()
             .filter(|removal| removal.id == addon.id)
         else {
-            if ui.button(language.tr("Remove…")).clicked() {
-                self.removal = Some(Removal {
-                    id: addon.id.clone(),
-                    name: addon_name(addon).to_owned(),
-                    delete_data: false,
-                    reply: None,
-                    error: None,
-                    in_view: false,
-                });
-            }
-            return;
+            let mut request = None;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(log) = &addon.log
+                    && ui.button(language.tr("Open log")).clicked()
+                {
+                    request = Some(PageRequest::OpenLog(log.into()));
+                }
+                if ui.button(language.tr("Remove…")).clicked() {
+                    self.removal = Some(Removal {
+                        id: addon.id.clone(),
+                        name: addon_name(addon).to_owned(),
+                        delete_data: false,
+                        reply: None,
+                        error: None,
+                        in_view: false,
+                    });
+                }
+            });
+            return request;
         };
         let mut close = false;
         let mut remove = false;
@@ -1198,6 +1214,7 @@ impl AddonsPage {
         } else if close {
             self.removal = None;
         }
+        None
     }
 }
 
@@ -1334,6 +1351,17 @@ fn setting_control(
     }
 }
 
+/// What the user is asked about a package that was read.
+fn question(language: Language, reviewed: &Reviewed) -> &'static str {
+    match (&reviewed.installed, reviewed.change) {
+        (Installed::No | Installed::Broken, _) => language.tr("Install this add-on?"),
+        (_, Some(VersionChange::Newer)) => language.tr("Update this add-on?"),
+        (_, Some(VersionChange::Same)) => language.tr("Install the same version again?"),
+        (_, Some(VersionChange::Older)) => language.tr("Go back to an older version?"),
+        (_, None) => language.tr("Replace the installed version?"),
+    }
+}
+
 /// The confirmation, from reading the package to the end of the install.
 fn review_screen(
     ui: &mut egui::Ui,
@@ -1342,11 +1370,13 @@ fn review_screen(
     accent: Color32,
 ) -> Option<ReviewChoice> {
     let mut choice = None;
-    ui.label(options_heading_text(
-        ui,
-        language.tr("Install this add-on?"),
-        17.0,
-    ));
+    let heading = match &review.stage {
+        Stage::Ready(reviewed) | Stage::Installing(reviewed, _) | Stage::Failed(reviewed, _) => {
+            question(language, reviewed)
+        }
+        Stage::Reading(_) | Stage::Refused(_) => language.tr("Install this add-on?"),
+    };
+    ui.label(options_heading_text(ui, heading, 17.0));
     if let Some(note) = &review.note {
         options_note(ui, note);
     }
@@ -1360,15 +1390,18 @@ fn review_screen(
                 ui.spinner();
                 ui.label(language.tr_with("Reading {file}…", &[("file", &file_name)]));
             });
-            return None;
+            return ui
+                .button(language.tr("Cancel"))
+                .clicked()
+                .then_some(ReviewChoice::Close);
         }
         Stage::Refused(reason) => {
             ui.label(
-                egui::RichText::new(language.tr("This file cannot be installed."))
+                egui::RichText::new(language.tr("This add-on cannot be installed."))
                     .color(OPTIONS_VALUE_TEXT),
             );
             problem_line(ui, reason);
-            options_field(ui, language.tr("Package file"), |ui| {
+            options_field(ui, language.tr("Location"), |ui| {
                 options_value(ui, &review.path.display().to_string());
             });
             if ui.button(language.tr("Close")).clicked() {
@@ -1396,6 +1429,15 @@ fn review_screen(
     }
     match &reviewed.installed {
         Installed::No => {}
+        Installed::Version(old) if reviewed.change == Some(VersionChange::Same) => {
+            ui.label(
+                egui::RichText::new(language.tr_with(
+                    "Version {version} is already installed. Its settings and saved data are kept.",
+                    &[("version", &old)],
+                ))
+                .color(OPTIONS_VALUE_TEXT),
+            );
+        }
         Installed::Version(old) => {
             ui.label(egui::RichText::new(language.tr_with("This replaces version {old} with version {new}. Its settings and saved data are kept.", &[("old", &old), ("new", &manifest.version)])).color(PROBLEM));
         }
@@ -1411,7 +1453,9 @@ fn review_screen(
     if let Some(homepage) = &manifest.homepage {
         options_field(ui, language.tr("Homepage"), |ui| {
             if link_is_openable(homepage) {
-                if ui.link(homepage).on_hover_text(homepage).clicked() {
+                // A row as high as a control, so the link stands level with its name.
+                let link = ui.horizontal(|ui| ui.link(homepage)).inner;
+                if link.on_hover_text(homepage).clicked() {
                     choice = Some(ReviewChoice::OpenLink(homepage.clone()));
                 }
             } else {
@@ -1432,7 +1476,7 @@ fn review_screen(
         );
     });
     if !review.path.as_os_str().is_empty() {
-        options_field(ui, language.tr("Package file"), |ui| {
+        options_field(ui, language.tr("Location"), |ui| {
             options_value(ui, &review.path.display().to_string());
         });
     }
@@ -1544,6 +1588,7 @@ mod tests {
             actions: Vec::new(),
             control_allowed: false,
             control_asked: false,
+            log: None,
         }
     }
 
@@ -1895,6 +1940,7 @@ mod tests {
         send.send(Ok(InspectedPackage {
             info: package(manifest(r#""source""#, "")),
             identity: [7; 32],
+            change: Some(VersionChange::Same),
         }))
         .unwrap();
         page.poll(None, English);
@@ -1908,6 +1954,7 @@ mod tests {
         };
         assert_eq!(reviewed.installed, Installed::Version("0.2.0".into()));
         assert_eq!(reviewed.identity, [7; 32]);
+        assert_eq!(reviewed.change, Some(VersionChange::Same));
 
         // A package that fails inspection is refused with its reason.
         let (send, reply) = mpsc::channel();
@@ -1925,6 +1972,7 @@ mod tests {
             info: package(manifest("", "")),
             identity: [0; 32],
             installed: Installed::Version("0.1.0".into()),
+            change: Some(VersionChange::Newer),
         });
         let mut page = page_with(Stage::Installing(reviewed, reply));
         assert!(page.waiting());
@@ -1951,6 +1999,7 @@ mod tests {
             info: package(manifest("", "")),
             identity: [0; 32],
             installed: Installed::No,
+            change: None,
         });
         let mut page = page_with(Stage::Installing(reviewed, reply));
         send.send(Ok(package(manifest("", "")))).unwrap();
@@ -2032,6 +2081,116 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Clicks what reads `label`, and returns what the page asks of the window.
+    fn click(page: &mut AddonsPage, language: Language, label: &str) -> Option<PageRequest> {
+        let ctx = egui::Context::default();
+        let mut request = None;
+        let mut run = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let asked = page.draw(ui, language, Color32::WHITE);
+                    request = request.take().or(asked);
+                },
+            );
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            shapes.into_iter().find_map(|shape| match shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        let pos = run(Vec::new()).unwrap_or_else(|| panic!("{label} is not on the page"));
+        run(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            run(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        request
+    }
+
+    #[test]
+    fn the_log_can_be_opened_once_there_is_one() {
+        let failed = AddonState::Failed(Error::new("it ended"));
+        let mut tone = addon("com.example.tone", Some(manifest("", "")), failed);
+        let page = |tone: &AddonInfo| AddonsPage {
+            snapshot: Arc::new(AddonSnapshot {
+                revision: 1,
+                addons: vec![tone.clone()],
+                error: None,
+            }),
+            ..AddonsPage::default()
+        };
+        let shown = texts(&mut page(&tone), English);
+        assert!(shown.iter().all(|text| text != "Open log"), "{shown:?}");
+        tone.log = Some(r"C:\logs\tone.log".into());
+        let asked = PageRequest::OpenLog(r"C:\logs\tone.log".into());
+        assert_eq!(click(&mut page(&tone), English, "Open log"), Some(asked));
+    }
+
+    #[test]
+    fn the_question_tells_an_update_from_the_other_versions() {
+        let version = || Installed::Version("0.1.0".into());
+        for (installed, change, question, more) in [
+            (Installed::No, None, "Install this add-on?", None),
+            (
+                version(),
+                Some(VersionChange::Newer),
+                "Update this add-on?",
+                Some(
+                    "This replaces version 0.1.0 with version 0.2.0. Its settings and saved data are kept.",
+                ),
+            ),
+            (
+                version(),
+                Some(VersionChange::Same),
+                "Install the same version again?",
+                Some("Version 0.1.0 is already installed. Its settings and saved data are kept."),
+            ),
+            (
+                version(),
+                Some(VersionChange::Older),
+                "Go back to an older version?",
+                Some(
+                    "This replaces version 0.1.0 with version 0.2.0. Its settings and saved data are kept.",
+                ),
+            ),
+            (version(), None, "Replace the installed version?", None),
+        ] {
+            let mut page = page_with(Stage::Ready(Box::new(Reviewed {
+                info: package(manifest("", "")),
+                identity: [0; 32],
+                installed,
+                change,
+            })));
+            let shown = texts(&mut page, English);
+            for text in [Some(question), more].into_iter().flatten() {
+                assert!(shown.iter().any(|shown| shown == text), "{text}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn reading_a_package_can_be_cancelled() {
+        let (_send, reply) = mpsc::channel();
+        let mut page = page_with(Stage::Reading(reply));
+        assert_eq!(click(&mut page, English, "Cancel"), None);
+        assert!(page.review.is_none());
     }
 
     #[test]
@@ -2172,12 +2331,14 @@ mod tests {
                 info: package(manifest(r#""source""#, "")),
                 identity: [0; 32],
                 installed: Installed::Broken,
+                change: None,
             })),
             Stage::Failed(
                 Box::new(Reviewed {
                     info: package(manifest("", "")),
                     identity: [0; 32],
                     installed: Installed::No,
+                    change: None,
                 }),
                 "disk full".into(),
             ),

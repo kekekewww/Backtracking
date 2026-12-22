@@ -17,7 +17,7 @@ static void *wait_for_shutdown(void *arg) {
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     BtCore *core = bt_new(48000, 2, 10);
-    BtAddonHost *host = bt_addon_host_new(argv[1], "0.2.1", BT_ADDON_PRIMARY);
+    BtAddonHost *host = bt_addon_host_new(argv[1], "0.2.1", "en", BT_ADDON_PRIMARY);
     if (!core || !host || !bt_capture_clock_ns()) return 1;
     int ready = 0;
     for (int i = 0; i < 500 && !ready; ++i) {

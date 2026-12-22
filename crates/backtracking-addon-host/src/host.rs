@@ -38,7 +38,18 @@ fn success(v: Value) -> Value {
     json!({"schema":1,"ok":true,"value":v})
 }
 impl BtAddonHost {
-    pub(crate) fn new(root: PathBuf, version: String, role: u32) -> Option<Self> {
+    pub(crate) fn new(root: PathBuf, version: String, language: String, role: u32) -> Option<Self> {
+        Self::starting(move || {
+            if role == 0 {
+                AddonManager::new(root, &version, &language)
+            } else {
+                AddonManager::connect_existing(root)
+            }
+        })
+    }
+
+    /// Runs the manager that `start` gives, on a thread of its own.
+    fn starting(start: impl FnOnce() -> Result<AddonManager> + Send + 'static) -> Option<Self> {
         let shared = Arc::new(Shared {
             closing: OnceLock::new(),
             finished: Mutex::new(false),
@@ -52,7 +63,7 @@ impl BtAddonHost {
         std::thread::Builder::new()
             .name("addon API".into())
             .spawn(move || {
-                state.run(root, version, role, rx);
+                state.run(rx, start);
                 *state.finished.lock().unwrap() = true;
                 state.finished_changed.notify_all();
             })
@@ -144,6 +155,18 @@ impl BtAddonHost {
         v["error_parts"] = json!(error);
         v
     }
+    /// Answers a request that does not take its turn.
+    fn at_once(&self, answer: impl FnOnce(&AddonHandle) -> Value) -> Value {
+        match self.shared.manager.lock().unwrap().clone() {
+            Ok(Some(h)) => answer(&h),
+            Ok(None) => {
+                let reason = Error::shown("The add-on manager is still starting. Try again soon.");
+                failure("busy", &reason)
+            }
+            Err(e) => failure("failed", &e),
+        }
+    }
+
     pub(crate) fn command(&self, value: Value) -> Value {
         if self.shared.closing.get().is_some() {
             return failure("failed", &addons::closing());
@@ -155,32 +178,28 @@ impl BtAddonHost {
             Ok(r) => r,
             Err(e) => return invalid(e.to_string()),
         };
-        if let Request::TakeResult { ticket } = request {
-            let mut tickets = self.shared.tickets.lock().unwrap();
-            return match tickets.get(&ticket) {
-                Some(Some(_)) => {
-                    let result = tickets.remove(&ticket).unwrap().unwrap();
-                    self.shared.generation.fetch_add(1, Ordering::Release);
-                    result
-                }
-                Some(None) => failure("busy", &Error::new("Command is pending")),
-                None => failure("not_found", &Error::new("Unknown command ticket")),
-            };
-        }
-        let h = match self.shared.manager.lock().unwrap().clone() {
-            Ok(Some(h)) => h,
-            Ok(None) => {
-                let reason = Error::shown("The add-on manager is still starting. Try again soon.");
-                return failure("busy", &reason);
-            }
-            Err(e) => return failure("failed", &e),
-        };
         match request {
-            Request::PositionsSince { mut cursor } => {
-                let positions = h.positions_since(&mut cursor);
-                return success(json!({"cursor":cursor,"positions":positions}));
+            Request::TakeResult { ticket } => {
+                let mut tickets = self.shared.tickets.lock().unwrap();
+                return match tickets.get(&ticket) {
+                    Some(Some(_)) => {
+                        let result = tickets.remove(&ticket).unwrap().unwrap();
+                        self.shared.generation.fetch_add(1, Ordering::Release);
+                        result
+                    }
+                    Some(None) => failure("busy", &Error::new("Command is pending")),
+                    None => failure("not_found", &Error::new("Unknown command ticket")),
+                };
             }
-            Request::TakeControl => return success(json!(h.take_control_calls())),
+            Request::PositionsSince { mut cursor } => {
+                return self.at_once(|h| {
+                    let positions = h.positions_since(&mut cursor);
+                    success(json!({"cursor":cursor,"positions":positions}))
+                });
+            }
+            Request::TakeControl => {
+                return self.at_once(|h| success(json!(h.take_control_calls())));
+            }
             Request::ControlReply {
                 addon_id,
                 run,
@@ -193,14 +212,22 @@ impl BtAddonHost {
                     (None, Some(e)) => Err(e),
                     _ => return invalid("Expected one control result or error"),
                 };
-                return match h.answer_control(&addon_id, run, &request_id, outcome) {
-                    Ok(()) => success(Value::Null),
-                    Err(e) => failure("failed", &e),
-                };
+                return self.at_once(|h| {
+                    match h.answer_control(&addon_id, run, &request_id, outcome) {
+                        Ok(()) => success(Value::Null),
+                        Err(e) => failure("failed", &e),
+                    }
+                });
             }
             _ => {}
         }
+        // The rest takes its turn, and waits for a manager that is still starting. One that
+        // cannot start answers what it finds here, so the tickets are held until this is among
+        // them.
         let mut tickets = self.shared.tickets.lock().unwrap();
+        if let Err(e) = &*self.shared.manager.lock().unwrap() {
+            return failure("failed", e);
+        }
         if tickets.len() >= 128 {
             return failure("busy", &addons::overloaded());
         }
@@ -222,23 +249,21 @@ impl Drop for BtAddonHost {
 impl Shared {
     fn run(
         self: &Arc<Self>,
-        root: PathBuf,
-        version: String,
-        role: u32,
         rx: mpsc::Receiver<(u64, Request)>,
+        start: impl FnOnce() -> Result<AddonManager>,
     ) {
         if self.closing.get().is_some() {
             return;
         }
-        let result = if role == 0 {
-            AddonManager::new(root, &version)
-        } else {
-            AddonManager::connect_existing(root)
-        };
-        let mut manager = match result {
+        let mut manager = match start() {
             Ok(manager) => manager,
             Err(e) => {
-                *self.manager.lock().unwrap() = Err(e);
+                let mut tickets = self.tickets.lock().unwrap();
+                *self.manager.lock().unwrap() = Err(e.clone());
+                for (id, _) in rx.try_iter() {
+                    tickets.insert(id, Some(failure("failed", &e)));
+                }
+                drop(tickets);
                 self.generation.fetch_add(1, Ordering::Release);
                 return;
             }
@@ -285,5 +310,73 @@ impl Shared {
         let value = result.map_or_else(|e| failure("failed", &e), success);
         self.tickets.lock().unwrap().insert(id, Some(value));
         self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks for something that takes its turn, and gives its ticket.
+    fn ask(host: &BtAddonHost) -> Value {
+        host.command(json!({"schema": 1, "op": "start", "id": "com.example.none"}))
+    }
+
+    fn answer(host: &BtAddonHost, asked: &Value) -> Value {
+        assert_eq!(asked["ok"], true, "{asked}");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !host.snapshot()["completed"]
+            .as_array()
+            .unwrap()
+            .contains(&asked["ticket"])
+        {
+            assert!(Instant::now() < until, "nobody answers");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        host.command(json!({"schema": 1, "op": "take_result", "ticket": asked["ticket"]}))
+    }
+
+    /// The app may ask at once, as when a package that was opened starts it.
+    #[test]
+    fn what_is_asked_while_the_manager_starts_waits_for_it() {
+        let root = std::env::temp_dir().join(format!("backtracking-start-{}", std::process::id()));
+        let folder = root.clone();
+        let (go, started) = mpsc::channel::<()>();
+        let host = BtAddonHost::starting(move || {
+            started.recv().unwrap();
+            AddonManager::new(folder, "0.2.1", "en")
+        })
+        .unwrap();
+        let asked = ask(&host);
+        assert_eq!(host.snapshot()["ready"], false);
+        assert_eq!(host.snapshot()["completed"], json!([]));
+        // Only what is answered at once cannot wait.
+        let control = host.command(json!({"schema": 1, "op": "take_control"}));
+        assert_eq!(control["code"], "busy");
+        go.send(()).unwrap();
+        assert_eq!(
+            answer(&host, &asked)["message"],
+            "The add-on is not installed"
+        );
+        assert!(host.shutdown(Duration::from_secs(10)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_manager_that_cannot_start_answers_what_waited_for_it() {
+        let (go, started) = mpsc::channel::<()>();
+        let host = BtAddonHost::starting(move || {
+            started.recv().unwrap();
+            Err(Error::new("The folder is in use"))
+        })
+        .unwrap();
+        let asked = [ask(&host), ask(&host)];
+        go.send(()).unwrap();
+        let refused = failure("failed", &Error::new("The folder is in use"));
+        for asked in &asked {
+            assert_eq!(answer(&host, asked), refused);
+        }
+        // Nobody is there to take a turn any more.
+        assert_eq!(ask(&host), refused);
     }
 }

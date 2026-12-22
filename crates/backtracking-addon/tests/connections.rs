@@ -1,5 +1,6 @@
 use backtracking_addon::client::Client;
 use backtracking_addon::host::{Connection, Host, HostEvent};
+use backtracking_addon::manifest::Capability;
 use backtracking_addon::protocol::{
     encode_addon, AddonMessage, Appearance, HostMessage, MessageLevel, TransportState,
 };
@@ -25,11 +26,12 @@ fn wait_connected(host: &mut Host) -> Connection {
 
 #[test]
 fn handshake_delivers_stored_settings_messages_and_disconnection() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     host.expect_addon(
         "com.example.test",
         "secret",
         BTreeMap::from([("level".into(), json!("-6"))]),
+        &[Capability::Source, Capability::Settings],
     )
     .unwrap();
     let port = host.port();
@@ -45,6 +47,9 @@ fn handshake_delivers_stored_settings_messages_and_disconnection() {
         )
         .unwrap();
         assert_eq!(client.settings().get("level"), Some(&json!("-6")));
+        assert_eq!((client.app_version(), client.language()), ("test", "en"));
+        assert_eq!(client.offers(Capability::Settings), Some(true));
+        assert_eq!(client.offers(Capability::Control), Some(false));
         assert!(client.try_recv().unwrap().is_none());
         assert!(client
             .recv_timeout(Duration::from_millis(5))
@@ -86,8 +91,8 @@ fn handshake_delivers_stored_settings_messages_and_disconnection() {
 
 #[test]
 fn wrong_token_id_and_contract_receive_rejected_without_consuming_expected_token() {
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon("com.example.test", "secret", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon("com.example.test", "secret", BTreeMap::new(), &[])
         .unwrap();
     for hello in [
         json!({"type":"hello","contract":1,"token":"wrong","id":"com.example.test","version":"1"}),
@@ -124,8 +129,8 @@ fn wrong_token_id_and_contract_receive_rejected_without_consuming_expected_token
 
 #[test]
 fn silent_and_fragmented_clients_do_not_block_other_handshakes() {
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon("com.example.test", "secret", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon("com.example.test", "secret", BTreeMap::new(), &[])
         .unwrap();
     let _silent = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
     let mut partial = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
@@ -137,6 +142,33 @@ fn silent_and_fragmented_clients_do_not_block_other_handshakes() {
     good.write_all(b"{\"type\":\"hello\",\"contract\":1,\"token\":\"secret\",\"id\":\"com.example.test\",\"version\":\"1\"}\n").unwrap();
     let _connection = wait_connected(&mut host);
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_host_up_to_0_2_2_says_neither_its_language_nor_what_it_offers() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.read_exact(&mut [0; 16]).unwrap();
+        let welcome = json!({"type":"welcome","contract":1,"app":"Backtracking","app_version":"0.2.2","settings":{}});
+        writeln!(stream, "{welcome}").unwrap();
+        // Until the add-on is done with it.
+        let _ = stream.read_to_end(&mut Vec::new());
+    });
+    let client = Client::connect(
+        port,
+        "secret",
+        std::env::temp_dir(),
+        "com.example.test",
+        "1",
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    assert_eq!((client.app_version(), client.language()), ("0.2.2", "en"));
+    assert_eq!(client.offers(Capability::Control), None);
+    drop(client);
+    host.join().unwrap();
 }
 
 #[test]
@@ -161,7 +193,7 @@ fn handshake_timeout_and_truncated_line_are_reported() {
     };
     assert!(error.to_string().contains("Timed out"));
     worker.join().unwrap();
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let mut raw = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
     raw.write_all(b"{\"type\":").unwrap();
     raw.shutdown(std::net::Shutdown::Write).unwrap();
@@ -177,8 +209,8 @@ fn handshake_timeout_and_truncated_line_are_reported() {
 
 #[test]
 fn client_refuses_fifth_transport_update_in_one_second() {
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon("com.example.test", "secret", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon("com.example.test", "secret", BTreeMap::new(), &[])
         .unwrap();
     let port = host.port();
     let worker = std::thread::spawn(move || {
@@ -233,7 +265,8 @@ fn client_refuses_fifth_transport_update_in_one_second() {
 }
 
 fn raw_peer(host: &mut Host, id: &str) -> (TcpStream, Connection) {
-    host.expect_addon(id, "secret", BTreeMap::new()).unwrap();
+    host.expect_addon(id, "secret", BTreeMap::new(), &[])
+        .unwrap();
     let mut peer = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
     let hello = json!({"type":"hello","contract":1,"token":"secret","id":id,"version":"1"});
     writeln!(peer, "{hello}").unwrap();
@@ -255,7 +288,7 @@ fn receive_next(connection: &mut Connection) -> AddonMessage {
 
 #[test]
 fn malformed_appearance_envelopes_leave_the_connection_open() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut peer, mut connection) = raw_peer(&mut host, "com.example.theme");
     writeln!(peer, r#"{{"type":"appearance","rows":null}}"#).unwrap();
     assert_eq!(receive_next(&mut connection), AddonMessage::Unknown);
@@ -299,7 +332,7 @@ fn receive_appearance_burst(connection: &mut Connection, steps: std::ops::RangeI
 
 #[test]
 fn host_coalesces_appearance_floods_to_the_latest_update_per_addon() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut first, mut first_connection) = raw_peer(&mut host, "com.example.one");
     let (mut second, mut second_connection) = raw_peer(&mut host, "com.example.two");
     send_appearance_burst(&mut first, 1..=25);
@@ -315,7 +348,7 @@ fn host_coalesces_appearance_floods_to_the_latest_update_per_addon() {
 
 #[test]
 fn host_delivers_a_quiet_addons_late_appearance_update() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut peer, mut connection) = raw_peer(&mut host, "com.example.theme");
     send_appearance_burst(&mut peer, 1..=10);
     receive_appearance_burst(&mut connection, 1..=10);
@@ -329,7 +362,7 @@ fn host_delivers_a_quiet_addons_late_appearance_update() {
 
 #[test]
 fn host_delivers_a_due_appearance_with_other_messages_waiting() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut peer, mut connection) = raw_peer(&mut host, "com.example.theme");
     send_appearance_burst(&mut peer, 1..=11);
     receive_appearance_burst(&mut connection, 1..=11);
@@ -346,7 +379,7 @@ fn host_delivers_a_due_appearance_with_other_messages_waiting() {
 
 #[test]
 fn host_never_delivers_an_older_pending_appearance_after_a_new_update() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut peer, mut connection) = raw_peer(&mut host, "com.example.theme");
     send_appearance_burst(&mut peer, 1..=11);
     receive_appearance_burst(&mut connection, 1..=11);
@@ -360,7 +393,7 @@ fn host_never_delivers_an_older_pending_appearance_after_a_new_update() {
 
 #[test]
 fn host_discards_appearance_updates_on_disconnect() {
-    let mut host = Host::bind("test").unwrap();
+    let mut host = Host::bind("test", "en").unwrap();
     let (mut local_peer, mut local) = raw_peer(&mut host, "com.example.local");
     let (mut remote_peer, mut remote) = raw_peer(&mut host, "com.example.remote");
     send_appearance_burst(&mut local_peer, 1..=12);
@@ -383,8 +416,8 @@ fn host_discards_appearance_updates_on_disconnect() {
 fn a_spectrum_reaches_the_host_from_the_client_and_a_bad_one_is_refused_before_sending() {
     use backtracking_addon::protocol::SpectrumStop;
 
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon("com.example.theme", "secret", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon("com.example.theme", "secret", BTreeMap::new(), &[])
         .unwrap();
     let port = host.port();
     let stop = |color, position| SpectrumStop { color, position };
@@ -442,8 +475,8 @@ fn a_spectrum_reaches_the_host_from_the_client_and_a_bad_one_is_refused_before_s
 fn client_refuses_the_eleventh_appearance_update_in_a_rolling_second() {
     use backtracking_addon::protocol::decode_addon;
 
-    let mut host = Host::bind("test").unwrap();
-    host.expect_addon("com.example.theme", "secret", BTreeMap::new())
+    let mut host = Host::bind("test", "en").unwrap();
+    host.expect_addon("com.example.theme", "secret", BTreeMap::new(), &[])
         .unwrap();
     let port = host.port();
     let (burst_read, wait_for_burst) = mpsc::channel();

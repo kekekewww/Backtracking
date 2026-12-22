@@ -1,6 +1,7 @@
 //! Nonblocking host listener and authenticated add-on connections.
+use crate::manifest::Capability;
 use crate::protocol::{
-    self, AddonMessage, Appearance, ChannelPosition, HostMessage, Source,
+    self, AddonMessage, Appearance, ChannelPosition, HostMessage, Source, Welcome,
     MAX_APPEARANCE_MESSAGES_PER_SECOND,
 };
 use crate::transport::{below_rate_limit, Wire};
@@ -17,6 +18,7 @@ const ACCEPT_BUDGET: usize = 32;
 struct Expected {
     token: String,
     settings: BTreeMap<String, Value>,
+    capabilities: Vec<String>,
 }
 struct Pending {
     wire: Wire,
@@ -30,6 +32,7 @@ pub struct Host {
     expected: BTreeMap<String, Expected>,
     pending: Vec<Pending>,
     app_version: String,
+    language: String,
 }
 
 /// A completed handshake or a failed incoming connection.
@@ -115,7 +118,8 @@ impl PositionFilter {
 }
 
 impl Host {
-    pub fn bind(app_version: impl Into<String>) -> Result<Self> {
+    /// `language` is that of the windows, such as `en` or `zh-Hant`.
+    pub fn bind(app_version: impl Into<String>, language: impl Into<String>) -> Result<Self> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -123,6 +127,7 @@ impl Host {
             expected: BTreeMap::new(),
             pending: Vec::new(),
             app_version: app_version.into(),
+            language: language.into(),
         })
     }
 
@@ -135,30 +140,47 @@ impl Host {
     }
 
     /// Authorize one connection for a process run. Generate tokens outside this crate.
+    /// `capabilities` are the ones this host offers the add-on.
     pub fn expect_addon(
         &mut self,
         id: &str,
         token: &str,
         settings: BTreeMap<String, Value>,
+        capabilities: &[Capability],
     ) -> Result<()> {
         crate::manifest::validate_id(id)?;
         if token.is_empty() {
             return Err(Error::new("The add-on token must not be empty"));
         }
-        protocol::encode_host(&HostMessage::Welcome {
+        let expected = Expected {
+            token: token.into(),
+            settings,
+            capabilities: capabilities
+                .iter()
+                .map(|capability| capability.name().to_owned())
+                .collect(),
+        };
+        self.welcome(&expected)?;
+        self.expected.insert(id.into(), expected);
+        Ok(())
+    }
+
+    /// The line that answers the hello of an add-on.
+    fn welcome(&self, addon: &Expected) -> Result<Vec<u8>> {
+        protocol::encode_host(&HostMessage::Welcome(Welcome {
             contract: 1,
             app: "Backtracking".into(),
             app_version: self.app_version.clone(),
-            settings: settings.clone(),
-        })?;
-        self.expected.insert(
-            id.into(),
-            Expected {
-                token: token.into(),
-                settings,
-            },
-        );
-        Ok(())
+            settings: addon.settings.clone(),
+            language: Some(self.language.clone()),
+            capabilities: Some(addon.capabilities.clone()),
+        }))
+    }
+
+    /// The language for add-ons that connect from now on. Tell the others with
+    /// [`HostMessage::Language`].
+    pub fn set_language(&mut self, language: impl Into<String>) {
+        self.language = language.into();
     }
 
     pub fn forget_addon(&mut self, id: &str) {
@@ -225,13 +247,8 @@ impl Host {
                         (Some(id), reason)
                     } else {
                         let expected = self.expected.get(&id).expect("authorized id exists");
-                        let welcome = HostMessage::Welcome {
-                            contract: 1,
-                            app: "Backtracking".into(),
-                            app_version: self.app_version.clone(),
-                            settings: expected.settings.clone(),
-                        };
-                        if let Err(error) = protocol::encode_host(&welcome)
+                        if let Err(error) = self
+                            .welcome(expected)
                             .and_then(|line| pending.wire.queue(line))
                         {
                             events.push(HostEvent::Rejected {

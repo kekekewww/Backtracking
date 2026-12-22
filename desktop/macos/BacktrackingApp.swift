@@ -134,6 +134,12 @@ func verifyMacAddonSettingControls() throws {
 }
 
 @MainActor
+func verifyMacOpenedPackage() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyOpenedPackage()
+}
+
+@MainActor
 func verifyMacSelectWaitsForFreeze() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifySelectWaitsForFreeze()
@@ -2127,6 +2133,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case failed(URL, inspect: AddonInspectResult, installedVersion: String?, brokenInstalled: Bool, reason: String, note: String?)
     }
     private var addonReview: AddonReviewStage?
+    private var urlsToOpen: [URL] = []
     private var addonRemoval: (id: String, name: String, deleteData: Bool, busy: Bool, error: String?)?
     private var addonPageNotice: String?
     /// What the removal of an add-on left behind, whose card is gone.
@@ -3850,6 +3857,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             problems.append("no control switch for an add-on that declares control")
         }
+        // The log can be opened once there is one.
+        var failing = switchable
+        let logButtons = [nil, "/nonexistent/verify.switch.log"].map { (log: String?) -> Int in
+            failing.log = log
+            return controls(controller.makeAddonCardGroup(failing)).filter { ($0 as? NSButton)?.title == "Open log" }.count
+        }
+        if logButtons != [0, 1] { problems.append("Open log buttons without and with a log: \(logButtons)") }
         let link = AddonFormatting.linkIsOpenable
         if link("https://example.com/\u{7}a") || link("https://example.com/a\u{85}") || !link("https://example.com/it's") {
             problems.append("link checks")
@@ -3881,6 +3895,32 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             problems.append("what a removal left behind is not told: \(page)")
         }
         guard problems.isEmpty else { throw CaptureError("Add-on settings: " + problems.joined(separator: "; ")) }
+    }
+
+    /// A package that starts the app is kept until the window is there; a later one asks at once.
+    static func verifyOpenedPackage() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-opened-\(UUID().uuidString)", isDirectory: true)
+        let root = scratch.appendingPathComponent("addons-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        guard let host = AddonHostClient(dataRoot: root.path, appVersion: "0.2.1", primary: true) else {
+            throw CaptureError("AddonHostClient failed to start")
+        }
+        controller.attach(addonHost: host)
+        defer { host.shutdownAndFree(); controller.addonHost = nil }
+        let package = scratch.appendingPathComponent("tone.btaddon")
+        controller.application(NSApplication.shared, open: [package])
+        guard controller.urlsToOpen == [package], controller.addonReview == nil else {
+            throw CaptureError("A package that starts the app was not kept for its window")
+        }
+        controller.configurePanel()
+        defer { controller.panel?.orderOut(nil); controller.optionsPanel?.orderOut(nil) }
+        controller.application(NSApplication.shared, open: [package])
+        guard controller.addonReview != nil else {
+            throw CaptureError("A package that was opened is not asked about")
+        }
     }
 
     /// An add-on's `select` is answered once the selection's audio is frozen, not before.
@@ -5137,6 +5177,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if TestCopyConfig.current.showOptionsOnStart {
             showOptions()
         }
+        if !urlsToOpen.isEmpty {
+            _ = handleDroppedFiles(urlsToOpen)
+            urlsToOpen = []
+        }
         let timer = Timer(timeInterval: 1.0 / 15.0, target: self, selector: #selector(tick(_:)), userInfo: nil, repeats: true)
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -5343,6 +5387,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if independentWindow { NSApp.terminate(nil) }
         else { hidePanel(sender) }
         return false
+    }
+
+    /// Add-on packages that were double-clicked. Those that start the app come before its window.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let panel else {
+            urlsToOpen += urls
+            return
+        }
+        if !panel.isVisible { showPanel(panel) }
+        _ = handleDroppedFiles(urls)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -9438,7 +9492,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                                         format: $0.format, groups: $0.groups, transport: nil)
                         },
                         settings: addon.settings, actions: addon.actions,
-                        control_allowed: addon.control_allowed, control_asked: addon.control_asked)
+                        control_allowed: addon.control_allowed, control_asked: addon.control_asked,
+                        log: addon.log)
         }
         return prev.addons.map(shown) != snap.addons.map(shown) || prev.ready != snap.ready || prev.error != snap.error
     }
@@ -9996,11 +10051,11 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
         case .refused(let url, let reason, let note):
             if let note { rows.append(optionNote(note)) }
-            let heading = optionNote(tr("This file cannot be installed."))
+            let heading = optionNote(tr("This add-on cannot be installed."))
             heading.textColor = WaveformTheme.statusUnavailable
             rows.append(heading)
             rows.append(optionNote(reason))
-            rows.append(optionField(tr("Package file"), optionNote(url.path)))
+            rows.append(optionField(tr("Location"), optionNote(url.path)))
             rows.append(buttonRow([NSButton(title: tr("Close"), target: self, action: #selector(cancelAddonReview))]))
             return optionGroup(tr("Install this add-on?"), rows: rows)
 
@@ -10031,7 +10086,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             }
             rows.append(optionField(tr("Program it runs"), optionNote(info.program)))
             rows.append(optionField(tr("Unpacked size"), optionNote(AddonFormatting.sizeInFiles(bytes: info.unpacked_size, files: info.file_count))))
-            rows.append(optionField(tr("Package file"), optionNote(url.path)))
+            rows.append(optionField(tr("Location"), optionNote(url.path)))
 
             let capsHeading = NSTextField(labelWithString: tr("What it asks for"))
             capsHeading.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -10045,7 +10100,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             trust.textColor = NSColor(srgbRed: 246 / 255, green: 196 / 255, blue: 118 / 255, alpha: 1)
             rows.append(trust)
 
-            if let installedVer {
+            if let installedVer, info.change == "same" {
+                rows.append(optionNote(tr("Version {version} is already installed. Its settings and saved data are kept.", ["version": installedVer])))
+            } else if let installedVer {
                 rows.append(optionNote(tr("This replaces version {old} with version {new}. Its settings and saved data are kept.", ["old": installedVer, "new": m.version])))
             } else if broken {
                 rows.append(optionNote(tr("This replaces a broken installation of the same add-on.")))
@@ -10072,7 +10129,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 let cancelBtn = NSButton(title: tr("Cancel"), target: self, action: #selector(cancelAddonReview))
                 rows.append(buttonRow([installBtn, cancelBtn]))
             }
-            return optionGroup(tr("Install this add-on?"), rows: rows)
+            return optionGroup(AddonFormatting.installQuestion(replacing: installedVer != nil, change: info.change), rows: rows)
         }
     }
 
@@ -10211,7 +10268,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             let removeBtn = NSButton(title: tr("Remove…"), target: self, action: #selector(addonAskRemove(_:)))
             removeBtn.identifier = NSUserInterfaceItemIdentifier("addon-remove:\(addon.id)")
-            rows.append(buttonRow([removeBtn]))
+            var lastButtons = [removeBtn]
+            if addon.log != nil {
+                let logBtn = NSButton(title: tr("Open log"), target: self, action: #selector(addonOpenLog(_:)))
+                logBtn.identifier = NSUserInterfaceItemIdentifier("addon-log:\(addon.id)")
+                lastButtons.insert(logBtn, at: 0)
+            }
+            rows.append(buttonRow(lastButtons))
         }
 
         return optionGroup(addon.displayName, rows: rows)
@@ -10311,7 +10374,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         dialog.canChooseDirectories = false
         dialog.allowsMultipleSelection = false
         if let btaddonType = UTType(filenameExtension: "btaddon") {
-            dialog.allowedContentTypes = [btaddonType]
+            // Whoever makes an add-on picks the addon.json of one that is not packed.
+            dialog.allowedContentTypes = [btaddonType, .json]
         }
         let response = dialog.runModal()
         guard response == .OK, let url = dialog.url else { return }
@@ -10358,6 +10422,15 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard AddonFormatting.linkIsOpenable(link), let url = URL(string: link) else { return }
         if !NSWorkspace.shared.open(url) {
             addonPageNotice = tr("Could not open the link: {reason}", ["reason": link])
+            reloadAddonsTab()
+        }
+    }
+
+    @objc private func addonOpenLog(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, raw.hasPrefix("addon-log:"),
+              let log = currentAddonSnapshot.addon(String(raw.dropFirst("addon-log:".count)))?.log else { return }
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: log)) {
+            addonPageNotice = tr("Could not open the log: {reason}", ["reason": log])
             reloadAddonsTab()
         }
     }
@@ -11142,10 +11215,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
         case "save":
             let targetFolder = cmd.folder ?? directory(for: .saved)
-            do {
-                try FileManager.default.createDirectory(atPath: targetFolder, withIntermediateDirectories: true)
-            } catch {
-                host.controlReply(call: call, error: AddonControlError(code: "failed", message: "\(targetFolder): \(error.localizedDescription)"))
+            // The contract also takes the paths of Windows. What writes the files makes the folder.
+            guard targetFolder.hasPrefix("/") else {
+                host.controlReply(call: call, error: AddonControlError(code: "invalid_request", message: "save.folder must be a path on this Mac"))
                 return
             }
             saveSnapshot(into: targetFolder, controlCall: call)

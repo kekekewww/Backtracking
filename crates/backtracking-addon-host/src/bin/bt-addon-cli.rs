@@ -27,7 +27,8 @@ mod unix {
         let root =
             CString::new(std::env::args().nth(1).expect("Pass an absolute data root")).unwrap();
         let role = u32::from(std::env::args().nth(2).as_deref() == Some("secondary"));
-        let mut host = unsafe { bt_addon_host_new(root.as_ptr(), c"0.2.1".as_ptr(), role) };
+        let mut host =
+            unsafe { bt_addon_host_new(root.as_ptr(), c"0.2.1".as_ptr(), c"en".as_ptr(), role) };
         assert!(!host.is_null(), "Invalid data root");
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let Ok(mut value) = serde_json::from_str::<Value>(&line) else {

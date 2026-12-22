@@ -65,6 +65,7 @@
 "Options" = "選項";
 "Backtracking Options" = "Backtracking 選項";
 "Backtracking Capture Options" = "Backtracking 擷取視窗選項";
+"Could not open the log: {reason}" = "無法開啟記錄：{reason}";
 "Snapshots" = "快照";
 "New capture window" = "新增擷取視窗";
 "Could not open a capture window: {error}" = "無法開啟擷取視窗：{error}";
@@ -143,6 +144,7 @@
 "Saved snapshots folder: {folder}" = "快照資料夾：{folder}";
 "Install an add-on" = "安裝附加元件";
 "Backtracking add-on" = "Backtracking 附加元件";
+"Add-on that is not packed (addon.json)" = "未打包的附加元件 (addon.json)";
 "Could not open the link: {reason}" = "無法開啟連結：{reason}";
 "WAV sample rate" = "WAV 取樣率";
 "WAV encoding" = "WAV 編碼";
@@ -243,6 +245,7 @@
 "Start again" = "重新啟動";
 "Its settings and buttons appear here while it is running." = "附加元件執行時，這裡會顯示它的設定與按鈕。";
 "Settings" = "設定";
+"Open log" = "開啟記錄";
 "Remove…" = "移除…";
 "Remove {name}?" = "要移除「{name}」嗎？";
 "Its program is deleted, and its sources leave the source list." = "它的程式會被刪除，它提供的來源也會從來源清單中消失。";
@@ -251,10 +254,15 @@
 "Could not remove it: {reason}" = "無法移除：{reason}";
 "Removing…" = "正在移除…";
 "Install this add-on?" = "要安裝這個附加元件嗎？";
+"Update this add-on?" = "更新這個附加元件？";
+"Install the same version again?" = "重新安裝相同版本？";
+"Go back to an older version?" = "改回較舊的版本？";
+"Replace the installed version?" = "取代已安裝的版本？";
 "Reading {file}…" = "正在讀取 {file}…";
-"This file cannot be installed." = "無法安裝這個檔案。";
-"Package file" = "套件檔案";
+"This add-on cannot be installed." = "無法安裝這個附加元件。";
+"Location" = "位置";
 "Close" = "關閉";
+"Version {version} is already installed. Its settings and saved data are kept." = "已安裝版本 {version}。它的設定和已儲存的資料會保留。";
 "This replaces version {old} with version {new}. Its settings and saved data are kept." = "這會以 {new} 版取代已安裝的 {old} 版，並保留它的設定與儲存的資料。";
 "This replaces a broken installation of the same add-on." = "這會取代同一個附加元件已損壞的安裝。";
 "Homepage" = "網站";

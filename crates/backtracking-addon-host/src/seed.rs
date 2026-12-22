@@ -80,7 +80,7 @@ pub fn seed(root: &Path) -> Result<(), Error> {
             .create(&broken)?;
         fs::write(broken.join("addon.json"), b"{")?;
     }
-    let manager = AddonManager::new(root.into(), "0.2.1")?;
+    let manager = AddonManager::new(root.into(), "0.2.1", "en")?;
     let handle = manager.handle();
     for kind in wanted
         .split(',')

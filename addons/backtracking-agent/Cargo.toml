@@ -42,6 +42,9 @@ windows-sys = { version = "0.61", features = [
 backtracking-addon = { path = "../../crates/backtracking-addon", features = ["install"] }
 tokio = { version = "1", features = ["process"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops"] }
+
 [[bin]]
 name = "backtracking-agent"
 path = "src/main.rs"

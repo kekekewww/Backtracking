@@ -5,9 +5,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{ChannelRoute, Fades, FrozenTrack, Snapshot};
+use crate::{ChannelRoute, Fades, FrozenTrack, LocalTime, Snapshot};
 
 const PHASES: usize = 256;
 /// How many output frames one piece of a clip holds, whatever the length of the clip.
@@ -543,135 +542,6 @@ fn export_clip_named(
     }
 }
 
-/// Calendar fields of the moment a take was exported, in the user's time zone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TakeTime {
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-}
-
-impl TakeTime {
-    /// Local wall-clock time, or UTC where the platform cannot report it.
-    fn now() -> Self {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        local_time(seconds).unwrap_or_else(|| Self::from_utc_seconds(seconds))
-    }
-
-    fn from_utc_seconds(seconds: u64) -> Self {
-        let days = (seconds / 86_400) as i64;
-        let time = (seconds % 86_400) as u32;
-        // Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's civil_from_days).
-        let shifted = days + 719_468;
-        let era = shifted.div_euclid(146_097);
-        let day_of_era = shifted.rem_euclid(146_097);
-        let year_of_era =
-            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-        let shifted_month = (5 * day_of_year + 2) / 153;
-        let month = if shifted_month < 10 {
-            shifted_month + 3
-        } else {
-            shifted_month - 9
-        };
-        Self {
-            year: (year_of_era + era * 400 + i64::from(month <= 2)) as i32,
-            month: month as u32,
-            day: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32,
-            hour: time / 3_600,
-            minute: time / 60 % 60,
-            second: time % 60,
-        }
-    }
-}
-
-// The core has no dependencies, so local time comes straight from the platform.
-#[cfg(windows)]
-fn local_time(_seconds: u64) -> Option<TakeTime> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTimeFields {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetLocalTime(time: *mut SystemTimeFields);
-    }
-    let mut fields = SystemTimeFields::default();
-    // SAFETY: GetLocalTime fills the SYSTEMTIME it is given and cannot fail.
-    unsafe { GetLocalTime(&mut fields) };
-    (fields.month != 0).then(|| TakeTime {
-        year: i32::from(fields.year),
-        month: u32::from(fields.month),
-        day: u32::from(fields.day),
-        hour: u32::from(fields.hour),
-        minute: u32::from(fields.minute),
-        second: u32::from(fields.second),
-    })
-}
-
-// Every 64-bit Unix has a 64-bit `time_t`. Other Unix targets fall back to UTC.
-#[cfg(all(unix, target_pointer_width = "64"))]
-fn local_time(seconds: u64) -> Option<TakeTime> {
-    use std::ffi::{c_char, c_int, c_long};
-
-    // `struct tm` as laid out by glibc, musl and the BSD family (macOS included).
-    #[repr(C)]
-    struct Tm {
-        second: c_int,
-        minute: c_int,
-        hour: c_int,
-        day: c_int,
-        month: c_int,
-        year: c_int,
-        weekday: c_int,
-        day_of_year: c_int,
-        daylight_saving: c_int,
-        utc_offset: c_long,
-        zone: *const c_char,
-        // Slack for a C library whose `struct tm` carries more than the fields above.
-        reserve: [u64; 8],
-    }
-    extern "C" {
-        fn localtime_r(time: *const i64, result: *mut Tm) -> *mut Tm;
-    }
-    let time = i64::try_from(seconds).ok()?;
-    let mut fields = std::mem::MaybeUninit::<Tm>::zeroed();
-    // SAFETY: both pointers are valid for the call, and `localtime_r` writes only a `struct tm`,
-    // which is no larger than `Tm`. A zeroed `Tm` is a valid value should a field stay unwritten.
-    let fields = unsafe {
-        if localtime_r(&time, fields.as_mut_ptr()).is_null() {
-            return None;
-        }
-        fields.assume_init()
-    };
-    Some(TakeTime {
-        year: fields.year.checked_add(1_900)?,
-        month: u32::try_from(fields.month.checked_add(1)?).ok()?,
-        day: u32::try_from(fields.day).ok()?,
-        hour: u32::try_from(fields.hour).ok()?,
-        minute: u32::try_from(fields.minute).ok()?,
-        second: u32::try_from(fields.second).ok()?,
-    })
-}
-
-#[cfg(not(any(windows, all(unix, target_pointer_width = "64"))))]
-fn local_time(_seconds: u64) -> Option<TakeTime> {
-    None
-}
-
 fn clip_seconds(frames: usize, sample_rate: u32) -> f64 {
     frames as f64 / f64::from(sample_rate.max(1))
 }
@@ -829,10 +699,10 @@ pub fn file_name_source(name: &str) -> Option<String> {
 /// The part of a file name a DAW reads the take by: when it was taken, how long it is, and the
 /// tempo if known. It follows the source and lane, which [`TakeLabel`] adds.
 fn dated_take(seconds: f64, tempo_bpm: Option<f64>) -> String {
-    dated_take_at(TakeTime::now(), seconds, tempo_bpm)
+    dated_take_at(LocalTime::now(), seconds, tempo_bpm)
 }
 
-fn dated_take_at(time: TakeTime, seconds: f64, tempo_bpm: Option<f64>) -> String {
+fn dated_take_at(time: LocalTime, seconds: f64, tempo_bpm: Option<f64>) -> String {
     let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
     let mut name = format!(
         "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}_{seconds:.1}s",
@@ -2010,7 +1880,7 @@ mod tests {
 
     #[test]
     fn export_file_names_are_recognised_and_other_files_are_not() {
-        let time = TakeTime {
+        let time = LocalTime {
             year: 2026,
             month: 11,
             day: 14,
@@ -2070,7 +1940,7 @@ mod tests {
 
     #[test]
     fn take_names_show_local_date_time_length_and_tempo() {
-        let time = TakeTime {
+        let time = LocalTime {
             year: 2026,
             month: 11,
             day: 14,
@@ -2103,7 +1973,7 @@ mod tests {
         assert_take_shape(&name, "12.4s");
         assert_eq!(unnamed.file_stem(&take, 2), format!("{name}_2"));
         // Names sort in the order they were taken, whatever the clip length.
-        let later = TakeTime {
+        let later = LocalTime {
             minute: 33,
             second: 0,
             ..time
@@ -2113,7 +1983,14 @@ mod tests {
 
     #[test]
     fn take_names_lead_with_the_source_and_its_lane() {
-        let time = TakeTime { year: 2026, month: 11, day: 17, hour: 9, minute: 5, second: 0 };
+        let time = LocalTime {
+            year: 2026,
+            month: 11,
+            day: 17,
+            hour: 9,
+            minute: 5,
+            second: 0,
+        };
         let take = dated_take_at(time, 12.44, None);
         let stem = |source: &str, lane| TakeLabel::new(source, lane).file_stem(&take, 1);
         assert_eq!(stem("Spotify", Some(Lane::A)), "Backtracking_Spotify_A_2026-11-17_09-05-00_12.4s");
@@ -2161,56 +2038,6 @@ mod tests {
         let spaced = format!("{} tail", "x".repeat(SOURCE_NAME_LIMIT - 1));
         let cut = file_name_source(&spaced).unwrap();
         assert_eq!(cut, "x".repeat(SOURCE_NAME_LIMIT - 1));
-    }
-
-    #[test]
-    fn utc_fallback_converts_epoch_seconds_to_calendar_fields() {
-        let fields = |seconds| {
-            let time = TakeTime::from_utc_seconds(seconds);
-            (
-                time.year,
-                time.month,
-                time.day,
-                time.hour,
-                time.minute,
-                time.second,
-            )
-        };
-        assert_eq!(fields(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(fields(951_782_399), (2000, 2, 28, 23, 59, 59));
-        assert_eq!(fields(951_782_400), (2000, 2, 29, 0, 0, 0));
-        assert_eq!(fields(1_700_000_000), (2023, 11, 14, 22, 13, 20));
-        assert_eq!(fields(4_102_444_799), (2099, 12, 31, 23, 59, 59));
-    }
-
-    #[test]
-    fn take_time_is_the_local_wall_clock() {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let local = local_time(seconds).expect("this platform reports local time");
-        let utc = TakeTime::from_utc_seconds(seconds);
-        assert!((1..=12).contains(&local.month) && (1..=31).contains(&local.day));
-        assert!(local.hour < 24 && local.minute < 60 && local.second < 61);
-        // Time zones sit within a day of UTC, on quarter-hour offsets.
-        let date = |time: TakeTime| (time.year, time.month, time.day);
-        let minutes = |time: TakeTime| i64::from(time.hour) * 60 + i64::from(time.minute);
-        let day_shift = match date(local).cmp(&date(utc)) {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Greater => 1,
-        };
-        let offset = minutes(local) + day_shift * 1_440 - minutes(utc);
-        assert!(
-            (-12 * 60..=14 * 60).contains(&offset),
-            "offset {offset} min"
-        );
-        // The two clocks are read a moment apart, so the minute may have ticked over.
-        assert!(
-            matches!(offset.rem_euclid(15), 0 | 1 | 14),
-            "offset {offset} min"
-        );
     }
 
     #[test]
@@ -2391,7 +2218,14 @@ mod tests {
 
     #[test]
     fn every_lane_letter_is_recognised_and_near_misses_are_not() {
-        let time = TakeTime { year: 2026, month: 11, day: 14, hour: 15, minute: 32, second: 7 };
+        let time = LocalTime {
+            year: 2026,
+            month: 11,
+            day: 14,
+            hour: 15,
+            minute: 32,
+            second: 7,
+        };
         let take = dated_take_at(time, 12.44, Some(120.0));
         for index in 0..crate::MAX_LANES {
             for source in ["", "Spotify", "Mic_2"] {

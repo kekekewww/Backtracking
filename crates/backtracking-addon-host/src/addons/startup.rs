@@ -89,13 +89,18 @@ fn stale_file(name: &str) -> bool {
     let copy = name
         .strip_prefix(".install-")
         .and_then(|name| name.strip_suffix(".btaddon"));
+    // While the folder of an add-on is packed into such a copy.
+    let packing = name
+        .strip_prefix('.')
+        .and_then(|name| transaction_id(name, ".pack-"));
     let unfinished = name
         .strip_prefix(".addon-host-")
         .and_then(|name| name.strip_suffix(".tmp"))
         .and_then(|name| name.rsplit_once('-').map(|(_, token)| token));
-    copy.or(unfinished).is_some_and(|token| {
-        token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
-    })
+    packing.is_some()
+        || copy.or(unfinished).is_some_and(|token| {
+            token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// Puts back the version an interrupted update had moved aside. `package::install` keeps it
@@ -309,6 +314,7 @@ mod tests {
             format!(".install-{token}.btaddon"),
             format!(".addon-host-v1.json-{token}.tmp"),
             format!(".addon-host-endpoint-v1.json-{token}.tmp"),
+            format!(".{ID}.pack-1-2"),
         ] {
             fs::write(dir.0.join(name), "stale").unwrap();
         }

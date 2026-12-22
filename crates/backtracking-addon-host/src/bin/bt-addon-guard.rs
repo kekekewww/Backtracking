@@ -1,10 +1,12 @@
 //! Private helper. Its stdin is the lifetime of the parent host. The guard owns
 //! a process group so the group number cannot be reused before cleanup.
+//! Its stdout tells the host the number of the process and its exit code. Its
+//! stderr is where both output streams of the add-on go.
 #[cfg(unix)]
 mod unix {
     use std::{
         io::{self, Write},
-        os::unix::process::ExitStatusExt,
+        os::{fd::AsFd, unix::process::ExitStatusExt},
         process::{Command, Stdio},
     };
     #[cfg(target_os = "macos")]
@@ -75,11 +77,12 @@ mod unix {
         }
         let mut args = std::env::args_os().skip(1);
         let Some(program) = args.next() else { return };
+        let output = io::stderr().as_fd().try_clone_to_owned();
         let mut child = match Command::new(program)
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(output.map_or_else(|_| Stdio::null(), Stdio::from))
+            .stderr(Stdio::inherit())
             .spawn()
         {
             Ok(child) => child,

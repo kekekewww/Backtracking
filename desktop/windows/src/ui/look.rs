@@ -973,6 +973,7 @@ mod tests {
             actions: Vec::new(),
             control_allowed: false,
             control_asked: false,
+            log: None,
         }
     }
 

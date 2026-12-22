@@ -8,9 +8,9 @@ The minimal C smoke test in examples/link.c needs no extra frameworks.
 
 ## Ownership and polling
 Each handle owns an independent worker. Primary owns the data root, secondary proxies
-the primary. Supply the absolute root and app version at creation. Compare generations
-for inequality, then read the snapshot. The generation embedded in the snapshot is
-the one to remember. Poll control and positions independently of snapshot changes.
+the primary. Supply the absolute root, the app version and the language of the app's
+texts (en or zh-Hant) at creation. Compare generations for inequality, then read the
+snapshot. The generation embedded in the snapshot is the one to remember. Poll control and positions independently of snapshot changes.
 The first shutdown request starts background cleanup. A primary sends quit to
 all its add-ons and terminates remaining groups after a shared two-second grace
 period. A secondary closes its own proxy. A package transaction in progress
@@ -41,7 +41,8 @@ ready (bool), error (string or null) and error_parts, addons (array), appearance
 add-on id, values are protocol Appearance), completed (array of outstanding completed ticket ids).
 Each addon has id, manifest (object or null), enabled, state, reason (string or null) and reason_parts,
 pid (u32 or null), message (null or {level,text}), sources, settings, actions,
-control_allowed, control_asked. State values are stopped, starting, running, stopping,
+control_allowed, control_asked, log (string or null). log is the path of the file with what the
+add-on printed, once it has printed something or a run went wrong. State values are stopped, starting, running, stopping,
 not_responding, failed, broken_package. Each source is the v1 protocol Source including
 sender, formats, format, optional groups and transport. Settings have declaration and value.
 Protocol objects, spelling, units, omitted optional fields and control state follow
@@ -64,7 +65,7 @@ after its deadline yields one timeout. A ticket is scoped to its handle. Before 
 
 |op|additional fields or return value|
 |---|---|
-|inspect|path; returns manifest, program, file_count, entry_count, unpacked_size, review_id|
+|inspect|path of a package, of the folder of an add-on that is not packed, or of the addon.json in it; returns manifest, program, file_count, entry_count, unpacked_size, review_id and change|
 |install|path, review_id (64 lowercase SHA-256 hex characters); returns same summary without review_id|
 |remove|id, delete_data (bool)|
 |set_enabled|id, enabled (bool)|
@@ -83,6 +84,8 @@ after its deadline yields one timeout. A ticket is scoped to its handle. Before 
 
 Package review accepts regular input files up to 1 GiB, including ZIP overhead.
 The SDK enforces its separate 512 MiB unpacked limit.
+change tells what installing the package does to the version that is installed: newer, same or
+older. It is null when none is installed, or when the two versions cannot be compared.
 
 remove can fail after the add-on is gone, when its saved data cannot be deleted. It then
 is no longer in snapshot.addons and message says what stays.
@@ -126,7 +129,8 @@ the warning and floor. A frozen track remains valid until bt_frozen_positions_fr
 The host resolves bt-addon-guard beside current_exe(). build.sh copies it from the same
 cargo build to `Contents/MacOS/bt-addon-guard` and signs it before the enclosing .app.
 Each running add-on has its own guard. Closing the host's pipe, including on SIGKILL,
-wakes the guard to terminate its group. The launched add-on inherits only null stdio.
+wakes the guard to terminate its group. What the add-on prints goes to its log. Its standard
+input is empty.
 
 ## Local backend verification
 From the checkout root with Rust 1.99.1, set HOME and TMPDIR to dedicated test

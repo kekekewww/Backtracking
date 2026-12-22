@@ -4,6 +4,7 @@ mod export;
 mod fade;
 mod ffi;
 pub mod lanes;
+mod local_time;
 mod meter;
 mod positions;
 mod positions_ffi;
@@ -30,6 +31,7 @@ pub use export::{
     WavSampleFormat, SOURCE_NAME_LIMIT,
 };
 pub use fade::{dragged_fades, fade_waveform_bins, FadeEnd, Fades};
+pub use local_time::LocalTime;
 pub use meter::MeterReadings;
 pub use positions::{FrozenPositionTrack, Position, PositionKey, PositionTrack, MAX_POSITION_BYTES};
 pub use preview::{Preview, PreviewGate, PreviewSlot, SlotRender};
