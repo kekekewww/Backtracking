@@ -133,10 +133,10 @@ wakes the guard to terminate its group. What the add-on prints goes to its log. 
 input is empty.
 
 ## Local backend verification
-From the checkout root with Rust 1.99.1, set HOME and TMPDIR to dedicated test
-directories. Build the host workspace and the SDK test programs and run the lifecycle
-test. Pass the optional Agent package to include a real stdio MCP call to get_state.
-The reply's capture data in this test comes from the CLI fixture.
+From the checkout root of a Mac, build the host workspace and the SDK test programs and
+run the lifecycle test. It keeps all it writes below target. Pass the optional Agent package
+to include a real stdio MCP call to get_state. The reply's capture data in this test comes
+from the CLI fixture. The macOS job of the desktop verification workflow runs it too.
 
 ```sh
 cargo build --locked -p backtracking-addon-host

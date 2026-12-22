@@ -140,6 +140,14 @@ jobs:
       - name: Test add-on contract and package installer
         if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path crates/backtracking-addon/Cargo.toml --all-features
+      - name: Install, run, allow, crash and stop real add-ons
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked -p backtracking-addon-host
+          cargo build --locked --manifest-path crates/backtracking-addon/Cargo.toml --features install --examples --bins
+          bash addons/backtracking-agent/pack-macos.sh
+          python3 crates/backtracking-addon-host/tests/lifecycle.py \
+            --agent addons/backtracking-agent/target/backtracking-agent.btaddon
       - name: Let Clippy read what macOS builds
         if: ${{ !cancelled() }}
         env:
