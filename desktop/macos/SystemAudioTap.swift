@@ -1363,6 +1363,8 @@ final class SystemAudioTap {
     /// The frame at which a lane started over, because its source came back in channels that
     /// nothing it held could go on in.
     private var startedOver: [UInt64?]
+    /// `hasRecorded` before the last clear, while that can be undone.
+    private var recordedBeforeClear: [Bool]?
     private var laneCapErrors: [String?]
     private var slots: [Slot]
     private var running = false
@@ -1499,7 +1501,7 @@ final class SystemAudioTap {
         var overflowed = false
         let timeline = self.timeline
         captureQueue.sync {
-            let first = bt_tracks_first_frame(timeline.core)
+            let first = bt_tracks_first_held_frame(timeline.core)
             let end = bt_tracks_end_frame(timeline.core)
             let retained: Range<UInt64>? = first < end ? first..<end : nil
             for (index, buf) in positionBuffers.enumerated() {
@@ -1919,15 +1921,41 @@ final class SystemAudioTap {
         return change
     }
 
-    /// Lets go of all audio. Lanes that had kept their channels for it take those of their sources.
+    /// Lets go of all audio, but for a while `undoClear` brings it back. Lanes that had kept their
+    /// channels for it take those of their sources instead, which cannot be undone.
     @discardableResult
     func clear() -> SourceChange {
-        captureQueue.sync { bt_tracks_clear(timeline.core) }
-        clearPositionTracks()
+        // A second clear in a row holds on to what the first one took.
+        let earlier = canUndoClear ? recordedBeforeClear : nil
+        let undoable: Bool = captureQueue.sync { () -> Bool in
+            bt_tracks_clear_with_undo(timeline.core)
+            return bt_tracks_can_undo_clear(timeline.core) != 0
+        }
+        recordedBeforeClear = undoable ? (earlier ?? hasRecorded) : nil
+        if !undoable { clearPositionTracks() }
         startedOver = Array(repeating: nil, count: laneCount)
         // A lane that cannot start keeps nothing any more either.
         for lane in lanes.indices where laneCapErrors[lane] != nil { hasRecorded[lane] = false }
         return giveUpOutlivedChannels()
+    }
+
+    /// Whether `undoClear` still brings audio back. It lets go of that audio once it does not.
+    var canUndoClear: Bool {
+        guard recordedBeforeClear != nil else { return false }
+        if bt_tracks_can_undo_clear(core) != 0 { return true }
+        recordedBeforeClear = nil
+        let held = heldFrames
+        for buf in positionBuffers { buf?.retain(held) }
+        return false
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    func undoClear() -> Bool {
+        guard let recorded = recordedBeforeClear,
+              captureQueue.sync(execute: { bt_tracks_undo_clear(timeline.core) }) != 0 else { return false }
+        recordedBeforeClear = nil
+        hasRecorded = zip(hasRecorded, recorded).map { $0 || $1 }
+        return true
     }
 
     /// Lanes that kept their channels take those of their sources once nothing they hold needs the

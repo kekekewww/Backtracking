@@ -2,13 +2,35 @@
 
 ## 使用方式
 
-桌面版可在 **選項 → 更新／Options → Updates** 查看目前版本、選擇更新方式（**安裝前先詢問／Ask before installing**、**啟動時自動更新／Automatically update at startup** 或 **手動檢查／Check manually**）、手動檢查，以及重看上次更新內容。第一次遇到已簽署的新版會顯示 GitHub Release 說明。**下個版本再提示／Ask again for the next version** 只跳過當前版本，**不再顯示更新詢問／Stop asking** 則改為手動檢查。macOS 版啟動時先開始錄音，再檢查更新；自動更新在背景下載，下次啟動時才安裝，不會清除已錄的歷史。Windows 版啟動時先處理更新，再開始錄音。離線、檢查逾時或更新失敗時會繼續使用目前版本。較新的 Release 沒有附上已簽署的更新檔時，Windows 版會在「選項」註明新版本，請從 GitHub Releases 下載並覆蓋安裝。
+桌面版可在 **選項 → 更新／Options → Updates** 查看目前版本、選擇更新方式（**安裝前先詢問／Ask before installing**、**啟動時自動更新／Automatically update at startup** 或 **手動檢查／Check manually**）、手動檢查，以及重看上次更新內容。
+
+啟動時先開始錄音，再檢查更新。有新版時會顯示 GitHub Release 說明，並有四個選擇：
+
+- **立即更新／Update now** 只安裝這一次，下個版本會再詢問。
+- **更新並啟用自動更新／Update and turn on automatic updates** 安裝這一版，之後的新版本在背景下載，下次啟動時才安裝，不會清除已錄的歷史。
+- **下個版本再提示／Ask again for the next version** 只跳過當前版本。
+- **不再顯示更新詢問／Stop asking** 改為手動檢查。
+
+同意更新後，Backtracking 會在下載完成時重新啟動，並重新開始記錄歷史。跳過的版本仍可在「選項 → 更新」安裝。離線、檢查逾時或更新失敗時會繼續使用目前版本。安裝失敗的版本不會在每次啟動時重試，重新選擇更新方式後會再試一次。較新的 Release 沒有附上已簽署的更新檔時，「選項」會註明新版本，請從 GitHub Releases 下載並覆蓋安裝。
 
 第一次使用需手動安裝已內建發行公鑰的版本。後續可由更新器從 GitHub Release 下載並驗證對應平台的更新檔。
 
 ## Update behavior
 
-The desktop updater uses the latest published stable GitHub Release. On a manual start or at sign-in, macOS starts capture first and checks after it, while Windows checks before starting capture. The first signed update prompts for consent. Users can skip that version, switch to manual checks, or enable automatic installation. Options contains the installed version, update mode, a manual check, an explicit restart action, and release notes. When a newer release carries no signed files, the Windows app names it in Options and asks for a manual download from GitHub Releases. A restart clears the capture history, so with automatic updates macOS downloads the package in the background and installs it at the next start. An update that the user accepts restarts the application as soon as it is downloaded, and the dialog says so. The updater waits for the running application to exit, keeps a backup, and restores it if the new application cannot report a healthy launch. macOS does not try a version that could not be installed again at each start; choosing an update mode makes it try once more.
+The desktop updater uses the latest published stable GitHub Release. On a manual start or at sign-in, Backtracking opens its window and starts capture first, and looks for an update after that. When the first look fails, as it can at sign-in before the network is up, it looks once more after 30 seconds.
+
+A new signed release prompts for consent:
+
+- **Update now** installs this version. The next one asks again.
+- **Update and turn on automatic updates** installs this version. Later ones are downloaded in the background and installed at the next start, because a restart clears the capture history.
+- **Ask again for the next version** skips this version. Options still offers it.
+- **Stop asking** switches to manual checks.
+
+An update that the user accepts restarts the application as soon as it is downloaded, and the dialog says so. Return and Enter choose **Ask again for the next version**, so a dialog that appears while the user types never restarts the application.
+
+Options contains the installed version, update mode, a manual check, an explicit restart action, and release notes. When a newer release carries no signed files, Options names it and asks for a manual download from GitHub Releases.
+
+The updater waits for the running application to exit, keeps a backup, and restores it if the new application cannot report a healthy launch. A version that could not be installed is not tried again at each start; choosing an update mode makes it try once more. A package that waits for the next start is checked again before it is installed: its signature, its size and SHA-256, and that it is newer than the installed version.
 
 ## Prepare the release key
 

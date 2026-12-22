@@ -22,7 +22,7 @@ Windows 上請把要取樣的程式輸出到預設播放裝置。若 DAW 使用 
 
 介面的文字在本文寫成 **中文／English**，視窗依[介面語言](#介面語言)顯示其中一種。
 
-點擊工具列的齒輪可開啟 **選項／Options**。在插件視窗內按滑鼠右鍵也會開啟「選項」；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **暫停擷取／Pause capture**（暫停時為 **繼續擷取／Resume capture**，無法擷取時為 **重試擷取／Retry capture**）、**清除擷取內容／Clear capture**、**儲存快照／Save snapshot**、**分開編輯／Edit separately**、**只顯示波形／Show waveform only**、**保持在最上層／Keep on top**、**選項…／Options…** 與 **結束／Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除擷取內容；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，桌面版可在「選項」的 **快速鍵／Hotkeys** 頁變更，見[快速鍵](#快速鍵桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **保持在最上層／Keep on top**。
+點擊工具列的齒輪可開啟 **選項／Options**。在插件視窗內按滑鼠右鍵也會開啟「選項」；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **暫停擷取／Pause capture**（暫停時為 **繼續擷取／Resume capture**，無法擷取時為 **重試擷取／Retry capture**）、**清除擷取內容／Clear capture**（清除後 10 秒內下方多出 **復原清除／Undo clear**）、**儲存快照／Save snapshot**、**分開編輯／Edit separately**、**只顯示波形／Show waveform only**、**保持在最上層／Keep on top**、**選項…／Options…** 與 **結束／Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除擷取內容；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，桌面版可在「選項」的 **快速鍵／Hotkeys** 頁變更，見[快速鍵](#快速鍵桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **保持在最上層／Keep on top**。
 
 「選項」左側是分類，右側以一列一項的直向清單顯示設定。頁標題使用較大粗體，分組與欄位有明確層級，主要文字至少 15。保留時間、自動續錄、透明度和 WAV 格式使用下拉選單；少於 10 項時依實際項目數決定高度，最多顯示 10 列，超過則在選單內捲動。右側內容較長時向下捲動。桌面設定視窗可調整大小，底部關閉按鈕維持可見。插件會向 DAW 要求放大設定視窗，關閉後恢復原尺寸。
 
@@ -64,6 +64,7 @@ macOS 桌面版可使用滑鼠右鍵或觸控板的次要點擊開啟選單。`C
 - 單一來源可顯示合併波形或上下兩列 L／R。啟用 A／B 時，上列顯示 A、下列顯示 B，各占波形區的一半，並各自顯示音量。
 - 完成框選或保存整段時，旗標標記範圍頭尾。`Shift` 加左鍵拖曳可直接吸附框選；Windows 的 `Ctrl`／macOS 的 `Option` 保留自由框選，也可再加 `Shift` 吸附。目標依附近可見旗標、已畫小節線、已畫秒數線的順序，同類選最近位置；拖動中的端點不吸附自己。只吸附目前畫出的目標；全透明時參考線隱藏，旗標仍可見、可操作。
 - 框選、調整旗標、縮放或平移會固定原編輯素材與視野，背景照常擷取。即時歷史循環覆寫或縮短保留時間，不會改變固定選區的原始取樣；A／B 共用起訖。完成或取消編輯後回到即時視野，手動暫停的狀態不變。
+- 在波形上捲動滑鼠滾輪可縮放。放大後可左右平移：按住中鍵拖曳、在觸控板或滑鼠上水平捲動，或按住 `Shift` 捲動滾輪。
 - 波形區間數、筆畫和參考線密度依實際音訊區域、可見時間跨度及互動狀態調整。
 - 遠／中倍率以連續 min/max 填色與輪廓顯示峰值範圍，放大到個別取樣時改為連接原始 samples 的折線。最小縮放範圍依波形實際寬度決定，約讓一個 sample 占四個邏輯像素；調整視窗尺寸保留原視野，後續縮放遵守有效上下限。這些畫法不改變選區或匯出取樣；[本輪驗證紀錄](QUIET_CAPTURE_AND_WAVEFORM_2026-11-14.md)另列測試狀態。
 - **儲存快照／Save snapshot**、全域快照快速鍵與成功拖放會同時匯出 A／B。兩個 WAV 使用同一起訖和取樣率。若 DAW 要求指定匯入位置，可選擇分開音軌並使用相同開始位置。開啟[分開編輯](#分開編輯)時，選區只匯出選取的列，沒有選區時拖出的是游標所在的那一列。
@@ -91,9 +92,9 @@ Windows 和 macOS 桌面版採用無邊框視窗。以下手勢可自由移動�
 
 Windows 桌面版啟用 **保持在最上層／Keep on top** 時，若工作列等同一桌面的視窗蓋住 Backtracking，程式會重新提升自身層級，並保留目前的輸入焦點。安全桌面與受保護的系統畫面由 Windows 管理。
 
-Windows 桌面版可從工作列右側的系統匣顯示或隱藏視窗。隱藏視窗後，錄音仍可在背景繼續。要停止程式，可從系統匣或設定選擇 **結束／Quit**。先將 `Backtracking.exe` 放在固定位置，再開啟 **隨 Windows 啟動／Start with Windows**。Backtracking 會在登入 Windows 時開啟並還原上次的視窗位置。
+Windows 桌面版沒有工作列按鈕，圖示在工作列右側的系統匣（圖示較多時會收在 **^** 裡）。點一下圖示可顯示視窗；按右鍵可顯示或隱藏視窗、暫停或繼續擷取、儲存快照、開啟「選項」，或結束程式。隱藏視窗後，錄音仍在背景繼續；第一次用 `Alt` + `F4` 或「選項」隱藏視窗時，Windows 通知會說明圖示的位置。視窗隱藏時，用選單或全系統快速鍵儲存快照，結果也會以通知顯示。這些通知都沒有聲音，若已在 Windows 設定中關閉通知就不會出現。要停止程式，可從系統匣或設定選擇 **結束／Quit**。先將 `Backtracking.exe` 放在固定位置，再開啟 **隨 Windows 啟動／Start with Windows**。Backtracking 會在登入 Windows 時開啟並還原上次的視窗位置。
 
-macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。
+macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、儲存快照、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。
 
 | 動作 | Windows 桌面版 | macOS 桌面版 |
 | --- | --- | --- |
@@ -166,13 +167,15 @@ macOS 版在「選項」→ **來源／Sources** 提供 **新增來源／Add sou
 
 在完整介面中，未框選時將游標移到波形上會預覽整段保留音訊。從波形按住左鍵拖出 Backtracking 視窗，成功放到接受 WAV 的位置後，即可匯出這整段音訊。例如保留時間設為 20 秒，錄滿時匯出 20 秒，目前只收錄 7 秒時就匯出 7 秒。完整介面和只顯示波形模式都以波形線條的反相配色標示框選區間，自由框選與 `Shift` 吸附框選皆適用。匯出時使用該區間。
 
+還沒有錄到聲音時，波形區會說明保留多久的音訊。第一次成功拖出檔案或儲存快照之前，狀態列會提示如何框選與匯出。
+
 | 動作 | Windows | macOS | 結果 |
 | --- | --- | --- | --- |
 | 進入框選模式 | 按住 `Ctrl` 自由框選，或 `Shift` 吸附框選 | 按住 `Option` 自由框選，或 `Shift` 吸附框選 | `Ctrl`／`Option` 再加 `Shift` 也可吸附。 |
 | 匯入 DAW | 在波形上按住滑鼠左鍵並拖出 | 在波形上按住滑鼠左鍵並拖出 | 檔案就緒後，拖到 REAPER 時間軸、FL Studio Playlist 或其他接受 WAV 的位置。 |
 | 指定起訖點 | `Ctrl` 或 `Shift` 加左鍵拖曳 | `Option` 或 `Shift` 加左鍵拖曳 | 放開後保留固定素材與選區，背景擷取維持原狀；放開修飾鍵後可拖出選取區。 |
 
-單擊、框選和視窗內的拖曳只會操作波形。要匯出框選片段，請拖出後放到可接受 WAV 的位置，或從「選項」選擇 **儲存快照／Save snapshot**。取消拖曳、拖回原視窗放開或目標拒絕時，不會留下匯出檔。若 WAV 還在準備，請保持按住滑鼠再放開。DAW 拒絕拖放時，可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。
+單擊、框選和視窗內的拖曳只會操作波形。要匯出框選片段，請拖出後放到可接受 WAV 的位置，或從「選項」選擇 **儲存快照／Save snapshot**。取消拖曳、拖回原視窗放開或目標拒絕時，不會留下匯出檔，選區也會保留，可以直接再拖一次。單擊波形則會取消選區。若 WAV 還在準備時就放開滑鼠，狀態列會提示檔案還沒準備好。DAW 拒絕拖放時，可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。
 
 Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並回到即時視野，不寫檔；背景錄音保持原狀，不會解除手動暫停。桌面版的這兩個鍵是預設值，可在[快速鍵](#快速鍵桌面版)變更。
 
@@ -216,13 +219,17 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 | 從任何地方儲存快照（全系統） | `Alt` 加數字 1 左側的鍵 | `Fn`／Globe 加數字 1 左側的鍵 |
 | 暫停或繼續擷取 | `Space` | `Space` |
 | 清除擷取內容 | `Delete` | `Fn` + `Delete` |
+| 復原清除 | `Ctrl` + `Z` | `Command` + `Z` |
+| 全選 | `Ctrl` + `A` | `Command` + `A` |
 | 取消選取 | `Esc`、`Backspace` | `Esc`、`Delete` |
 | 分開編輯 | 單獨輕按右側 `Ctrl` | 單獨輕按右側 `Command` |
 | 儲存快照、只顯示波形、保持在最上層、開啟選項、結束 | 未設定 | 未設定 |
 
-以下以 Windows 的按鍵說明。macOS 的全系統快速鍵需要搭配 `Fn`／Globe、`Control`、`Option` 或 `Command`，並需要「輸入監控」權限；`Esc` 只能用於取消選取，`Tab` 與 `Command` 加 Q、W、X、C、V、A、Z 無法使用。
+不用滑鼠也能框選。**全選／Select all** 會選取目前保留的所有音訊，包含每一列；接著用方向鍵修剪：`←`、`→` 移動起點旗標，加 `Shift` 移動終點旗標。每按一次移動目前顯示範圍的百分之一，再加 `Ctrl`（macOS 為 `Option`）則移動千分之一。選好後按 `Space` 試聽，再以 **儲存快照／Save snapshot** 儲存選區；它的快速鍵可在這一頁設定。已指定給其他動作的方向鍵只執行那個動作。插件沒有鍵盤框選，因為這些按鍵屬於 DAW。
 
-全系統快速鍵需要搭配 `Ctrl` 或 `Alt`，在其他程式位於前景時也有效；錄製新按鍵期間會暫時停用，以免觸發。其他快速鍵只在 Backtracking 視窗位於前景時有效。有選區時，暫停擷取的按鍵改為試聽選區，清除的按鍵改為先取消選區。與其他動作重複的按鍵會被拒絕，原本的設定不變，該列下方會說明原因。少數按鍵組合無法使用，因為 Windows 或視窗本身要用，例如 `Alt` + `F4`、縮放用的 `Ctrl` + `=`、`Ctrl` + `-`、`Ctrl` + `0`，以及 `Shift` + `Tab`。輕按右 `Ctrl` 無法錄製，分開編輯另有 **改用輕按右 Ctrl／Use a tap of Right Ctrl** 按鈕。`Esc` 用於停止錄製，要把 `Esc` 設回取消選取請按 **重設／Reset**。Win 鍵與複製、剪下、貼上的按鍵無法錄製。另開的擷取視窗也有這一頁，但變更只套用到該視窗，不會保存。滑鼠手勢（`Ctrl`／`Shift`／`Alt` 拖曳、滾輪縮放或在列數放不下的軌道左右邊緣捲動列、中鍵拖曳平移、右鍵選單）固定不變，列在頁面底部供參考。
+以下以 Windows 的按鍵說明。macOS 的全系統快速鍵需要搭配 `Fn`／Globe、`Control`、`Option` 或 `Command`，並需要「輸入監控」權限；`Esc` 只能用於取消選取，`Command` + `Z` 只能用於復原清除，`Command` + `A` 只能用於全選，`Tab` 與 `Command` 加 Q、W、X、C、V 無法使用。
+
+全系統快速鍵需要搭配 `Ctrl` 或 `Alt`，在其他程式位於前景時也有效；錄製新按鍵期間會暫時停用，以免觸發。其他快速鍵只在 Backtracking 視窗位於前景時有效。有選區時，暫停擷取的按鍵改為試聽選區，清除的按鍵改為先取消選區。與其他動作重複的按鍵會被拒絕，原本的設定不變，該列下方會說明原因。少數按鍵組合無法使用，因為 Windows 或視窗本身要用，例如 `Alt` + `F4`、縮放用的 `Ctrl` + `=`、`Ctrl` + `-`、`Ctrl` + `0`，以及 `Shift` + `Tab`。輕按右 `Ctrl` 無法錄製，分開編輯另有 **改用輕按右 Ctrl／Use a tap of Right Ctrl** 按鈕。`Esc` 用於停止錄製，要把 `Esc` 設回取消選取請按 **重設／Reset**。Win 鍵與複製、剪下、貼上的按鍵無法錄製。另開的擷取視窗也有這一頁，但變更只套用到該視窗，不會保存。滑鼠手勢（`Ctrl`／`Shift`／`Alt` 拖曳、滾輪縮放或在列數放不下的軌道左右邊緣捲動列、中鍵拖曳或水平捲動平移、右鍵選單）與移動旗標的方向鍵固定不變，列在頁面底部供參考。
 
 ### 啟用、暫停與自動續錄
 
@@ -237,6 +244,8 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 ### 清除擷取內容
 
 點擊工具列的垃圾桶圖示可執行 **清除擷取內容／Clear capture**。這會清空目前的波形、選取區間與記憶體中的錄音。若錄音已待命，接下來收到的聲音會重新填入波形。先前匯出的 WAV 可從存檔資料夾取用。
+
+誤按時不用緊張：清除後 10 秒內，波形下方會顯示 **復原清除／Undo clear**，點一下就把錄音接回清除後新錄到的聲音前面，選取旗標也一起回來。桌面版也可以按 `Ctrl` + `Z`（Mac 為 `Command` + `Z`），或從右鍵選單選擇 **復原清除／Undo clear**；在 **只顯示波形／Show waveform only** 時沒有下方那一列，就用這兩種方式。插件不使用 `Ctrl` + `Z`，因為那是宿主的復原鍵，請點按鈕，或使用「選項」的 **動作／Actions** 頁。超過 10 秒，錄音就會從記憶體移除，無法再復原。如果擷取裝置的取樣率或聲道數已經改變，清除時會立即改用新的格式，這時也無法復原。
 
 ### 輸出位置與檔案規格
 
@@ -381,7 +390,7 @@ On Windows, route the source to the default playback device. If a DAW uses ASIO,
 
 ### Open settings
 
-Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause capture** (**Resume capture** while paused, **Retry capture** when capture is unavailable), **Clear capture**, **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the capture. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the desktop apps you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
+Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause capture** (**Resume capture** while paused, **Retry capture** when capture is unavailable), **Clear capture** (followed by **Undo clear** for 10 seconds after a clear), **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the capture. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the desktop apps you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
 
 Choose a category on the left, then use the vertical settings list on the right. Larger bold titles, group headings, and body/control text of at least 15 distinguish hierarchy. History, auto-resume, transparency, and WAV format use dropdowns sized to their item count, up to ten rows before scrolling. Scroll the details pane for longer content. Desktop Options can be resized and keeps Close visible. The plug-in requests a larger editor and restores its prior size when closed.
 
@@ -423,6 +432,7 @@ The settings menu offers five background transparency levels. Choose 0%, 25%, 50
 - For one source, choose a merged waveform or two L/R rows. With A/B enabled, A and B each use half the waveform area and have independent meters.
 - Flags mark range boundaries. `Shift`-drag directly creates a snapped selection; `Ctrl` on Windows / `Option` on macOS keeps free selection, with optional Shift for snapping. Targets prioritize visible flags, then painted bars, then painted seconds; the moving handle excludes itself. Only painted targets are eligible. Fully transparent backgrounds hide guides but retain interactive flags.
 - Selecting, adjusting flags, zooming, or panning fixes the original editing material/view while background capture continues. The selected samples and aligned A/B boundaries survive live rollover or a shorter history limit. Finishing/canceling returns to live view without changing a manual pause.
+- Turn the mouse wheel over the waveform to zoom. While zoomed in, pan by dragging with the middle button, by scrolling sideways on a trackpad or mouse, or by turning the wheel with `Shift` held.
 - Waveform bins, strokes, and guide density adapt to the actual audio rectangle, visible duration, and interaction state.
 - Wider views use a continuous filled min/max envelope and outline; close views connect the original samples with a polyline. The width-based zoom limit allows about four logical pixels per sample. Resizing preserves the view; subsequent zooming follows valid limits. Drawing does not change selected or exported samples; see the [current-round record](QUIET_CAPTURE_AND_WAVEFORM_2026-11-14.md) for validation status.
 - **Save snapshot**, the global snapshot shortcut, and accepted drops export both tracks with the same boundaries and sample rate. If your DAW prompts for placement, choose separate tracks at the same start position. With [Edit separately](#edit-separately) on, a selection exports its selected rows only, and dragging out without a selection exports the row under the pointer.
@@ -450,9 +460,9 @@ The Windows and macOS desktop apps use a frameless window. The gestures below mo
 
 With **Keep on top** enabled on Windows, Backtracking reasserts its position when the taskbar or another window on the same desktop covers it, while leaving input focus where it is. Windows manages the secure desktop and protected system surfaces.
 
-Use the Windows system tray icon to show or hide the window. Capture can continue while the window is hidden. Choose **Quit** from the tray or Settings to exit. Place `Backtracking.exe` in a permanent location and enable **Start with Windows** to open Backtracking at its last window position when you sign in.
+The Windows app has no taskbar button. Its icon is in the system tray at the right end of the taskbar, or behind the **^** there when the tray is full. Click the icon to show the window. Right-click it to show or hide the window, pause or resume capture, save a snapshot, open Options or quit. Capture goes on while the window is hidden. The first time you hide the window with `Alt` + `F4` or from Options, a Windows notification says where the icon is, and a snapshot saved from the menu or with the system-wide shortcut while the window is hidden is reported the same way. These notifications are silent, and they do not appear when notifications are off in Windows Settings. Choose **Quit** from the tray or Settings to exit. Place `Backtracking.exe` in a permanent location and enable **Start with Windows** to open Backtracking at its last window position when you sign in.
 
-On macOS, use the menu bar item to show or hide the window, pause or resume capture, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings.
+On macOS, use the menu bar item to show or hide the window, pause or resume capture, save a snapshot, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings.
 
 | Action | Windows desktop | macOS desktop |
 | --- | --- | --- |
@@ -523,13 +533,15 @@ Loudness measurement references. [ITU-R BS.1770](https://www.itu.int/rec/R-REC-B
 
 In the full interface, hover over an unselected waveform to preview all retained audio. Drag from anywhere on the waveform outside Backtracking onto a WAV target to export that range. For example, a full 20-second buffer exports 20 seconds; if only 7 seconds have been captured, the WAV is 7 seconds long. Both display modes invert the waveform-line color inside free or Shift-snapped selections. The selected range is used for export.
 
+While nothing has been captured yet, the waveform area says how much audio is kept. Until you have dragged out a file or saved a snapshot for the first time, the status line tells how to select and export.
+
 | Action | Windows | macOS | Result |
 | --- | --- | --- | --- |
 | Enter selection mode | Hold `Ctrl` for free selection or `Shift` for snapping | Hold `Option` for free selection or `Shift` for snapping | Adding Shift to Ctrl/Option also snaps. |
 | Drop a clip into a DAW | Hold the primary mouse button on the waveform and drag out | Hold the primary mouse button on the waveform and drag out | Once ready, drop the WAV onto the REAPER timeline, FL Studio Playlist, or another WAV drop target. |
 | Choose both ends | Hold `Ctrl` or `Shift` and left-drag | Hold `Option` or `Shift` and left-drag | Release to keep fixed material/selection while capture keeps its state; release modifiers to drag out the range. |
 
-Clicking, selecting, and dragging within the window only affect the waveform. To export a selected clip, drag it out and drop it on a target that accepts WAV files, or choose **Save snapshot** in Options. Canceled or rejected drops, including drops back in the source window, leave no export file. Keep the mouse button held while an export finishes preparing. If the DAW rejects the drop, choose **Save snapshot** in Options and import the WAV from the saved snapshots folder.
+Clicking, selecting, and dragging within the window only affect the waveform. To export a selected clip, drag it out and drop it on a target that accepts WAV files, or choose **Save snapshot** in Options. Canceled or rejected drops, including drops back in the source window, leave no export file, and the selection stays, so you can drag it again. A click on the waveform lets go of the selection. If you release the button while the WAV is still being prepared, the status line says that the file was not ready yet. If the DAW rejects the drop, choose **Save snapshot** in Options and import the WAV from the saved snapshots folder.
 
 With Backtracking focused, press `Esc` or `Backspace` to cancel editing and return to live view without writing a file. Background capture keeps its prior state; a manual pause is not cleared. In the desktop apps these are the default keys and can be changed under [Hotkeys](#hotkeys-desktop).
 
@@ -573,13 +585,17 @@ The **Hotkeys** page of Options lists every keyboard shortcut, and each one can 
 | Save snapshot from anywhere (system-wide) | `Alt` plus the key left of 1 | `Fn`/Globe plus the key left of 1 |
 | Pause or resume capture | `Space` | `Space` |
 | Clear capture | `Delete` | `Fn` + `Delete` |
+| Undo clear | `Ctrl` + `Z` | `Command` + `Z` |
+| Select all | `Ctrl` + `A` | `Command` + `A` |
 | Cancel selection | `Esc`, `Backspace` | `Esc`, `Delete` |
 | Edit separately | A tap of the right `Ctrl` key on its own | A tap of the right `Command` key on its own |
 | Save snapshot, Show waveform only, Keep on top, Open Options, Quit | Not set | Not set |
 
-The rest of this section names the Windows keys. On macOS the system-wide shortcut needs `Fn`/Globe, `Control`, `Option` or `Command`, and the Input Monitoring permission; `Esc` can only cancel a selection, and `Tab` and `Command` with Q, W, X, C, V, A or Z cannot be used.
+You can select without a mouse. **Select all** selects all the audio held, on every row. Then trim it with the arrow keys: `←` and `→` move the start flag, and with `Shift` the end flag. Each press moves the flag by a hundredth of what is on show, or by a thousandth with `Ctrl` (`Option` on macOS) held as well. Press `Space` to hear the selection and use **Save snapshot** to save it; you can give that a shortcut on this page. An arrow key that you gave another action does only that. The plug-ins have no keyboard selection, because these keys belong to the DAW.
 
-The system-wide shortcut needs `Ctrl` or `Alt` and works while another app is in front; it is paused while you record a new one, so it does not fire. The other shortcuts work while the Backtracking window is in front. With a selection, the key that pauses capture plays the selection instead, and the key that clears cancels the selection first. A key another action already uses is refused: the old shortcut stays and the row says why. A few key combinations cannot be used because Windows or the window itself uses them, such as `Alt` + `F4`, the zoom keys `Ctrl` + `=`, `Ctrl` + `-` and `Ctrl` + `0`, and `Shift` + `Tab`. A tap of Right Ctrl cannot be recorded, so Edit separately has a **Use a tap of Right Ctrl** button. `Esc` stops recording, so to give `Esc` back to Cancel selection, use **Reset**. The Windows key and the copy, cut and paste keys cannot be recorded. An extra capture window has this page too, but its changes apply to that window only and are not kept. The mouse gestures (`Ctrl`, `Shift` and `Alt` drags, the wheel, which zooms or, over the side margins of a track whose rows do not fit, scrolls its rows, middle-drag pan, right-click menu) are fixed; the bottom of the page lists them.
+The rest of this section names the Windows keys. On macOS the system-wide shortcut needs `Fn`/Globe, `Control`, `Option` or `Command`, and the Input Monitoring permission; `Esc` can only cancel a selection, `Command` + `Z` can only undo a clear, `Command` + `A` can only select all, and `Tab` and `Command` with Q, W, X, C or V cannot be used.
+
+The system-wide shortcut needs `Ctrl` or `Alt` and works while another app is in front; it is paused while you record a new one, so it does not fire. The other shortcuts work while the Backtracking window is in front. With a selection, the key that pauses capture plays the selection instead, and the key that clears cancels the selection first. A key another action already uses is refused: the old shortcut stays and the row says why. A few key combinations cannot be used because Windows or the window itself uses them, such as `Alt` + `F4`, the zoom keys `Ctrl` + `=`, `Ctrl` + `-` and `Ctrl` + `0`, and `Shift` + `Tab`. A tap of Right Ctrl cannot be recorded, so Edit separately has a **Use a tap of Right Ctrl** button. `Esc` stops recording, so to give `Esc` back to Cancel selection, use **Reset**. The Windows key and the copy, cut and paste keys cannot be recorded. An extra capture window has this page too, but its changes apply to that window only and are not kept. The mouse gestures (`Ctrl`, `Shift` and `Alt` drags, the wheel, which zooms or, over the side margins of a track whose rows do not fit, scrolls its rows, middle-drag or sideways scrolling to pan, right-click menu) and the arrow keys that move the flags are fixed; the bottom of the page lists them.
 
 ### Arm, pause, and auto-resume capture
 
@@ -594,6 +610,8 @@ The 20 and 30 seconds of older versions become 10 seconds.
 ### Clear capture
 
 Click the trash icon in the toolbar, **Clear capture**. This empties the waveform, selection, and audio held in memory. If capture is armed, incoming sound starts filling the waveform again. You can find previously exported WAVs in the save folder.
+
+A clear can be undone for 10 seconds. The line under the waveform offers **Undo clear**, which puts the audio back in front of whatever was recorded since, together with its flags. In the desktop apps you can also press `Ctrl` + `Z` (`Command` + `Z` on a Mac) or choose **Undo clear** from the right-click menu, which is the way to do it in **Show waveform only**, where there is no line under the waveform. The plug-in leaves `Ctrl` + `Z` to the host, so click the button there, or use the **Actions** page of Options. After 10 seconds the audio leaves memory and cannot come back. If the capture device has changed its sample rate or number of channels in the meantime, clearing switches to the new format at once, and that clear cannot be undone.
 
 ### Output location and file format
 

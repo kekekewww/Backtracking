@@ -6,12 +6,14 @@ mod channel_cache_bench;
 #[cfg(test)]
 mod channel_cache_tests;
 #[cfg(test)]
+mod clear_tests;
+#[cfg(test)]
 mod continue_tests;
 #[cfg(test)]
 mod push_bench;
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{error::Error, fmt, ops::Range};
 
 use crate::meter::{Meter, MeterReadings};
@@ -27,6 +29,8 @@ const JOIN_FADE_MS: u32 = 2;
 /// Default limit on retained interleaved audio samples (256 MiB of float samples).
 /// Page rounding, peak caches, pre-roll and pages held by frozen views are additional.
 pub const DEFAULT_MAX_BUFFER_SAMPLES: usize = 64 * 1024 * 1024;
+/// How long a clear can be undone. Its audio is let go of after that.
+pub const UNDO_CLEAR: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DurationChoice {
@@ -162,6 +166,8 @@ pub struct Capture {
     gate_recording: bool,
     state: CaptureState,
     revision: u64,
+    /// When the audio that the history has put aside was cleared.
+    cleared_at: Option<Instant>,
     /// Every lane in order, lane A first; never empty.
     lanes: Vec<LaneMeter>,
 }
@@ -357,6 +363,7 @@ impl Capture {
             gate_recording: false,
             state: CaptureState::Waiting,
             revision: 0,
+            cleared_at: None,
             lanes,
         })
     }
@@ -448,6 +455,7 @@ impl Capture {
         zero.try_reserve_exact(self.channels)
             .map_err(|_| CaptureError::AllocationFailed)?;
         zero.resize(self.channels, 0.0);
+        self.expire_cleared(Instant::now());
         self.begin_meter_block(Instant::now());
         let prefix = if matches!(self.join_fade, JoinFade::None) {
             0
@@ -521,6 +529,7 @@ impl Capture {
             return Ok(());
         }
 
+        self.expire_cleared(Instant::now());
         self.begin_meter_block(Instant::now());
         let previous_end = self.history.total_frames();
         let result = self.retain_frames(frames, bars, observe);
@@ -649,7 +658,7 @@ impl Capture {
     }
 
     fn prune_bars(&mut self) {
-        let start = self.frame_range().start;
+        let start = self.held_range().start;
         while self.bar_markers.front().is_some_and(|&frame| frame < start) {
             self.bar_markers.pop_front();
         }
@@ -657,9 +666,8 @@ impl Capture {
 
     /// Locates bar starts on the retained-audio timeline, using a half-open range.
     pub fn bar_markers(&self, range: Range<u64>) -> Vec<u64> {
-        let first = self
-            .bar_markers
-            .partition_point(|&frame| frame < range.start);
+        let start = range.start.max(self.frame_range().start);
+        let first = self.bar_markers.partition_point(|&frame| frame < start);
         let end = self.bar_markers.partition_point(|&frame| frame < range.end);
         self.bar_markers
             .range(first..end.max(first))
@@ -748,6 +756,12 @@ impl Capture {
     /// These indices describe audio kept by the shared silence gate.
     pub fn frame_range(&self) -> Range<u64> {
         self.history.frame_range()
+    }
+
+    /// The retained frames, and before them those of a clear that can still be undone. What is
+    /// known of these frames beside their audio must be kept as long.
+    pub fn held_range(&self) -> Range<u64> {
+        self.history.held_range()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -1000,16 +1014,70 @@ impl Capture {
 
     /// Drops retained audio and pre-roll. An armed capture waits for fresh signal.
     pub fn clear(&mut self) {
-        if !self.frame_range().is_empty() {
+        let retained = !self.frame_range().is_empty();
+        self.history.clear();
+        self.cleared_at = None;
+        self.bar_markers.clear();
+        self.join_fade = JoinFade::None;
+        self.start_over(retained);
+    }
+
+    /// As [`Self::clear`], but [`Self::undo_clear`] can bring the audio back for [`UNDO_CLEAR`].
+    /// Until then it stays within the same limits: newer audio takes its place.
+    pub fn clear_with_undo(&mut self) {
+        let retained = !self.frame_range().is_empty();
+        self.history.put_aside();
+        self.cleared_at = self.history.has_aside().then(Instant::now);
+        self.join_fade = if self.history.has_aside() {
+            // An undone clear leaves a join here, like a pause.
+            JoinFade::Pending {
+                fade_tail: true,
+                wait_for_signal: false,
+            }
+        } else {
+            JoinFade::None
+        };
+        self.start_over(retained);
+    }
+
+    /// The time left to undo the last clear, or `None` when there is nothing to bring back.
+    pub fn undo_clear_left(&self, now: Instant) -> Option<Duration> {
+        self.cleared_at
+            .filter(|_| self.history.has_aside())
+            .and_then(|at| UNDO_CLEAR.checked_sub(now.saturating_duration_since(at)))
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Brings back the audio of the last clear, at its old positions and before all that was
+    /// recorded since. False when it was too late.
+    pub fn undo_clear(&mut self) -> bool {
+        if self.undo_clear_left(Instant::now()).is_none() {
+            return false;
+        }
+        self.cleared_at = None;
+        self.history.bring_back();
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    /// Lets go of cleared audio once its clear can no longer be undone. New audio does the same;
+    /// a paused capture gets none, so whoever offers the undo calls this when the time is over.
+    pub fn expire_cleared(&mut self, now: Instant) {
+        if self.cleared_at.is_some() && self.undo_clear_left(now).is_none() {
+            self.cleared_at = None;
+            self.history.drop_aside();
+            self.prune_bars();
+        }
+    }
+
+    fn start_over(&mut self, retained: bool) {
+        if retained {
             self.revision = self.revision.wrapping_add(1);
         }
-        self.history.clear();
         self.pre_roll.clear();
-        self.bar_markers.clear();
         self.pending_bars.clear();
         self.quiet_frames = 0;
         self.gate_recording = false;
-        self.join_fade = JoinFade::None;
         self.reset_meters();
         if self.state == CaptureState::Recording {
             self.state = CaptureState::Waiting;

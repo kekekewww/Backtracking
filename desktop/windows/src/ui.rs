@@ -25,7 +25,7 @@ use crate::preferences::{
 use crate::snapshot_hotkey::{self, SnapshotHotkey};
 use crate::startup;
 use crate::tray::{self, Tray};
-use crate::updater::UpdateOptions;
+use crate::updater::{UpdateOptions, UpdateStep};
 use crate::window_order;
 use backtracking_core::waveform::{PairGroup, PairSide, PreviewLane};
 use backtracking_core::{
@@ -41,12 +41,14 @@ use backtracking_ui::{
     TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, accent_color,
     add_system_font_fallbacks, auto_resume_label, cleanup_age_label, configure_options_menu,
     configure_options_style, dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range,
-    flag_handle_at, history_label, icon_button, meter_number, muted_accent, options_choice,
-    options_control_right, options_control_width, options_field, options_group_heading,
-    options_heading_text, options_list, options_menu_height, options_navigation_item, options_note,
-    options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines, paint_playhead,
-    paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
-    status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
+    flag_handle_at, history_label, icon_button, meter_number, muted_accent, next_step,
+    options_choice, options_control_right, options_control_width, options_field,
+    options_group_heading, options_heading_text, options_list, options_menu_height,
+    options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
+    paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
+    paint_waveform_trace, remeasure_options_menu, short_history_note, status_led, status_line,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_pan, wheel_turns,
+    wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -70,6 +72,7 @@ use winit::{
 mod addon_sources;
 mod addons_page;
 mod commands;
+mod flag_keys;
 mod harness;
 mod hotkeys_page;
 mod look;
@@ -313,6 +316,12 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
             }
             let mut recorder = Recorder::new(controller, preferences, settings, primary);
             recorder.test_copy = test_copy;
+            recorder.uses_tray = if test_copy {
+                std::env::var_os(harness::TRAY).is_some()
+            } else {
+                // A window made to be looked at stays where it is, with its button in the taskbar.
+                !show_options_on_start
+            };
             recorder.auto_grow = test_size.is_none();
             recorder.harness = test_copy.then(harness::Harness::from_environment).flatten();
             // Below the main window and as far off screen, so neither window appears.
@@ -340,12 +349,12 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
                     Err(error) => recorder.hotkey_error = Some(error.to_string()),
                 }
             }
-            if test_copy {
-                if let Some(window) = context.winit_window() {
+            if let Some(window) = context.winit_window() {
+                if recorder.uses_tray {
+                    recorder.attach_tray(window, &context.egui_ctx);
+                } else if test_copy {
                     tray::suppress_taskbar(window);
                 }
-            } else if !show_options_on_start && let Some(window) = context.winit_window() {
-                recorder.attach_tray(window, &context.egui_ctx);
             }
             if primary && !test_copy {
                 match startup::enabled() {
@@ -358,6 +367,7 @@ pub(crate) fn run(controller: Controller, primary: bool) -> eframe::Result<()> {
                     }
                 }
                 crate::updater::app_ready();
+                recorder.updates.look_at_start(&context.egui_ctx);
             }
             Ok(Box::new(recorder))
         }),
@@ -476,8 +486,14 @@ struct Recorder {
     preference_writer: Option<PreferenceWriter>,
     retirement: Option<UiRetirement>,
     primary: bool,
+    /// Whether this window has an icon in the notification area to hide to.
+    uses_tray: bool,
     tray: Option<Tray>,
     tray_available: bool,
+    /// The user was told where the window goes when it hides.
+    tray_explained: bool,
+    /// The user has taken audio out before, so the status line need not tell how.
+    has_exported: bool,
     next_tray_attach: Instant,
     launch_at_login: bool,
     quitting: bool,
@@ -615,6 +631,8 @@ struct Recorder {
     /// By logical lane: whether `selection_rows` held every row of that lane when the
     /// selection was made. Such a lane is saved and dragged out whole.
     selection_whole: Vec<bool>,
+    /// The waveform as the keyboard focus knows it, once it was drawn.
+    waveform_id: Option<egui::Id>,
     /// The row a drag-out without a selection takes while rows are separate.
     drag_row: Option<RowSource>,
     /// While a drag selecting rows is past the edge of a lane that scrolls, when that lane
@@ -627,6 +645,8 @@ struct Recorder {
     /// The selection playing, started and stopped with Space.
     preview: Option<PreviewPlayer>,
     flags: Option<FlagUpdate>,
+    /// The flags that the last clear took away, for its undo.
+    cleared_flags: Option<FlagUpdate>,
     flag_order: u64,
     gesture: Option<Gesture>,
     window_drag: Option<WindowDrag>,
@@ -643,6 +663,8 @@ struct Recorder {
     snapshot_targets: Vec<backtracking_core::SenderInfo>,
     snapshot_target_scan: Instant,
     plugin_snapshot_request: Option<JoinHandle<io::Result<()>>>,
+    /// The system-wide shortcut asked for a snapshot that is not begun yet.
+    snapshot_asked: bool,
     pending_plugin_snapshots: VecDeque<String>,
     clip_revision: u64,
     exported: Option<ExportedWav>,
@@ -1005,11 +1027,11 @@ enum ScrollTarget {
 
 /// With more than two lanes, the plot's left margin holds each lane's letter in a column of
 /// this width, wide enough for "BL", and a stacked lane's channel names after it.
-const LETTER_COLUMN: f32 = 12.0;
+const LETTER_COLUMN: f32 = 15.0;
 /// The margin for letters alone, with more than two lanes and none stacked.
-const LETTER_GUTTER: f32 = 16.0;
+const LETTER_GUTTER: f32 = 18.0;
 /// The margin for letters and channel names, with more than two lanes and one stacked.
-const LETTERED_GUTTER: f32 = LETTER_COLUMN + stack::LABEL_GUTTER - 4.0;
+const LETTERED_GUTTER: f32 = LETTER_COLUMN + stack::LABEL_GUTTER;
 
 /// The plot's left margin for `lanes` lanes, any of them `stacked`, when it needs more than
 /// the usual inset (see `Recorder::label_gutter`).
@@ -2724,7 +2746,10 @@ impl Recorder {
             retirement,
             primary,
             tray: None,
+            uses_tray: true,
             tray_available: false,
+            tray_explained: settings.tray_explained,
+            has_exported: settings.exported,
             next_tray_attach: Instant::now(),
             launch_at_login: false,
             quitting: false,
@@ -2822,12 +2847,14 @@ impl Recorder {
             separate_rows: false,
             selection_rows: Vec::new(),
             selection_whole: vec![false; MAX_LANES],
+            waveform_id: None,
             drag_row: None,
             edge_scroll: None,
             lane_key: None,
             fades: Fades::NONE,
             preview: None,
             flags: None,
+            cleared_flags: None,
             flag_order: 0,
             gesture: None,
             window_drag: None,
@@ -2842,6 +2869,7 @@ impl Recorder {
             snapshot_targets: Vec::new(),
             snapshot_target_scan: Instant::now(),
             plugin_snapshot_request: None,
+            snapshot_asked: false,
             pending_plugin_snapshots: VecDeque::new(),
             clip_revision: 0,
             exported: None,
@@ -2938,6 +2966,26 @@ impl Recorder {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
+    /// Hides the window for a command other than the icon's own, and the first time says where
+    /// it went: it has no button in the taskbar.
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hide(ctx);
+        if !self.tray_explained
+            && self.tray.as_ref().is_some_and(|tray| {
+                tray.notify(
+                    tr("Backtracking is still running"),
+                    tr(
+                        "Click its icon here to show the window again. Right-click the icon for \
+                        more, such as Quit.",
+                    ),
+                )
+            })
+        {
+            self.tray_explained = true;
+            self.save_preference(Key::TrayExplained, "1");
+        }
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2965,8 +3013,7 @@ impl Recorder {
     fn update_tray(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         // Diagnostic taskbar windows remain directly targetable. Tray subclassing
         // otherwise restores WS_EX_TOOLWINDOW whenever winit updates native styles.
-        // A test copy has no tray icon at all.
-        if self.options_in_taskbar || self.test_copy {
+        if !self.uses_tray {
             return;
         }
         if self.tray.is_none()
@@ -2998,6 +3045,12 @@ impl Recorder {
         match action {
             Some(tray::Action::Show) => self.show(ctx),
             Some(tray::Action::Hide) => self.hide(ctx),
+            Some(tray::Action::ToggleCapture) => {
+                self.run_command(WindowCommand::ToggleCapture, ctx, frame);
+            }
+            Some(tray::Action::SaveSnapshot) => {
+                self.run_command(WindowCommand::SaveSnapshot, ctx, frame);
+            }
             Some(tray::Action::Options) => {
                 if frame
                     .winit_window()
@@ -3021,7 +3074,7 @@ impl Recorder {
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.hide(ctx);
+            self.hide_to_tray(ctx);
         }
     }
 
@@ -3400,12 +3453,36 @@ impl Recorder {
     }
 
     fn clear_capture(&mut self) {
+        // A second clear in a row holds on to what the first one took.
+        let earlier = self
+            .cleared_flags
+            .take()
+            .filter(|_| self.controller.can_undo_clear());
+        self.cleared_flags = self.flags.take().or(earlier);
         self.controller.clear();
         self.sync_generation();
-        self.flags = None;
         self.clear_snapshot();
         self.message.clear();
         self.last_interaction = Instant::now();
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    fn undo_clear(&mut self) {
+        self.last_interaction = Instant::now();
+        if !self.controller.can_undo_clear() {
+            return;
+        }
+        self.controller.undo_clear();
+        if let Some(mut flags) = self.cleared_flags.take()
+            && self.flags.is_none()
+        {
+            // They mark the same frames as before.
+            flags.generation = self.generation;
+            self.flags = Some(flags);
+        }
+        self.message.clear();
+        self.live_revision = None;
+        self.next_refresh = Instant::now();
     }
 
     fn cancel_selection(&mut self) {
@@ -3426,6 +3503,7 @@ impl Recorder {
         let Some(selection) = self.selection.clone() else {
             return;
         };
+        self.message.clear();
         let Some(edit) = self.editing.as_ref() else {
             self.message = if self.edit_request.is_some() {
                 preparing_selection()
@@ -3822,7 +3900,7 @@ impl Recorder {
                     .editing
                     .as_ref()
                     .is_some_and(|edit| edit.activity_job.is_some()),
-            tray_retry: if self.options_in_taskbar || self.test_copy {
+            tray_retry: if !self.uses_tray {
                 None
             } else if let Some(tray) = &self.tray {
                 tray.retry_in()
@@ -4482,10 +4560,19 @@ impl Recorder {
                 Some(addon) => Language::current().by_addon(&selection, addon),
                 None => selection,
             };
-            if paused {
+            let selection = if paused {
                 tr_with("{selection} / Paused", &[("selection", &selection)])
             } else {
                 selection
+            };
+            let more = if self.message.is_empty() {
+                self.next_step().filter(|_| selecting)
+            } else {
+                Some(self.message.clone())
+            };
+            match more {
+                Some(more) => format!("{selection} · {more}"),
+                None => selection,
             }
         } else {
             // A lane's problem stays in view, before the last message, until it is solved.
@@ -4494,15 +4581,52 @@ impl Recorder {
                 self.dual_source(),
                 Language::current(),
             );
+            // Followed by the button that undoes it.
+            let message = if self.message.is_empty() && self.controller.can_undo_clear() {
+                tr("Capture cleared.")
+            } else {
+                &self.message
+            };
             let message = match problem {
-                Some(problem) if self.message.is_empty() => problem,
-                Some(problem) => format!("{problem} · {}", self.message),
-                None => self.message.clone(),
+                Some(problem) if message.is_empty() => problem,
+                Some(problem) => format!("{problem} · {message}"),
+                None if message.is_empty() => self.next_step().unwrap_or_default(),
+                None => message.to_owned(),
             };
             idle_status(
                 paused.then(|| paused_status(self.auto_resume_remaining())),
                 &message,
             )
+        }
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    fn next_step(&self) -> Option<String> {
+        if self.has_exported || self.gesture.is_some() || self.history_frames.is_empty() {
+            return None;
+        }
+        let play =
+            hotkeys_page::shortcut_label(Language::current(), &self.hotkeys, Action::ToggleCapture);
+        Some(next_step(self.selection.is_some(), play.as_deref()))
+    }
+
+    /// The user took audio out: a file was dropped somewhere, or a snapshot was saved.
+    fn note_exported(&mut self) {
+        if !self.has_exported {
+            self.has_exported = true;
+            self.save_preference(Key::Exported, "1");
+        }
+    }
+
+    /// The status text and, for as long as it helps, the button that undoes a clear.
+    fn show_status(&mut self, ui: &mut egui::Ui, blocked: bool) {
+        let undo = self
+            .controller
+            .can_undo_clear()
+            .then(|| (tr("Undo clear"), !blocked && self.gesture.is_none()));
+        if status_line(ui, &self.status_text(), undo) {
+            self.undo_clear();
         }
     }
 
@@ -4540,16 +4664,22 @@ impl Recorder {
         response.on_hover_text(&status);
     }
 
+    /// What the menus call the command that pauses and resumes capture.
+    fn menu_transport(&self) -> context_menu::Transport {
+        if self.controller.error().is_some() {
+            context_menu::Transport::Retry
+        } else if self.controller.is_paused() {
+            context_menu::Transport::Resume
+        } else {
+            context_menu::Transport::Pause
+        }
+    }
+
     fn menu_state(&self) -> context_menu::State {
         context_menu::State {
-            transport: if self.controller.error().is_some() {
-                context_menu::Transport::Retry
-            } else if self.controller.is_paused() {
-                context_menu::Transport::Resume
-            } else {
-                context_menu::Transport::Pause
-            },
+            transport: self.menu_transport(),
             capture_controls: self.gesture.is_none(),
+            can_undo_clear: self.controller.can_undo_clear(),
             waveform_only: self.waveform_only,
             keep_on_top: self.pinned,
             several_rows: self.row_count() > 1,
@@ -4564,8 +4694,14 @@ impl Recorder {
         match command {
             WindowCommand::ToggleCapture if capture_controls => self.toggle_capture(),
             WindowCommand::Clear if capture_controls => self.clear_capture(),
+            WindowCommand::UndoClear if capture_controls => self.undo_clear(),
             WindowCommand::SaveSnapshot if capture_controls => self.save_snapshot(),
-            WindowCommand::ToggleCapture | WindowCommand::Clear | WindowCommand::SaveSnapshot => {}
+            WindowCommand::SelectAll if capture_controls => self.select_all(),
+            WindowCommand::ToggleCapture
+            | WindowCommand::Clear
+            | WindowCommand::UndoClear
+            | WindowCommand::SelectAll
+            | WindowCommand::SaveSnapshot => {}
             WindowCommand::SeparateLanes => self.toggle_separate_rows(),
             WindowCommand::WaveformOnly => {
                 self.waveform_only = !self.waveform_only;
@@ -5025,7 +5161,7 @@ impl Recorder {
             Some(OptionsAction::PickAddonFile) => self.pick_addon_file(frame),
             Some(OptionsAction::OpenAddonFile(id)) => self.pick_file_for_addon(frame, &id),
             Some(OptionsAction::OpenLink(link)) => self.open_link(&link),
-            Some(OptionsAction::Hide) => self.hide(ctx),
+            Some(OptionsAction::Hide) => self.hide_to_tray(ctx),
             Some(OptionsAction::Show) => self.show(ctx),
             Some(OptionsAction::Quit) => self.quit(ctx),
             Some(OptionsAction::Close) => self.options_open = false,
@@ -5110,7 +5246,8 @@ impl Recorder {
                             }
                             OptionsSection::Addons => self.addon_options(ui),
                             OptionsSection::Updates => {
-                                self.updates.show(ui).then_some(OptionsAction::Quit)
+                                self.updates.show(ui);
+                                None
                             }
                         })
                     })
@@ -5222,7 +5359,8 @@ impl Recorder {
             tr("Pause capture")
         };
         let has_selection = self.selection.is_some();
-        let (toggle, cancel, clear) = ui
+        let undo_clear = self.controller.can_undo_clear();
+        let (toggle, cancel, clear, undo) = ui
             .horizontal_wrapped(|ui| {
                 (
                     ui.add_enabled(can_toggle, egui::Button::new(transport))
@@ -5231,6 +5369,10 @@ impl Recorder {
                         .clicked(),
                     ui.add_enabled(can_toggle, egui::Button::new(tr("Clear capture")))
                         .clicked(),
+                    undo_clear
+                        && ui
+                            .add_enabled(can_toggle, egui::Button::new(tr("Undo clear")))
+                            .clicked(),
                 )
             })
             .inner;
@@ -5242,6 +5384,9 @@ impl Recorder {
         }
         if clear {
             self.clear_capture();
+        }
+        if undo {
+            self.undo_clear();
         }
     }
 
@@ -6352,11 +6497,12 @@ impl Recorder {
             .is_some_and(|job| job.is_finished())
             && let Some(job) = self.plugin_snapshot_request.take()
         {
-            self.message = match job.join() {
+            let message = match job.join() {
                 Ok(Ok(())) => tr("The selected plug-in was asked to save a snapshot.").into(),
                 Ok(Err(error)) => plugin_not_asked(&error),
                 Err(_) => tr("Asking the plug-in for a snapshot stopped unexpectedly.").into(),
             };
+            self.say_of_snapshot(true, message);
         }
         while let Some(event) = self.hotkey.as_ref().and_then(SnapshotHotkey::try_next) {
             match event {
@@ -6367,10 +6513,15 @@ impl Recorder {
                     if let Some(target) = self.snapshot_target.clone() {
                         self.pending_plugin_snapshots.push_back(target);
                     } else {
-                        self.save_snapshot();
+                        self.snapshot_asked = true;
                     }
                 }
             }
+        }
+        // A drag across the waveform ends first. What it selects is then what is saved.
+        if self.snapshot_asked && self.gesture.is_none() {
+            self.snapshot_asked = false;
+            self.save_snapshot();
         }
         if self.plugin_snapshot_request.is_none()
             && let Some(target) = self.pending_plugin_snapshots.pop_front()
@@ -6385,8 +6536,17 @@ impl Recorder {
             .spawn(move || backtracking_core::request_sender_snapshot(&target))
         {
             Ok(job) => self.plugin_snapshot_request = Some(job),
-            Err(error) => self.message = plugin_not_asked(&error),
+            Err(error) => self.say_of_snapshot(true, plugin_not_asked(&error)),
         }
+    }
+
+    /// Says on the status line how a snapshot went, and in a notification too while the window
+    /// is hidden. For one that an add-on asked for, the add-on is told instead.
+    fn say_of_snapshot(&mut self, by_user: bool, message: String) {
+        if by_user && let Some(tray) = &self.tray {
+            tray.notify_while_hidden(tr("Snapshots"), &message);
+        }
+        self.message = message;
     }
 
     fn save_snapshot(&mut self) {
@@ -6579,6 +6739,18 @@ impl Recorder {
             .collect()
     }
 
+    /// Queues the files of `saves` that `snapshot` has the audio for.
+    fn save_frozen(&mut self, saves: Vec<SnapshotSpec>, snapshot: &EditSnapshot) {
+        for spec in saves {
+            let by_user = spec.tag.is_none();
+            if let Some(clip) = spec.frozen_clip(snapshot) {
+                self.pending_snapshot_saves.push_back(clip);
+            } else {
+                self.say_of_snapshot(by_user, selection_unavailable().into());
+            }
+        }
+    }
+
     fn collect_snapshot_saves(&mut self) {
         let mut index = 0;
         while index < self.pending_edit_save_reads.len() {
@@ -6594,17 +6766,12 @@ impl Recorder {
             if let Some(snapshot) =
                 result.and_then(|snapshot| self.accept_edit_snapshot(snapshot, read.generation))
             {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    } else {
-                        self.message = selection_unavailable().into();
-                    }
-                }
+                self.save_frozen(read.saves, &snapshot);
                 self.retire(snapshot);
             } else {
-                self.message =
-                    tr("The capture source changed before this selection was ready.").into();
+                let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
+                let changed = tr("The capture source changed before this selection was ready.");
+                self.say_of_snapshot(by_user, changed.into());
             }
         }
         let mut index = 0;
@@ -6619,16 +6786,11 @@ impl Recorder {
             };
             let read = self.pending_snapshot_reads.remove(index);
             if let Some(snapshot) = result {
-                for spec in read.saves {
-                    if let Some(clip) = spec.frozen_clip(&snapshot) {
-                        self.pending_snapshot_saves.push_back(clip);
-                    } else {
-                        self.message = selection_unavailable().into();
-                    }
-                }
+                self.save_frozen(read.saves, &snapshot);
                 self.retire(snapshot);
             } else {
-                self.message = tr("No audio captured yet.").into();
+                let by_user = read.saves.iter().any(|spec| spec.tag.is_none());
+                self.say_of_snapshot(by_user, tr("No audio captured yet.").into());
             }
         }
         if self
@@ -6641,7 +6803,7 @@ impl Recorder {
         if let Some(worker) = self.snapshot_save.take() {
             let tag = self.snapshot_save_tag.take();
             let mut saved = None;
-            self.message = match worker.join() {
+            let message = match worker.join() {
                 Ok(Ok(mut file)) => {
                     if let Some(flags) = file.flags.take() {
                         self.apply_flags(flags);
@@ -6656,6 +6818,10 @@ impl Recorder {
                 Ok(Err(error)) => snapshot_not_saved(&error),
                 Err(_) => tr("Saving the snapshot stopped unexpectedly.").into(),
             };
+            self.say_of_snapshot(tag.is_none(), message);
+            if tag.is_none() && saved.is_some() {
+                self.note_exported();
+            }
             if let Some(tag) = tag {
                 let outcome = saved.ok_or_else(|| self.message.clone());
                 self.finish_control_save(tag, outcome);
@@ -6675,7 +6841,7 @@ impl Recorder {
                 }
                 Err((error, clip)) => {
                     self.retire(clip);
-                    self.message = snapshot_not_saved(&error);
+                    self.say_of_snapshot(tag.is_none(), snapshot_not_saved(&error));
                 }
             }
         }
@@ -6817,6 +6983,8 @@ impl Recorder {
                         .any(|control| control.contains(*point))
             })
         {
+            // What was said before has been read by now.
+            self.message.clear();
             let audio = self.audio_rect(rect);
             let resize = self.flag_endpoints(audio, position);
             if let Some(end) = alt_press.then(|| self.fade_flag(audio, position)).flatten() {
@@ -6940,6 +7108,13 @@ impl Recorder {
             Some(Gesture::Export { .. }) => file_drag::primary_button_down(),
             _ => down,
         };
+        let hwnd = frame
+            .window_handle()
+            .ok()
+            .and_then(|window| match window.as_raw() {
+                RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
+                _ => None,
+            });
         if !held && let Some(gesture) = self.gesture.take() {
             self.edge_scroll = None;
             let keep_selection = match gesture {
@@ -6977,9 +7152,12 @@ impl Recorder {
                     }
                     true
                 }
-                Gesture::Export { .. } => {
-                    self.invalidate_export();
-                    false
+                Gesture::Export { preparing } => {
+                    let outside = hwnd.is_some_and(file_drag::cursor_outside_app);
+                    self.end_undropped_drag(preparing && outside);
+                    // A click lets go of the selection. A drag that had left the window only
+                    // failed, and is there to be tried again.
+                    preparing && self.selection.is_some()
                 }
             };
             self.finish_waveform_gesture(keep_selection);
@@ -6989,18 +7167,13 @@ impl Recorder {
         let Some(Gesture::Export { preparing }) = self.gesture else {
             return;
         };
-        let Ok(window) = frame.window_handle() else {
+        let Some(hwnd) = hwnd.filter(|&hwnd| file_drag::cursor_outside_app(hwnd)) else {
             return;
         };
-        let RawWindowHandle::Win32(handle) = window.as_raw() else {
-            return;
-        };
-        let hwnd = HWND(handle.hwnd.get() as _);
-        if !file_drag::cursor_outside_app(hwnd) {
-            return;
-        }
         if let Some(mut file) = self.exported.take() {
             self.gesture = None;
+            // A drop that is refused or canceled leaves the selection for another try.
+            let selected = self.selection.is_some();
             let result = file_drag::drag_files(hwnd, &file.paths);
             self.invalidate_export();
             match result {
@@ -7011,11 +7184,12 @@ impl Recorder {
                         self.apply_flags(flags);
                     }
                     self.message = file.saved_message(Language::current(), false);
+                    self.note_exported();
                     self.finish_waveform_gesture(false);
                 }
-                Ok(false) => self.finish_waveform_gesture(false),
+                Ok(false) => self.finish_waveform_gesture(selected),
                 Err(error) => {
-                    self.finish_waveform_gesture(false);
+                    self.finish_waveform_gesture(selected);
                     self.message = tr_with(
                         "Could not start dragging the file: {error}",
                         &[("error", &error)],
@@ -7026,6 +7200,16 @@ impl Recorder {
             self.begin_editing();
             self.gesture = Some(Gesture::Export { preparing: true });
             self.start_export();
+        }
+    }
+
+    /// Drops the file being prepared for a drag whose button was released before the system
+    /// took the drag over, and says so when that happened `outside`, where a drop was meant.
+    fn end_undropped_drag(&mut self, outside: bool) {
+        let preparing = self.message == preparing_wav();
+        self.invalidate_export();
+        if outside && preparing {
+            self.message = tr("The file was not ready yet. Drag it again.").into();
         }
     }
 
@@ -7338,32 +7522,21 @@ impl Recorder {
             ));
         }
         let (hover, position, press, down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Primary),
-                steps,
+                wheel_turns(&input.events, false).y,
             )
         });
         // A lane's box, or the plot's column while it scrolls.
@@ -7539,35 +7712,31 @@ impl Recorder {
         tip
     }
 
+    /// The frames the view was last asked to show. Their picture may still be under way.
+    fn requested_frames(&self) -> &Range<u64> {
+        self.zoom_frames.as_ref().unwrap_or(&self.history_frames)
+    }
+
+    /// Zooms with the wheel, and pans with it sideways or with a middle drag. True while a
+    /// middle drag has the pointer.
     fn interact_timeline(&mut self, ui: &egui::Ui, rect: Rect) -> bool {
         let audio = self.audio_rect(rect);
-        let (hover, position, pan_press, pan_down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Middle,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+        let (hover, position, pan_press, pan_down, turns) = ui.input(|input| {
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Middle),
-                steps,
+                wheel_turns(&input.events, false),
             )
         });
         if self.gesture.is_some() || audio.width() <= 1.0 {
@@ -7589,7 +7758,7 @@ impl Recorder {
             }
             return true;
         }
-        if steps != 0.0
+        if turns != Vec2::ZERO
             && let Some(point) = hover.filter(|point| {
                 rect.contains(*point)
                     && !self
@@ -7601,11 +7770,17 @@ impl Recorder {
                         .is_some_and(|list| list.contains(*point))
             })
         {
-            let requested = self.zoom_frames.as_ref().unwrap_or(&self.history_frames);
+            let requested = self.requested_frames();
             let count = requested.end - requested.start;
+            // A swipe is seldom straight, so only the longer of its two directions counts.
+            if turns.x.abs() > turns.y.abs() {
+                let offset = wheel_pan(turns.x, count, audio.width());
+                self.set_visible_frames(requested.start.saturating_add_signed(offset), count);
+                return false;
+            }
             let total = self.history_frames.end - self.history_frames.start;
             let minimum = waveform::minimum_zoom_frames(audio.width(), total).min(count);
-            let new_count = ((count as f64 * 1.22f64.powf(f64::from(-steps.clamp(-12.0, 12.0))))
+            let new_count = ((count as f64 * 1.22f64.powf(f64::from(-turns.y.clamp(-12.0, 12.0))))
                 .round() as u64)
                 .clamp(minimum, total);
             let fraction_at = |bounds: Rect| {
@@ -7622,8 +7797,8 @@ impl Recorder {
                 anchor.saturating_sub((new_count as f64 * fraction).round() as u64),
                 new_count,
             );
-            return true;
         }
+        // A press while the wheel still turns, as after a swipe, is not lost.
         false
     }
 
@@ -7698,6 +7873,25 @@ impl Recorder {
         .clamp(available.start, available.end)
     }
 
+    /// What the plot says while it has nothing to show.
+    fn empty_text(&self) -> String {
+        // The bare waveform has no status line with the button for it.
+        let undo = (self.waveform_only && self.controller.can_undo_clear())
+            .then(|| {
+                hotkeys_page::shortcut_label(Language::current(), &self.hotkeys, Action::UndoClear)
+            })
+            .flatten();
+        if let Some(key) = undo {
+            return tr_with("Cleared. {key} brings it back.", &[("key", &key)]);
+        }
+        if self.controller.is_paused() || self.capture_problem().is_some() {
+            return tr("No captured audio").to_owned();
+        }
+        let asked = f64::from(self.controller.retention().seconds());
+        let kept = self.controller.effective_retention_seconds();
+        waiting_text(kept.filter(|kept| *kept > 0.0).unwrap_or(asked))
+    }
+
     fn draw_waveform(&self, ui: &egui::Ui, rect: Rect, preview_hover: bool) {
         let theme = &self.theme;
         if self.waveform_border {
@@ -7735,22 +7929,11 @@ impl Recorder {
         let audio = self.audio_rect(rect);
         if audio.width() <= 0.0 {
             if !self.waveform_only {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    tr("No captured audio"),
-                    egui::FontId::proportional(13.0),
-                    Color32::GRAY,
-                );
+                paint_empty_text(&painter, rect, self.empty_text(), 13.0, Color32::GRAY);
             } else if self.capture_problem().is_none() {
                 // Dimmed, and left out when a source problem is already written on the plot.
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    tr("No captured audio"),
-                    egui::FontId::proportional(12.0),
-                    Color32::from_gray(104),
-                );
+                let color = Color32::from_gray(104);
+                paint_empty_text(&painter, rect, self.empty_text(), 12.0, color);
             }
             return;
         }
@@ -7869,6 +8052,7 @@ impl Recorder {
                         _ => None,
                     };
                     let labelled = lane_box.row_height >= stack::LABELLED_ROW_HEIGHT;
+                    let font = egui::FontId::monospace(stack::label_size(lane_box.row_height));
                     // A lane's letter is amber while its source has a problem.
                     let letter_color = if self.controller.source_status(plan.lane).is_some() {
                         ERROR_LED
@@ -7888,7 +8072,7 @@ impl Recorder {
                             Pos2::new(x, row.center().y),
                             egui::Align2::LEFT_CENTER,
                             label,
-                            egui::FontId::monospace(8.0),
+                            font.clone(),
                             color,
                         );
                     }
@@ -7897,7 +8081,7 @@ impl Recorder {
                             Pos2::new(rect.left() + 1.0, row.center().y),
                             egui::Align2::LEFT_CENTER,
                             lane_name(plan.lane),
-                            egui::FontId::monospace(8.0),
+                            font,
                             letter_color,
                         );
                     }
@@ -8589,9 +8773,13 @@ impl eframe::App for Recorder {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.updates.poll() {
-            self.quit(ctx);
-            return;
+        match self.updates.poll() {
+            UpdateStep::Nothing => {}
+            UpdateStep::Say(message) => self.message = message,
+            UpdateStep::Quit => {
+                self.quit(ctx);
+                return;
+            }
         }
         self.update_tray(ctx, frame);
         self.poll_snapshot_hotkey();
@@ -8660,6 +8848,12 @@ impl eframe::App for Recorder {
         {
             self.resume();
         }
+        if let Some(tray) = &self.tray {
+            tray.set_capture(tray::Capture {
+                transport: self.menu_transport(),
+                controls: self.gesture.is_none(),
+            });
+        }
         // The window is not always drawn after this, so ask for the next pass here too.
         self.schedule_wake(ctx, frame);
     }
@@ -8680,12 +8874,23 @@ impl eframe::App for Recorder {
         let open_menu = commands_allowed
             && ui.input(|input| input.pointer.button_clicked(PointerButton::Secondary));
         // A focused widget (a text field, or a button reached with Tab) owns the keyboard, and
-        // keys pressed in the Options window never reach this viewport's input at all.
-        let shortcut = (commands_allowed
+        // keys pressed in the Options window never reach this viewport's input at all. The
+        // waveform has no keys but these.
+        let keys_allowed = commands_allowed
             && !egui::Popup::is_any_open(ui.ctx())
-            && ui.memory(|memory| memory.focused().is_none()))
-        .then(|| ui.input(|input| window_shortcut(&input.events, &self.hotkeys)))
-        .flatten();
+            && ui.memory(|memory| {
+                memory
+                    .focused()
+                    .is_none_or(|id| Some(id) == self.waveform_id)
+            });
+        let shortcut = keys_allowed
+            .then(|| ui.input(|input| window_shortcut(&input.events, &self.hotkeys)))
+            .flatten();
+        let flag_steps = if keys_allowed && self.selection.is_some() {
+            ui.input(|input| flag_keys::flag_steps(&input.events, &self.hotkeys))
+        } else {
+            Vec::new()
+        };
         if self.lane_key.is_none() {
             self.lane_key = frame
                 .winit_window()
@@ -8751,6 +8956,15 @@ impl eframe::App for Recorder {
                 };
                 let size = Vec2::new(ui.available_width(), height);
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                self.waveform_id = Some(response.id);
+                if response.has_focus() {
+                    // Here the arrow keys move the flags of a selection, and not the focus.
+                    let own_keys = egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    };
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, own_keys));
+                }
                 let plot = rect.shrink(self.border_inset());
                 if self.plot_rect.size() != plot.size() {
                     self.next_refresh = Instant::now();
@@ -8774,14 +8988,15 @@ impl eframe::App for Recorder {
                     self.interact_waveform(ui, frame, rect.shrink(self.border_inset()));
                 }
                 self.draw_waveform(ui, rect, !interaction_blocked && window_cursor.is_none());
+                if response.has_focus() {
+                    let ring = Stroke::new(1.0, self.accent);
+                    ui.painter()
+                        .rect_stroke(rect, 0.0, ring, egui::StrokeKind::Inside);
+                }
                 if self.waveform_only {
                     self.draw_compact_status(ui, rect);
                 } else {
-                    let status = self.status_text();
-                    if !status.is_empty() {
-                        ui.add(egui::Label::new(&status).truncate())
-                            .on_hover_text(&status);
-                    }
+                    self.show_status(ui, interaction_blocked);
                 }
                 let response = match lane_tip {
                     Some(tip) if window_cursor.is_none() && self.gesture.is_none() => {
@@ -8814,6 +9029,8 @@ impl eframe::App for Recorder {
                 KeyEffect::TogglePreview => self.toggle_preview(ui.ctx()),
                 KeyEffect::CancelSelection => self.cancel_selection(),
             }
+        } else if !flag_steps.is_empty() {
+            self.step_flags(&flag_steps);
         }
         // A package dropped on this window opens its confirmation in Options. Other files are
         // left alone, and a clip dragged out never drops here (`file_drag` cancels a drop on
@@ -10202,6 +10419,7 @@ mod tests {
         let state = context_menu::State {
             transport: context_menu::Transport::Pause,
             capture_controls: true,
+            can_undo_clear: false,
             waveform_only: false,
             keep_on_top: false,
             several_rows: true,
@@ -10369,14 +10587,14 @@ mod tests {
         hotkeys
             .set(
                 Action::CancelSelection,
-                &[chord(Modifiers::NONE, K::Q), chord(ctrl, K::Z)],
+                &[chord(Modifiers::NONE, K::Q), chord(ctrl, K::W)],
             )
             .unwrap();
         assert!(is_cancel_key(&pressed(shift, K::Q), &hotkeys));
-        assert!(is_cancel_key(&pressed(ctrl, K::Z), &hotkeys));
+        assert!(is_cancel_key(&pressed(ctrl, K::W), &hotkeys));
         // A binding with modifiers needs exactly those.
-        assert!(!is_cancel_key(&pressed(Modifiers::NONE, K::Z), &hotkeys));
-        assert!(!is_cancel_key(&pressed(shift, K::Z), &hotkeys));
+        assert!(!is_cancel_key(&pressed(Modifiers::NONE, K::W), &hotkeys));
+        assert!(!is_cancel_key(&pressed(shift, K::W), &hotkeys));
         assert!(!is_cancel_key(
             &pressed(Modifiers::NONE, K::Escape),
             &hotkeys

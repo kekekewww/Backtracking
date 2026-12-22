@@ -24,13 +24,15 @@ use backtracking_ui::text::{Language, LanguageChoice, tr, tr_with};
 use backtracking_ui::{
     CENTER_LINE, FadeEnd, FlagReach, LoneSample, OPTIONS_NAVIGATION_WIDTH, PLOT_BACKGROUND,
     RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS,
-    WAV_SAMPLE_RATES, accent_color, auto_resume_label, cleanup_age_label, configure_options_style,
+    WAV_SAMPLE_RATES, WHEEL_TURN, accent_color, auto_resume_label, cleanup_age_label,
+    configure_options_style,
     dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
-    icon_button, meter_number, muted_accent, options_choice, options_control_width, options_field,
-    options_group_heading, options_heading_text, options_list, options_navigation_item,
-    options_note, options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines,
-    paint_playhead, paint_transport_glyph, paint_waveform_trace, selected_waveform_color,
-    short_history_note, status_led, trace_bin, wav_format_label, waveform_press, wide_export_label,
+    icon_button, meter_number, muted_accent, next_step, options_choice, options_control_width,
+    options_field, options_group_heading, options_heading_text, options_list,
+    options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
+    paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
+    paint_waveform_trace, selected_waveform_color, short_history_note, status_led, status_line,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wheel_turns, wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -49,6 +51,7 @@ use crate::settings::{
 };
 use crate::surround::{WideLayout, WideRow, WideSave};
 
+mod exported;
 mod keys;
 mod language;
 #[cfg(target_os = "windows")]
@@ -82,6 +85,9 @@ const FLAG_REACH: FlagReach = FlagReach { above: 4.0, below: 14.0, radius: FLAG_
 /// Alt starts a free selection, as Ctrl does, except on a flag of the selection, where it drags
 /// that end's fade.
 const ALT_SELECTS: bool = true;
+/// The window library reports a sideways turn of the wheel the other way round: it takes over
+/// what Windows sends, where to the right is positive, and turns round what macOS sends.
+const MIRRORED_WHEEL: bool = true;
 /// The selection's flags and the fades drawn from them.
 const FLAG_COLOR: Color32 = Color32::from_rgb(255, 199, 103);
 /// The line that follows a playing preview across the selection.
@@ -189,6 +195,8 @@ pub struct CaptureUi {
     peak_layout: WaveformLayout,
     timeline: WaveformTimeline,
     markers: MarkerHistory,
+    /// The flags that the last clear took away, for its undo.
+    cleared_flags: Option<Range<u64>>,
     seconds: f32,
     next_refresh: Instant,
     display_size: Vec2,
@@ -229,6 +237,8 @@ pub struct CaptureUi {
     first_row: usize,
     /// Where the scroll thumb was grabbed, while it is dragged.
     scroll_drag: Option<f32>,
+    /// Whether the wheel last turned sideways. What is left of that turn then does not zoom.
+    wheel_sideways: bool,
     /// This frame's scroll track in the right margin, then the label gutter beside it, while
     /// a wide capture's rows scroll.
     scroll_zones: Vec<Rect>,
@@ -516,6 +526,8 @@ impl Drop for PreparedDrag {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveDrag {
     file: PreparedDrag,
+    /// The files hold a selection, and not everything that was captured.
+    selected: bool,
     session: Arc<Session>,
     active: Arc<AtomicBool>,
     results: Sender<Result<SavedWav, String>>,
@@ -532,8 +544,12 @@ impl ActiveDrag {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for ActiveDrag {
     fn drop(&mut self) {
-        self.session.end_waveform_gesture(false);
-        self.session.cancel_waveform_selection();
+        // A drop that was refused or canceled leaves the selection for another try.
+        let keep_selection = self.selected && !self.file.accepted;
+        self.session.end_waveform_gesture(keep_selection);
+        if !keep_selection {
+            self.session.cancel_waveform_selection();
+        }
         self.active.store(false, Ordering::Release);
     }
 }
@@ -714,6 +730,7 @@ impl NiceEguiApp for CaptureUi {
         }
         context.set_fonts(editor_fonts());
         language::load();
+        exported::load();
         // Deleting is permanent, so a pass waits a while after the editor opens.
         self.output_cleanup.restart(Instant::now());
         Ok(())
@@ -730,6 +747,7 @@ impl NiceEguiApp for CaptureUi {
                     let marker = self.markers.issue(range);
                     let wav = SavedWav { paths, marker };
                     self.markers.accept(wav.marker.clone());
+                    exported::note();
                     snapshot_saved(&wav)
                 }
                 Err(error) => snapshot_not_saved(&error),
@@ -742,6 +760,7 @@ impl NiceEguiApp for CaptureUi {
                 Ok(Ok(wav)) => {
                     let description = wav.description();
                     self.markers.accept(wav.marker);
+                    exported::note();
                     self.reset_selection_preview();
                     self.message = tr_with("Saved {files}", &[("files", &description)]);
                     self.drag_results = None;
@@ -882,8 +901,8 @@ impl NiceEguiApp for CaptureUi {
             )
         };
 
-        let dropped = self.session.dropped_frames();
-        let status_is_visible = !waveform_only && (dropped != 0 || !self.message.is_empty());
+        let status = self.status_text();
+        let status_is_visible = !waveform_only && !status.is_empty();
         let status_height = if status_is_visible {
             ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y
         } else {
@@ -929,17 +948,14 @@ impl NiceEguiApp for CaptureUi {
                 .map_or(CursorIcon::Grab, |_| CursorIcon::ResizeHorizontal);
             response.on_hover_cursor(cursor);
         }
-        if !waveform_only && dropped != 0 {
-            let mut status = tr_with("Dropped {count} audio frames", &[("count", &dropped)]);
-            if !self.message.is_empty() {
-                status.push_str(" · ");
-                status.push_str(&self.message);
+        if status_is_visible {
+            let undo = self
+                .session
+                .can_undo_clear()
+                .then(|| (tr("Undo clear"), can_toggle && !settings_open));
+            if status_line(ui, &status, undo) {
+                self.undo_clear();
             }
-            ui.add(egui::Label::new(&status).truncate())
-                .on_hover_text(status);
-        } else if status_is_visible {
-            ui.add(egui::Label::new(&self.message).truncate())
-                .on_hover_text(&self.message);
         }
         self.displayed_settings = Some(settings);
         self.key_use.set(self.keys_in_use(ui.ctx()));
@@ -1022,6 +1038,7 @@ impl CaptureUi {
             peak_layout: WaveformLayout::default(),
             timeline: WaveformTimeline::default(),
             markers: MarkerHistory::default(),
+            cleared_flags: None,
             seconds: 0.0,
             next_refresh: Instant::now(),
             display_size: Vec2::new(624.0, 140.0),
@@ -1055,6 +1072,7 @@ impl CaptureUi {
             rows_requested: None,
             first_row: 0,
             scroll_drag: None,
+            wheel_sideways: false,
             scroll_zones: Vec::new(),
             waveform_only: false,
             head_model: None,
@@ -1209,7 +1227,8 @@ impl CaptureUi {
         let paused = self.session.is_paused();
         let can_toggle = self.can_toggle_capture();
         options_group_heading(ui, tr("Capture controls"));
-        let (toggle, cancel, clear) = ui.horizontal_wrapped(|ui| {
+        let undo_clear = self.session.can_undo_clear();
+        let (toggle, cancel, clear, undo) = ui.horizontal_wrapped(|ui| {
             let mut button = |enabled, label| {
                 ui.add_enabled(enabled, egui::Button::new(label)).clicked()
             };
@@ -1217,11 +1236,13 @@ impl CaptureUi {
                 button(can_toggle, toggle_label(paused)),
                 button(self.can_cancel_selection(), tr("Cancel selection")),
                 button(can_toggle && self.seconds > 0.0, tr("Clear capture")),
+                undo_clear && button(can_toggle, tr("Undo clear")),
             )
         }).inner;
         if toggle { self.toggle_capture(ui, paused); }
         if cancel { self.cancel_selection(); }
         if clear { self.clear_capture(); }
+        if undo { self.undo_clear(); }
         ui.separator();
         options_group_heading(ui, tr("Snapshots"));
         if ui
@@ -1654,10 +1675,70 @@ impl CaptureUi {
     }
 
     fn clear_capture(&mut self) {
+        // A second clear in a row holds on to what the first one took.
+        let earlier = self
+            .cleared_flags
+            .take()
+            .filter(|_| self.session.can_undo_clear());
+        self.cleared_flags = self.markers.range().cloned().or(earlier);
         self.session.clear();
         self.sync_timeline(self.session.timeline_epoch());
         self.recording_since = None;
         self.message.clear();
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    fn undo_clear(&mut self) {
+        if !self.session.can_undo_clear() {
+            return;
+        }
+        self.session.undo_clear();
+        if let Some(flags) = self.cleared_flags.take()
+            && self.markers.range().is_none()
+        {
+            let flags = self.markers.issue(flags);
+            self.markers.accept(flags);
+        }
+        self.message.clear();
+        self.next_refresh = Instant::now();
+    }
+
+    /// The line under the waveform.
+    fn status_text(&self) -> String {
+        let next_step = self.next_step();
+        let message = if !self.message.is_empty() {
+            &self.message
+        } else if self.session.can_undo_clear() {
+            tr("Capture cleared.")
+        } else {
+            next_step.as_deref().unwrap_or_default()
+        };
+        match self.session.dropped_frames() {
+            0 => message.to_owned(),
+            count => {
+                let dropped = tr_with("Dropped {count} audio frames", &[("count", &count)]);
+                if message.is_empty() {
+                    dropped
+                } else {
+                    format!("{dropped} · {message}")
+                }
+            }
+        }
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    fn next_step(&self) -> Option<String> {
+        if exported::done() || self.gesture.is_some() || self.seconds <= 0.0 {
+            return None;
+        }
+        let selected = self.selection.is_some();
+        let step = next_step(selected, Some("Space"));
+        Some(if selected {
+            format!("{} · {step}", tr("Selection"))
+        } else {
+            step
+        })
     }
 
     fn reset_selection_preview(&mut self) {
@@ -1960,7 +2041,21 @@ impl CaptureUi {
             );
         }
         let audio_rect = self.audio_rect(rect, seconds);
-        let width = audio_rect.width();
+        if audio_rect.width() <= 0.0 {
+            let kept = self.timeline.retention_seconds;
+            let text = if self.session.is_paused() {
+                tr("No captured audio").to_owned()
+            } else {
+                waiting_text(if kept > 0.0 { kept } else { f64::from(seconds) })
+            };
+            let (size, color) = if waveform_only {
+                (12.0, Color32::from_gray(104))
+            } else {
+                (13.0, Color32::GRAY)
+            };
+            paint_empty_text(&painter, inner, text, size, color);
+            return;
+        }
         let policy = self.display_policy(audio_rect);
 
         let explicit_range = match &self.gesture {
@@ -1991,12 +2086,12 @@ impl CaptureUi {
             _ => Fades::NONE,
         };
         let color = accent_color(settings.accent);
-        if hover_preview && width > 0.0 {
+        if hover_preview {
             painter.rect_filled(audio_rect, 2.0, muted_accent(color));
         }
 
         let selected_color = selected_waveform_color(color, SELECTION_CONTRAST);
-        if width > 0.0 && opacity > 0 {
+        if opacity > 0 {
             self.draw_reference_lines(&painter, audio_rect, settings, opacity);
         }
         let selection_clip = explicit_range.as_ref().and_then(|range|
@@ -2033,30 +2128,25 @@ impl CaptureUi {
                         Stroke::new(policy.seconds_stroke, CENTER_LINE),
                     );
                 }
-                if width <= 0.0 {
-                    continue;
-                }
                 self.paint_row(&painter, &trace, peaks, middle, extent, self.color_row(row));
             }
         }
-        if width > 0.0 {
-            for (flags, muted) in [
-                (self.markers.range(), explicit_range.is_some()),
-                (explicit_range.as_ref(), false),
-            ] {
-                if let Some(flags) = flags {
-                    for (boundary, direction) in [(flags.start, 1.0), (flags.end, -1.0)] {
-                        if let Some(fraction) =
-                            waveform::flag_fraction(boundary, self.peak_frames.clone())
-                        {
-                            paint_flag(&painter, audio_rect, fraction as f32, direction, muted);
-                        }
+        for (flags, muted) in [
+            (self.markers.range(), explicit_range.is_some()),
+            (explicit_range.as_ref(), false),
+        ] {
+            if let Some(flags) = flags {
+                for (boundary, direction) in [(flags.start, 1.0), (flags.end, -1.0)] {
+                    if let Some(fraction) =
+                        waveform::flag_fraction(boundary, self.peak_frames.clone())
+                    {
+                        paint_flag(&painter, audio_rect, fraction as f32, direction, muted);
                     }
                 }
             }
-            if let Some(frame) = self.playhead() {
-                paint_playhead(&painter, audio_rect, &self.peak_frames, frame, PLAYHEAD_COLOR);
-            }
+        }
+        if let Some(frame) = self.playhead() {
+            paint_playhead(&painter, audio_rect, &self.peak_frames, frame, PLAYHEAD_COLOR);
         }
         if !waveform_only && let Some(Gesture::Fade { end, .. }) = &self.gesture {
             let rate = f64::from(self.timeline.sample_rate.max(1));
@@ -2208,13 +2298,10 @@ impl CaptureUi {
                             Pos2::new(rect.left() + 1.0, middle),
                             egui::Align2::LEFT_CENTER,
                             row_label(wide, source),
-                            egui::FontId::monospace(8.0),
+                            egui::FontId::monospace(stack::label_size(lane_box.row_height)),
                             Color32::from_gray(180),
                         );
                     }
-                }
-                if audio.width() <= 0.0 {
-                    continue;
                 }
                 // Rows just scrolled into view wait for their peaks.
                 if let Some(peaks) = self
@@ -2282,32 +2369,21 @@ impl CaptureUi {
             ));
         }
         let (hover, position, press, down, steps) = ui.input(|input| {
-            let mut press = None;
-            let mut steps = 0.0f32;
-            for event in &input.events {
-                match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => press = Some(*pos),
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        steps += match unit {
-                            egui::MouseWheelUnit::Point => delta.y / 48.0,
-                            egui::MouseWheelUnit::Line => delta.y,
-                            egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+            let press = input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
             (
                 input.pointer.hover_pos(),
                 input.pointer.interact_pos(),
                 press,
                 input.pointer.button_down(PointerButton::Primary),
-                steps,
+                wheel_turns(&input.events, MIRRORED_WHEEL).y,
             )
         });
         if lane.scrolls()
@@ -2450,10 +2526,27 @@ impl CaptureUi {
 
     fn interact_viewport(&mut self, ui: &egui::Ui, response: &egui::Response, settings: &SessionSettings) {
         let rect = response.rect;
-        let (pointer, wheel) =
-            ui.input(|input| (input.pointer.hover_pos(), input.smooth_scroll_delta().y));
+        // Over a wide lane's margins the wheel scrolls its rows instead.
+        let over = |pointer: &Pos2| {
+            rect.contains(*pointer) && !self.scroll_zones.iter().any(|zone| zone.contains(*pointer))
+        };
+        let (pointer, turns, smooth) = ui.input(|input| {
+            (
+                input.pointer.hover_pos().filter(over),
+                wheel_turns(&input.events, MIRRORED_WHEEL),
+                input.smooth_scroll_delta().y,
+            )
+        });
+        // A swipe is seldom straight, so only the longer of its two directions counts. Zooming
+        // goes on for a few frames after a turn.
+        if turns != Vec2::ZERO {
+            self.wheel_sideways = turns.x.abs() > turns.y.abs();
+        }
+        let wheel = if self.wheel_sideways { 0.0 } else { smooth };
         let pan = if response.dragged_by(PointerButton::Middle) {
             response.drag_delta().x
+        } else if self.wheel_sideways && pointer.is_some() {
+            turns.x * WHEEL_TURN
         } else {
             0.0
         };
@@ -2464,11 +2557,7 @@ impl CaptureUi {
         }
         let current = clamped_view(self.view.clone(), &full);
         let current_len = current.end - current.start;
-        // Over a wide lane's margins the wheel scrolls its rows instead.
-        let over_rows =
-            |pointer: &Pos2| self.scroll_zones.iter().any(|zone| zone.contains(*pointer));
-        let next = if let Some(pointer) =
-            pointer.filter(|pointer| rect.contains(*pointer) && !over_rows(pointer))
+        let next = if let Some(pointer) = pointer
             && wheel != 0.0
         {
             let audio_rect = self.audio_rect(rect, settings.retention.seconds() as f32);
@@ -2481,7 +2570,8 @@ impl CaptureUi {
                 self.timeline_rect(rect),
             ))
         } else if self.view.is_some() && pan != 0.0 {
-            let delta = (-f64::from(pan) / f64::from(rect.width().max(1.0)) * current_len as f64).round() as i64;
+            let width = self.timeline_rect(rect).width().max(1.0);
+            let delta = (-f64::from(pan) / f64::from(width) * current_len as f64).round() as i64;
             Some(fit_frame_range(&full, current.start.saturating_add_signed(delta), current_len))
         } else {
             None
@@ -2532,6 +2622,8 @@ impl CaptureUi {
             })
         {
             self.discard_drag_preparation();
+            // What was said before has been read by now.
+            self.message.clear();
             self.next_refresh = Instant::now();
             self.refresh_waveform(self.session.is_paused(), settings.waveform_layout);
             let audio_rect = self.audio_rect(rect, settings.retention.seconds() as f32);
@@ -2624,11 +2716,9 @@ impl CaptureUi {
                         }
                     }
                 } else if let Some(file) = self.take_prepared_drag() {
+                    // The selection goes once a drop is accepted.
                     self.gesture = None;
-                    self.selection = None;
-                    self.fades = Fades::NONE;
                     self.stop_preview();
-                    self.session.set_snapshot_selection(None);
                     self.message.clear();
                     self.start_native_drag(frame, file, origin);
                 }
@@ -2641,6 +2731,7 @@ impl CaptureUi {
                 return;
             }
             let resized = matches!(gesture, Gesture::ResizeSelection { .. });
+            let outside = pointer_outside_editor(frame);
             if let Gesture::Select { anchor, current } | Gesture::ResizeSelection { fixed: anchor, current } = gesture {
                 let range = anchor.min(current)..anchor.max(current);
                 // A resized selection keeps the ramps at its flags; a new one has none.
@@ -2650,7 +2741,10 @@ impl CaptureUi {
                     self.fades = Fades::NONE;
                 }
                 self.publish_selection();
+            } else if outside || matches!(gesture, Gesture::Drag { preparation_started: true, .. }) {
+                self.end_undropped_drag(outside);
             } else {
+                // A click lets go of the selection.
                 self.clear_selection_preview();
             }
             self.discard_drag_preparation();
@@ -2658,6 +2752,17 @@ impl CaptureUi {
             if self.selection.is_none() {
                 self.session.cancel_waveform_selection();
             }
+        }
+    }
+
+    /// The button of a drag that had left the window was released before the system took the drag
+    /// over. The selection stays for another try. Where a drop was meant, says what went wrong.
+    fn end_undropped_drag(&mut self, outside: bool) {
+        if self.message == tr("Preparing selection…") {
+            self.message.clear();
+        }
+        if outside && self.message.is_empty() {
+            self.message = tr("The file was not ready yet. Drag it again.").into();
         }
     }
 
@@ -2834,6 +2939,7 @@ impl CaptureUi {
                     Ok(wav) => {
                         let saved = snapshot_saved(&wav);
                         self.markers.accept(wav.marker);
+                        exported::note();
                         saved
                     }
                     Err(error) => snapshot_not_saved(&error),
@@ -2848,6 +2954,7 @@ impl CaptureUi {
         self.native_dragging.store(true, Ordering::Release);
         let drag = ActiveDrag {
             file,
+            selected: self.selection.is_some(),
             session: Arc::clone(&self.session),
             active: Arc::clone(&self.native_dragging),
             results,
@@ -2864,6 +2971,7 @@ impl CaptureUi {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn start_native_drag(&mut self, _frame: &Frame, _file: PreparedDrag, _origin: Pos2) {
+        self.clear_selection_preview();
         self.session.end_waveform_gesture(false);
         self.session.cancel_waveform_selection();
     }
@@ -4025,6 +4133,111 @@ mod tests {
         assert!(canceled.paths.iter().all(|path| !path.exists()));
         assert!(accepted.paths.iter().all(|path| path.exists()));
         std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn only_an_accepted_drop_takes_the_selection() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        let keeps_selection = |selected, accepted| {
+            session.begin_waveform_gesture();
+            let active = Arc::new(AtomicBool::new(true));
+            let (results, _receiver) = mpsc::channel();
+            drop(ActiveDrag {
+                file: PreparedDrag {
+                    wav: SavedWav {
+                        paths: Vec::new(),
+                        marker: MarkerHistory::default().issue(0..32),
+                    },
+                    accepted,
+                },
+                selected,
+                session: Arc::clone(&session),
+                active: Arc::clone(&active),
+                results,
+            });
+            assert!(!active.load(Ordering::Acquire));
+            // The audio that the selection was made of is held for as long as it is open.
+            session.editing_pending()
+        };
+        assert!(keeps_selection(true, false));
+        assert!(!keeps_selection(true, true));
+        assert!(!keeps_selection(false, false));
+    }
+
+    #[test]
+    fn a_sideways_swipe_pans_the_zoomed_waveform_and_does_not_zoom_it() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        // Until the audio of a gesture is there, the view is not drawn again from the session.
+        session.begin_waveform_gesture();
+        let editor = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
+        let mut ui = CaptureUi::new(session, editor);
+        ui.timeline = WaveformTimeline { frames: 0..10_000, sample_rate: 1_000, channels: 1,
+            ..WaveformTimeline::default() };
+        let settings = SessionSettings::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(496.0, 120.0));
+        assert_eq!(ui.timeline_rect(rect).width(), 480.0);
+        let context = egui::Context::default();
+        let mut time = 0.0;
+        let mut view_after = |ui: &mut CaptureUi, turn: Option<(f32, f32, egui::Modifiers)>| {
+            let wheel = turn.map(|(x, y, modifiers)| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(x, y),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers,
+            });
+            time += 1.0 / 60.0;
+            context.run_ui(egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                events: [egui::Event::PointerMoved(rect.center())].into_iter().chain(wheel).collect(),
+                ..Default::default()
+            }, |area| {
+                let response = area.allocate_rect(rect, Sense::click_and_drag());
+                ui.interact_viewport(area, &response, &settings);
+            }).drop_without_applying_deltas();
+            ui.view.clone()
+        };
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        ui.view = Some(4_000..5_000);
+        // The window library calls a turn to the left, towards earlier audio, negative.
+        assert_eq!(view_after(&mut ui, Some((-1.0, 0.4, none))), Some(3_900..4_900));
+        for _ in 0..30 {
+            assert_eq!(view_after(&mut ui, None), Some(3_900..4_900));
+        }
+        assert_eq!(view_after(&mut ui, Some((1.0, 0.0, none))), Some(4_000..5_000));
+        // The wheel itself turns as everywhere, with Shift held too.
+        assert_eq!(view_after(&mut ui, Some((0.0, 1.0, shift))), Some(3_900..4_900));
+        for _ in 0..30 {
+            view_after(&mut ui, None);
+        }
+        let zoomed = view_after(&mut ui, Some((0.0, 1.0, none))).unwrap();
+        assert!(zoomed.end - zoomed.start < 1_000);
+        // All of it on show has nowhere to go.
+        ui.view = None;
+        for _ in 0..30 {
+            view_after(&mut ui, None);
+        }
+        ui.view = None;
+        assert_eq!(view_after(&mut ui, Some((-1.0, 0.0, none))), None);
+    }
+
+    #[test]
+    fn a_file_released_too_early_is_told_and_another_failure_stays_to_be_read() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        let editor = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
+        let mut ui = CaptureUi::new(session, editor);
+        let not_ready = "The file was not ready yet. Drag it again.";
+        // Back over the editor, the user took the drag back.
+        for (outside, after) in [(true, not_ready), (false, "")] {
+            ui.message = "Preparing selection…".into();
+            ui.end_undropped_drag(outside);
+            assert_eq!(ui.message, after);
+        }
+        ui.message = "Could not prepare the WAV: disk full".into();
+        ui.end_undropped_drag(true);
+        assert_eq!(ui.message, "Could not prepare the WAV: disk full");
     }
 
     #[test]

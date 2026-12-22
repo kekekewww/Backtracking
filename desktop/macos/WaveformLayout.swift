@@ -258,12 +258,19 @@ enum RowStackLayout {
         return String(trimmed.prefix(4))
     }
 
+    /// With more than two lanes, the column of their letters, wide enough for "BL". A stacked
+    /// lane's channel names stand after it (Windows `LETTER_COLUMN`).
+    static let letterColumn: CGFloat = 15
+
     static func labelGutterWidth(laneCount: Int, hasStacked: Bool) -> CGFloat {
         if laneCount > 2 {
-            return hasStacked ? 36 : 16
+            return hasStacked ? letterColumn + 30 : 18
         }
-        return hasStacked ? 28 : 0
+        return hasStacked ? 30 : 0
     }
+
+    /// The size of the label of a row this high, in points. Low rows take a smaller one.
+    static func labelSize(rowHeight: CGFloat) -> CGFloat { min(11, max(8, rowHeight - 3)) }
 
     static func comfortableAudioHeight(lanes: [LaneLayoutInput]) -> CGFloat? {
         guard lanes.count >= 3 || lanes.contains(where: \.stacked) else { return nil }

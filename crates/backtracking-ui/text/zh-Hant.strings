@@ -13,9 +13,9 @@
 "Keep on top" = "保持在最上層";
 "Options…" = "選項…";
 "Quit" = "結束";
+"Undo clear" = "復原清除";
 "Hide Backtracking" = "隱藏 Backtracking";
 "Show Backtracking" = "顯示 Backtracking";
-"Options" = "選項";
 "Start with Windows" = "隨 Windows 啟動";
 
 /* The window, its messages and Options */
@@ -49,6 +49,8 @@
 "Could not start selection cleanup: {error}" = "無法啟動選區清理：{error}";
 "A test copy does not change the Windows startup entry." = "測試用的程式不會變更 Windows 開機啟動設定。";
 "Could not change the startup setting: {error}" = "無法變更開機啟動設定：{error}";
+"Backtracking is still running" = "Backtracking 仍在執行";
+"Click its icon here to show the window again. Right-click the icon for more, such as Quit." = "點一下這裡的圖示可再次顯示視窗。在圖示上按右鍵有更多選項，例如結束。";
 "Could not show the icon in the notification area: {error}" = "無法在通知區域顯示圖示：{error}";
 "Editing separately needs more than one row." = "分開編輯需要一列以上的波形。";
 "Selection cleanup stopped unexpectedly." = "選區清理意外停止。";
@@ -57,8 +59,10 @@
 "Selection · {rows}" = "選區・{rows}";
 "Selection" = "選區";
 "{selection} / Paused" = "{selection} / 已暫停";
+"Capture cleared." = "已清除擷取內容。";
 "Loudness is measured for mono and stereo sources only." = "響度只量測單聲道與立體聲來源。";
 "Stop keeping on top" = "取消保持在最上層";
+"Options" = "選項";
 "Backtracking Options" = "Backtracking 選項";
 "Backtracking Capture Options" = "Backtracking 擷取視窗選項";
 "Snapshots" = "快照";
@@ -155,12 +159,14 @@
 "Saving snapshot…" = "正在儲存快照…";
 "Preparing the WAV stopped unexpectedly." = "準備 WAV 時意外中斷。";
 "Could not start dragging the file: {error}" = "無法開始拖曳檔案：{error}";
+"The file was not ready yet. Drag it again." = "檔案還沒準備好，請再拖曳一次。";
 "{label} is on show and is what you drag out" = "目前顯示{label}，拖出的也是它";
 "Show {label}" = "顯示{label}";
 "Channel {number} of {count}: {label}" = "第 {number} 聲道（共 {count} 個）：{label}";
 "Scroll here or drag the bar on the right to see the other sources." = "在這裡捲動，或拖曳右側的捲軸，查看其他來源。";
 "Scroll here or drag the bar on the right to see the other channels." = "在這裡捲動，或拖曳右側的捲軸，查看其他聲道。";
 "Source {letter}: {name}" = "來源 {letter}：{name}";
+"Cleared. {key} brings it back." = "已清除，按 {key} 可復原。";
 "No captured audio" = "目前沒有擷取到的聲音";
 "Fade in {seconds} s" = "淡入 {seconds} 秒";
 "Fade out {seconds} s" = "淡出 {seconds} 秒";
@@ -181,7 +187,7 @@
 "In the Backtracking window" = "在 Backtracking 視窗中";
 "These work while the Backtracking window is in front. With a selection, the key that pauses plays the selection and the key that clears cancels it." = "這些按鍵在 Backtracking 視窗位於前景時有效。有選區時，暫停的按鍵改為試聽選區，清除的按鍵改為取消選區。";
 "Reset all" = "全部重設";
-"Mouse (fixed)" = "滑鼠（無法變更）";
+"Mouse and arrow keys (fixed)" = "滑鼠與方向鍵（無法變更）";
 "Press keys…" = "請按下按鍵…";
 "Add another" = "再新增一組";
 "Use a tap of Right Ctrl" = "改用輕按右 Ctrl";
@@ -323,6 +329,7 @@
 "Editing all rows together" = "一起編輯所有列";
 "Save snapshot from anywhere" = "從任何地方儲存快照";
 "Pause or resume capture" = "暫停或繼續擷取";
+"Select all" = "全選";
 "Open Options" = "開啟選項";
 "the key left of 1" = "1 左邊的鍵";
 "Up Arrow" = "向上鍵";
@@ -352,10 +359,14 @@
 "Move the window; on a selection's flag, fade that end" = "移動視窗；在選區旗標上則調整該端的淡化";
 "Mouse wheel" = "滑鼠滾輪";
 "Zoom; over the side margins of a track whose rows do not fit, scroll its rows" = "縮放；在列數放不下的軌道左右邊緣（含捲軸）上則捲動該軌的列";
+"Shift + wheel" = "Shift + 滾輪";
+"Pan while zoomed in, as scrolling sideways does" = "放大時平移，與水平捲動相同";
 "Middle-drag" = "按住中鍵拖曳";
 "Pan while zoomed in" = "放大時平移";
 "Right-click" = "按右鍵";
 "Open the menu" = "開啟選單";
+"Left / Right Arrow" = "向左鍵／向右鍵";
+"Move the selection's start flag; with Shift, its end flag; with Ctrl, in small steps" = "移動選區的起點旗標；加 Shift 移動終點旗標，加 Ctrl 以小幅度移動";
 "Single color" = "單一顏色";
 "By frequency" = "依頻率";
 "Message: {text}" = "訊息：{text}";
@@ -496,11 +507,17 @@
 "{count} minutes" = "{count} 分鐘";
 "Same as the system" = "與系統相同";
 
+/* The first steps */
+"Play something. Backtracking keeps the latest {time}." = "播放任何聲音，Backtracking 會保留最近 {time}。";
+"Hold {key} and drag to select, then drag the selection into your DAW." = "按住 {key} 並拖曳可框選，再把選區拖到 DAW。";
+"Drag it into your DAW, or press {key} to hear it." = "拖到 DAW 即可匯出，按 {key} 可試聽。";
+"Drag it into your DAW." = "拖到 DAW 即可匯出。";
+
 /* The plug-in */
 "Saving has stopped" = "儲存已中斷";
 "{channels} ch" = "{channels} 聲道";
-"Dropped {count} audio frames" = "有 {count} 個音訊取樣來不及擷取";
 "Could not draw the selection." = "無法繪製選區。";
+"Dropped {count} audio frames" = "有 {count} 個音訊取樣來不及擷取";
 "The preview starts once your DAW processes audio." = "等 DAW 開始處理音訊後，才會播放試聽。";
 "How L and R sound on export and when preview plays as L/R. Binaural places each channel around your head, for headphones." = "L 與 R 在匯出時，以及以 L/R 試聽時的聲音。「雙耳」會把每個聲道放在頭部周圍的位置，適合用耳機聆聽。";
 "Preview of multichannel sources" = "多聲道來源的試聽方式";
@@ -549,6 +566,7 @@
 "Option / Control + drag" = "Option / Control + 拖曳";
 "Option + drag" = "Option + 拖曳";
 "Move the window (outside waveform, or ⌘⌥ anywhere); on a selection's flag, fade that end" = "移動視窗（在波形以外的地方，或在任何地方按住 ⌘⌥）；在選區旗標上則調整該端的淡化";
+"Move the selection's start flag; with Shift, its end flag; with Option, in small steps" = "移動選區的起點旗標；加 Shift 移動終點旗標，加 Option 以小幅度移動";
 "Could not clean the drag-and-drop folder" = "無法清理拖放資料夾";
 "Remove source {letter}" = "移除來源 {letter}";
 "Looking for audio sources…" = "正在尋找音訊來源…";
@@ -611,9 +629,7 @@
 "The update's signature could not be verified." = "無法驗證更新的簽章。";
 "The update package is incomplete or is not for this Mac." = "更新套件不完整，或不適用於這台 Mac。";
 "Could not install the update. Check that the folder Backtracking is in can be written to." = "無法安裝更新。請檢查 Backtracking 所在的資料夾是否可以寫入。";
-"Backtracking v{version} is downloaded. It is installed the next time Backtracking starts." = "Backtracking v{version} 已下載完成，會在下次開啟 Backtracking 時安裝。";
-"Backtracking restarts when the update is downloaded, and begins a new capture history." = "更新檔下載完成後，Backtracking 會重新啟動，並重新開始記錄歷史。";
-"Downloading Backtracking v{version}. It restarts when the update is ready." = "正在下載 Backtracking v{version}，準備完成後會重新啟動。";
+"Could not restore the previous version. Its backup is {place}." = "無法還原原版本。備份位於 {place}。";
 
 /* Updates */
 "The update manifest is invalid." = "更新的說明檔無效。";
@@ -628,11 +644,16 @@
 "The installed Backtracking version is invalid." = "已安裝的 Backtracking 版本資訊無效。";
 "This release has no notes." = "這個版本沒有附上更新內容。";
 "The update request timed out." = "更新要求逾時。";
-"Could not save the update preference." = "無法儲存更新設定。";
-"The update did not finish." = "更新沒有完成。";
+"Downloading and verifying the update…" = "正在下載並驗證更新…";
+"Backtracking v{version} is downloaded. It is installed the next time Backtracking starts." = "Backtracking v{version} 已下載完成，會在下次開啟 Backtracking 時安裝。";
 "A signed update is available." = "有已簽署的更新可用。";
+"Could not save the update preference." = "無法儲存更新設定。";
+"Downloading Backtracking v{version}. It restarts when the update is ready." = "正在下載 Backtracking v{version}，準備完成後會重新啟動。";
+"The update was not completed" = "更新未完成";
+"The update did not finish." = "更新沒有完成。";
 "Backtracking v{version} is available. Download it from GitHub Releases and install it over this version." = "有新版本 Backtracking v{version}。請從 GitHub Releases 下載，並直接安裝覆蓋目前的版本。";
 "There is no newer stable update." = "目前已是最新的穩定版本。";
+"Checking GitHub Releases…" = "正在檢查 GitHub Releases…";
 "Could not start the update: {error}" = "無法開始更新：{error}";
 "Installed version: v{version}" = "已安裝版本：v{version}";
 "Automatic updates are unavailable for this build. Install a signed release to enable them." = "這個版本無法自動更新。請安裝已簽署的正式版本。";
@@ -641,26 +662,25 @@
 "Automatically update at startup" = "啟動時自動更新";
 "Check manually" = "手動檢查";
 "Check for updates" = "檢查更新";
-"Checking GitHub Releases…" = "正在檢查 GitHub Releases…";
 "Available version: v{version}" = "可用版本：v{version}";
 "Release notes" = "更新內容";
 "Backtracking will restart and begin a new capture history." = "Backtracking 會重新啟動，並重新開始記錄歷史。";
 "Install and restart" = "安裝並重新啟動";
 "Update now…" = "立即更新…";
-"Downloading and verifying the update…" = "正在下載並驗證更新…";
 "Last update: v{version}" = "上次更新：v{version}";
 "Show the GitHub Release notes" = "顯示 GitHub Release 更新內容";
 "Hide the GitHub Release notes" = "隱藏 GitHub Release 更新內容";
 "Backtracking update" = "Backtracking 更新";
 "Backtracking v{version} is available" = "有新版本 Backtracking v{version}";
-"Backtracking will then check for verified updates and install them each time it starts." = "同意後，Backtracking 會在每次啟動時自動檢查並安裝已驗證的更新。";
+"Backtracking restarts when the update is downloaded, and begins a new capture history." = "更新檔下載完成後，Backtracking 會重新啟動，並重新開始記錄歷史。";
+"Update now" = "立即更新";
 "Update and turn on automatic updates" = "更新並啟用自動更新";
+"New versions are then downloaded in the background and installed at the next start." = "之後的新版本會在背景下載，並在下次啟動時安裝。";
 "Ask again for the next version" = "下個版本再提示";
 "Stop asking" = "不再顯示更新詢問";
-"Update now and turn on automatic updates?" = "是否更新並啟用自動更新？";
+"Update now?" = "要立即更新嗎？";
 "Updated to Backtracking v{version}" = "已更新至 Backtracking v{version}";
 "The new version started successfully." = "Backtracking 已成功啟動新版。";
-"The update was not completed" = "更新未完成";
 "GitHub returned HTTP {status}." = "GitHub 傳回 HTTP {status}。";
 "The update download timed out." = "更新檔下載逾時。";
 "The update file exceeds its size limit." = "更新檔超過大小上限。";
@@ -668,9 +688,9 @@
 "The update transaction directory is invalid." = "更新使用的資料夾無效。";
 "Another Backtracking update is already running." = "另一個 Backtracking 更新正在進行。";
 "The update helper was not started from its transaction directory." = "更新輔助程式不是從更新資料夾啟動。";
+"The update is not newer than this version." = "更新的版本並不比目前的版本新。";
 "The Backtracking update helper did not start." = "Backtracking 更新輔助程式沒有啟動。";
 "The version of the update is invalid." = "更新的版本資訊無效。";
-"The update is not newer than this version." = "更新的版本並不比目前的版本新。";
 "Backtracking did not close in time for the update." = "Backtracking 沒有及時關閉，無法更新。";
 "The update target does not match the running Backtracking executable." = "更新的對象與執行中的 Backtracking 不符。";
 "The previous version was started again." = "已啟動原版本。";

@@ -257,6 +257,8 @@ pub(crate) enum Key {
     WaveformColor,
     WaveformGradient,
     Language,
+    TrayExplained,
+    Exported,
 }
 
 impl Key {
@@ -314,6 +316,10 @@ impl Key {
             Self::WaveformGradient => "waveform-gradient-v1",
             // `system` or a language tag; the plug-in reads and writes it too.
             Self::Language => LanguageChoice::FILE,
+            // 1 once the window was hidden and the user was told where to find it.
+            Self::TrayExplained => "tray-icon-explained",
+            // 1 once the user took audio out; the plug-in reads and writes it too.
+            Self::Exported => backtracking_ui::EXPORTED_FILE,
         }
     }
 }
@@ -364,6 +370,9 @@ pub(crate) struct Settings {
     /// The gradient the user made for "By frequency", or `None` when they made none.
     pub(crate) waveform_gradient: Option<backtracking_ui::Spectrum>,
     pub(crate) language: LanguageChoice,
+    /// Whether the user was told that the window hides to its icon in the notification area.
+    pub(crate) tray_explained: bool,
+    pub(crate) exported: bool,
 }
 
 impl Default for Settings {
@@ -416,6 +425,8 @@ impl Default for Settings {
             waveform_coloring: WaveformColoring::Single,
             waveform_gradient: None,
             language: LanguageChoice::default(),
+            tray_explained: false,
+            exported: false,
         }
     }
 }
@@ -560,6 +571,8 @@ impl Preferences {
             settings.status_mark = mark;
         }
         settings.language = self.language();
+        settings.tray_explained = self.read_number::<u8>(Key::TrayExplained) == Some(1);
+        settings.exported = self.read_number::<u8>(Key::Exported) == Some(1);
         settings.show_title = self.read_number::<u8>(Key::ShowTitle) != Some(0);
         settings.show_meters = self.read_number::<u8>(Key::ShowMeters) != Some(0);
         settings.waveform_border_color = self

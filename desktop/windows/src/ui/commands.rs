@@ -337,7 +337,7 @@ impl Recorder {
 
     /// Selects frames that are held. An open selection's frozen copy stays when it has them, and
     /// otherwise a new one is made.
-    fn select_held(&mut self, range: Range<u64>) {
+    pub(super) fn select_held(&mut self, range: Range<u64>) {
         let frozen = self.editing.as_ref().map(FrozenEdit::frames);
         if frozen.is_none_or(|frozen| range.start < frozen.start || range.end > frozen.end) {
             self.clear_snapshot();
@@ -346,7 +346,8 @@ impl Recorder {
     }
 
     /// As a finished drag does: freeze the audio, then keep the range.
-    fn select_frames(&mut self, range: Range<u64>) {
+    pub(super) fn select_frames(&mut self, range: Range<u64>) {
+        self.message.clear();
         self.begin_editing();
         self.last_interaction = Instant::now();
         let flags = self.flag_update(
@@ -985,7 +986,7 @@ fn read_header(path: &Path) -> Option<harness::WavHeader> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Preferences, Settings, SourceSettings};
+    use super::super::{Fades, Preferences, Settings, SourceSettings, flag_keys};
     use super::*;
 
     #[test]
@@ -1011,10 +1012,34 @@ mod tests {
 
     const RATE: u32 = 48_000;
 
+    /// A new folder for the files of one test. They go away with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!("backtracking-window-{}-{nonce}", std::process::id());
+            Self(std::env::temp_dir().join(name))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// The window's state without a window. Its only source is a Sender that nobody runs, so
-    /// it opens no audio device.
+    /// it opens no audio device. A test that writes files gives it a [`Folder`] for them.
     fn recorder() -> Recorder {
+        let folder = std::env::temp_dir().join("backtracking-no-preferences");
         let settings = Settings {
+            // Never the folders of the person who runs the tests.
+            output: folder.join("output"),
+            saved_output: folder.join("saved"),
             sources: vec![Some(SourceSettings {
                 source: CaptureSource::Sender {
                     id: "0".into(),
@@ -1024,7 +1049,6 @@ mod tests {
             })],
             ..Settings::default()
         };
-        let folder = std::env::temp_dir().join("backtracking-no-preferences");
         let mut recorder = Recorder::new(
             Controller::new().unwrap(),
             Preferences::in_data_root(folder),
@@ -1042,15 +1066,20 @@ mod tests {
         recorder.controller.load_test_capture(RATE, &audio, 1);
     }
 
-    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
-        recorder
-            .run_action(action)
-            .map_err(|refusal| refusal.code)?;
+    /// Waits for the audio that a selection holds on to.
+    fn freeze(recorder: &mut Recorder) {
         let until = Instant::now() + FREEZE_WITHIN;
         while recorder.edit_request.is_some() && Instant::now() < until {
             recorder.collect_editing();
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
+        recorder
+            .run_action(action)
+            .map_err(|refusal| refusal.code)?;
+        freeze(recorder);
         let frozen = recorder.editing.as_ref().expect("frozen audio").frames();
         let selection = recorder.selection.clone().expect("a selection");
         assert!(frozen.start <= selection.start && selection.end <= frozen.end);
@@ -1091,6 +1120,198 @@ mod tests {
             selected(&mut recorder, back(100.0, 50.0)),
             Err(codes::NO_AUDIO)
         );
+    }
+
+    #[test]
+    fn everything_held_can_be_selected_and_trimmed_with_the_keyboard() {
+        use egui::Key::{ArrowLeft, ArrowRight};
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        let mut recorder = recorder();
+        recorder.select_all();
+        assert_eq!(recorder.selection, None);
+
+        let second = u64::from(RATE);
+        let held = 0..10 * second;
+        hold(&recorder, 10);
+        recorder.history_frames = held.clone();
+        recorder.visible_frames = held.clone();
+        recorder.update_lanes();
+        recorder.fades = Fades::new(second, 9 * second);
+        recorder.select_all();
+        freeze(&mut recorder);
+        assert_eq!(recorder.selection, Some(held));
+        assert_eq!(recorder.fades, Fades::NONE);
+        assert_eq!(recorder.selection_rows.len(), 1);
+        assert_eq!(recorder.selection_whole, [true]);
+
+        // An arrow key moves a flag by a hundredth of what is on show.
+        let press = |recorder: &mut Recorder, key, modifiers, times: usize| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let steps = flag_keys::flag_steps(&vec![event; times], &recorder.hotkeys);
+            recorder.step_flags(&steps);
+            recorder.selection.clone().unwrap()
+        };
+        assert_eq!(
+            press(&mut recorder, ArrowRight, none, 30),
+            3 * second..10 * second
+        );
+        assert_eq!(
+            press(&mut recorder, ArrowLeft, shift, 20),
+            3 * second..8 * second
+        );
+        assert_eq!(
+            recorder.flags.as_ref().unwrap().frames,
+            3 * second..8 * second
+        );
+        // A fade stays inside a selection that gets shorter.
+        recorder.fades = Fades::new(2 * second, 3 * second);
+        press(&mut recorder, ArrowLeft, shift, 10);
+        assert_eq!(recorder.fades, Fades::new(2 * second, 2 * second));
+
+        // Zoomed in, the steps are smaller, and the view follows a flag that is out of it.
+        recorder.zoom_frames = Some(0..second);
+        assert_eq!(
+            press(&mut recorder, ArrowLeft, none, 10),
+            29 * second / 10..7 * second
+        );
+        assert_eq!(
+            recorder.zoom_frames,
+            Some(24 * second / 10..34 * second / 10)
+        );
+        press(&mut recorder, ArrowRight, none, 10);
+        assert_eq!(
+            recorder.zoom_frames,
+            Some(24 * second / 10..34 * second / 10)
+        );
+
+        // Without a selection there is no flag to move.
+        recorder.cancel_selection();
+        recorder.step_flags(&[]);
+        assert_eq!(recorder.selection, None);
+    }
+
+    #[test]
+    fn a_sideways_swipe_pans_and_leaves_a_press_to_the_waveform() {
+        let mut recorder = recorder();
+        let second = u64::from(RATE);
+        hold(&recorder, 10);
+        recorder.history_frames = 0..10 * second;
+        recorder.visible_frames = 4 * second..5 * second;
+        recorder.zoom_frames = Some(4 * second..5 * second);
+        recorder.update_lanes();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(500.0, 200.0));
+        recorder.plot_rect = screen;
+        let audio = recorder.audio_rect(screen);
+        let context = egui::Context::default();
+        let wheel = |recorder: &mut Recorder, x: f32, y: f32, modifiers| {
+            let events = vec![
+                egui::Event::PointerMoved(audio.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::Vec2::new(x, y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers,
+                },
+            ];
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let output = context.run_ui(input, |ui| {
+                assert!(!recorder.interact_timeline(ui, screen));
+            });
+            output.drop_without_applying_deltas();
+            recorder.zoom_frames.clone()
+        };
+        let turn = (48.0 / f64::from(audio.width()) * f64::from(RATE)).round() as u64;
+        let none = egui::Modifiers::NONE;
+        // To the right is towards earlier audio, and the little that it goes up does not zoom.
+        let earlier = 4 * second - turn..5 * second - turn;
+        assert_eq!(wheel(&mut recorder, 1.0, 0.4, none), Some(earlier));
+        let start = 4 * second..5 * second;
+        assert_eq!(wheel(&mut recorder, -1.0, 0.0, none), Some(start.clone()));
+        let earlier = 4 * second - turn..5 * second - turn;
+        assert_eq!(
+            wheel(&mut recorder, 0.0, 1.0, egui::Modifiers::SHIFT),
+            Some(earlier)
+        );
+        let zoomed = wheel(&mut recorder, 0.0, 1.0, none).unwrap();
+        assert!(zoomed.end - zoomed.start < second);
+        // All of it on show has nowhere to go.
+        recorder.zoom_frames = None;
+        assert_eq!(wheel(&mut recorder, 1.0, 0.0, none), None);
+    }
+
+    #[test]
+    fn the_window_tells_how_to_export_until_that_was_done_once() {
+        let mut recorder = recorder();
+        assert_eq!(recorder.empty_text(), "No captured audio");
+        hold(&recorder, 5);
+        // Nothing was drawn yet, so there is nothing to select.
+        assert_eq!(recorder.next_step(), None);
+        recorder.history_frames = 0..5 * u64::from(RATE);
+        assert_eq!(
+            recorder.next_step().as_deref(),
+            Some("Hold Ctrl and drag to select, then drag the selection into your DAW.")
+        );
+
+        // A selection says what it is for, with the key that plays it.
+        let back = Action::SelectBack { from: 2.0, to: 0.0 };
+        assert_eq!(selected(&mut recorder, back), Ok([3, 5]));
+        assert_eq!(
+            recorder.next_step().as_deref(),
+            Some("Drag it into your DAW, or press Space to hear it.")
+        );
+        recorder.gesture = Some(super::super::Gesture::Export { preparing: false });
+        assert_eq!(recorder.next_step(), None);
+        recorder.gesture = None;
+
+        recorder.note_exported();
+        assert_eq!(recorder.next_step(), None);
+        recorder.cancel_selection();
+        assert_eq!(recorder.next_step(), None);
+    }
+
+    #[test]
+    fn a_file_released_too_early_is_told_and_another_failure_stays_to_be_read() {
+        let mut recorder = recorder();
+        let not_ready = "The file was not ready yet. Drag it again.";
+        // Back over the window, the user took the drag back.
+        for (outside, after) in [(true, not_ready), (false, "")] {
+            recorder.message = super::super::preparing_wav().into();
+            recorder.end_undropped_drag(outside);
+            assert_eq!(recorder.message, after);
+        }
+        recorder.message = "Could not prepare the WAV: disk full".into();
+        recorder.end_undropped_drag(true);
+        assert_eq!(recorder.message, "Could not prepare the WAV: disk full");
+    }
+
+    #[test]
+    fn a_snapshot_asked_for_from_anywhere_waits_for_the_drag_under_way() {
+        let folder = Folder::new();
+        let mut recorder = recorder();
+        recorder.saved_output = folder.0.clone();
+        hold(&recorder, 5);
+        recorder.gesture = Some(super::super::Gesture::Export { preparing: false });
+        recorder.snapshot_asked = true;
+        recorder.poll_snapshot_hotkey();
+        assert!(recorder.snapshot_asked && recorder.pending_snapshot_reads.is_empty());
+
+        recorder.gesture = None;
+        recorder.poll_snapshot_hotkey();
+        assert!(!recorder.snapshot_asked);
+        // The app ends only once it is written.
+        drop(recorder);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     #[test]

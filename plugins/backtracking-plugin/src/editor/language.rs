@@ -46,7 +46,7 @@ fn write(folder: &Path, choice: LanguageChoice) -> io::Result<()> {
 
 /// The folder of the user's settings: the desktop app's own on Windows, and on macOS, where the
 /// app keeps none in a file, the one that Backtracking's add-ons and Senders are in.
-fn folder() -> Option<PathBuf> {
+pub(super) fn folder() -> Option<PathBuf> {
     let (variable, inside) = if cfg!(windows) {
         ("LOCALAPPDATA", "Backtracking/Settings")
     } else if cfg!(target_os = "macos") {

@@ -4,33 +4,33 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use backtracking_ui::text::tr;
+use backtracking_ui::text::Language;
 use eframe::egui::Context;
-use windows::core::{HSTRING, w};
+use windows::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND,
+    NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
+    NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
     NOTIFYICONIDENTIFIER, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconGetRect,
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CopyIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, FindWindowW, GWL_EXSTYLE,
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HICON, HMENU,
-    IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, LoadImageW,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON,
+    CopyIcon, DestroyIcon, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
+    IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, RegisterWindowMessageW, SM_CXSMICON,
     SM_CYSMICON, STYLESTRUCT, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_SHOWWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONUP, WM_SHOWWINDOW,
     WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use winit::platform::windows::WindowExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use crate::context_menu::{self, Line, Transport};
 use crate::startup;
 
 const CALLBACK: u32 = WM_APP + 0x42a;
@@ -38,13 +38,23 @@ const ICON_ID: u32 = 1;
 const SUBCLASS_ID: usize = 1;
 const RETRY: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Show,
     Hide,
+    ToggleCapture,
+    SaveSnapshot,
     Options,
     ToggleStartup,
     Quit,
+}
+
+/// What the menu says of the capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Capture {
+    pub(crate) transport: Transport,
+    /// False while a waveform gesture owns the capture, as for the toolbar buttons.
+    pub(crate) controls: bool,
 }
 
 pub(crate) struct Tray {
@@ -56,6 +66,7 @@ struct TrayState {
     icon: HICON,
     ctx: Context,
     action: Cell<Option<Action>>,
+    capture: Cell<Capture>,
     attached: Cell<bool>,
     registered: Cell<bool>,
     version_four: Cell<bool>,
@@ -104,6 +115,10 @@ impl Tray {
             icon,
             ctx: ctx.clone(),
             action: Cell::new(None),
+            capture: Cell::new(Capture {
+                transport: Transport::Pause,
+                controls: false,
+            }),
             attached: Cell::new(true),
             registered: Cell::new(false),
             version_four: Cell::new(false),
@@ -138,9 +153,7 @@ impl Tray {
             data.uCallbackMessage = CALLBACK;
             data.hIcon = self.state.icon;
             let name = if self.state.primary { "Backtracking" } else { "Backtracking Capture" };
-            for (output, unit) in data.szTip.iter_mut().zip(name.encode_utf16()) {
-                *output = unit;
-            }
+            write_text(&mut data.szTip, name);
             if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0 {
                 self.state.registered.set(true);
                 data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -172,6 +185,53 @@ impl Tray {
     pub(crate) fn take_action(&self) -> Option<Action> {
         self.state.action.take()
     }
+
+    /// What the menu shows when it opens next.
+    pub(crate) fn set_capture(&self, capture: Capture) {
+        self.state.capture.set(capture);
+    }
+
+    /// A silent notification beside the icon. A click on it shows the window. False without an
+    /// icon to show it at.
+    pub(crate) fn notify(&self, title: &str, text: &str) -> bool {
+        let mut data = self.state.icon_data(self.hwnd);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        write_text(&mut data.szInfoTitle, title);
+        write_text(&mut data.szInfo, text);
+        self.is_active() && unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+    }
+
+    /// [`Self::notify`] while there is no window to read it in.
+    pub(crate) fn notify_while_hidden(&self, title: &str, text: &str) {
+        if !is_shown(self.hwnd) {
+            self.notify(title, text);
+        }
+    }
+}
+
+/// Writes `text` and its end into `field`, cut short with an ellipsis where it does not fit.
+fn write_text(field: &mut [u16], text: &str) {
+    const ELLIPSIS: u16 = 0x2026;
+    let room = field.len() - 1;
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() > room {
+        units.truncate(room - 1);
+        // A letter of two units is not cut in half.
+        if units
+            .last()
+            .is_some_and(|unit| (0xd800..0xdc00).contains(unit))
+        {
+            units.pop();
+        }
+        units.push(ELLIPSIS);
+    }
+    units.push(0);
+    field[..units.len()].copy_from_slice(&units);
+}
+
+fn is_shown(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
 }
 
 pub(crate) fn suppress_taskbar(window: &Window) {
@@ -323,7 +383,9 @@ unsafe extern "system" fn tray_message(
         const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
         let notification = (lparam as u32) & 0xffff;
         let action = match (state.version_four.get(), notification) {
-            (true, NIN_SELECT | NIN_KEYSELECT) | (false, WM_LBUTTONUP) => Some(Action::Show),
+            (true, NIN_SELECT | NIN_KEYSELECT)
+            | (false, WM_LBUTTONUP)
+            | (_, NIN_BALLOONUSERCLICK) => Some(Action::Show),
             (true, WM_CONTEXTMENU) | (false, WM_RBUTTONUP) => tray_menu(hwnd, &state),
             _ => None,
         };
@@ -350,6 +412,61 @@ unsafe extern "system" fn tray_message(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
+/// The menu of the icon: its lines, and what each does. `startup` says whether Backtracking starts
+/// with Windows; an extra capture window has none, because it never does.
+fn menu(
+    language: Language,
+    shown: bool,
+    capture: Capture,
+    startup: Option<bool>,
+) -> Vec<(Line, Option<Action>)> {
+    let item = |text: &str, checked, enabled, action| {
+        let text = text.to_owned();
+        let line = Line::Item {
+            text,
+            checked,
+            enabled,
+        };
+        (line, Some(action))
+    };
+    let separator = || (Line::Separator, None);
+    let mut lines = vec![
+        if shown {
+            item(language.tr("Hide Backtracking"), false, true, Action::Hide)
+        } else {
+            item(language.tr("Show Backtracking"), false, true, Action::Show)
+        },
+        separator(),
+        item(
+            capture.transport.label(language),
+            false,
+            capture.controls,
+            Action::ToggleCapture,
+        ),
+        item(
+            language.tr("Save snapshot"),
+            false,
+            capture.controls,
+            Action::SaveSnapshot,
+        ),
+        separator(),
+        item(language.tr("Options…"), false, true, Action::Options),
+    ];
+    lines.extend(startup.map(|on| {
+        item(
+            language.tr("Start with Windows"),
+            on,
+            true,
+            Action::ToggleStartup,
+        )
+    }));
+    lines.extend([
+        separator(),
+        item(language.tr("Quit"), false, true, Action::Quit),
+    ]);
+    lines
+}
+
 fn tray_menu(hwnd: HWND, state: &TrayState) -> Option<Action> {
     let id = NOTIFYICONIDENTIFIER {
         cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
@@ -365,66 +482,108 @@ fn tray_menu(hwnd: HWND, state: &TrayState) -> Option<Action> {
     } else if unsafe { GetCursorPos(&mut position) } == 0 {
         return None;
     }
-    let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
-    let startup_checked = state.primary && startup::enabled().unwrap_or_default();
-    let menu = unsafe { CreatePopupMenu() };
-    if menu.is_null() {
-        return None;
+    let (lines, actions): (Vec<_>, Vec<_>) = menu(
+        Language::current(),
+        is_shown(hwnd),
+        state.capture.get(),
+        state
+            .primary
+            .then(|| startup::enabled().unwrap_or_default()),
+    )
+    .into_iter()
+    .unzip();
+    let chosen = context_menu::popup(hwnd, position, &lines);
+    if chosen.is_none() && state.attached.get() {
+        // The keyboard goes back to where the icons are.
+        let _ = unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &state.icon_data(hwnd)) };
     }
-    let menu = Menu(menu);
-    unsafe {
-        let visibility = HSTRING::from(if visible {
-            tr("Hide Backtracking")
-        } else {
-            tr("Show Backtracking")
-        });
-        let options = HSTRING::from(tr("Options"));
-        let startup = HSTRING::from(tr("Start with Windows"));
-        let quit = HSTRING::from(tr("Quit"));
-        let startup_flags = if startup_checked {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
-        };
-        if AppendMenuW(menu.0, MF_STRING, 1, visibility.as_ptr()) == 0
-            || AppendMenuW(menu.0, MF_STRING, 4, options.as_ptr()) == 0
-            || (state.primary && AppendMenuW(menu.0, startup_flags, 2, startup.as_ptr()) == 0)
-            || AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) == 0
-            || AppendMenuW(menu.0, MF_STRING, 3, quit.as_ptr()) == 0
-        {
-            return None;
-        }
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu.0,
-            TPM_NONOTIFY | TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            position.x,
-            position.y,
-            0,
-            hwnd,
-            null(),
-        );
-        if state.attached.get() {
-            let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
-            if command == 0 {
-                let _ = Shell_NotifyIconW(NIM_SETFOCUS, &state.icon_data(hwnd));
-            }
-        }
-        match command {
-            1 if visible => Some(Action::Hide),
-            1 => Some(Action::Show),
-            2 => Some(Action::ToggleStartup),
-            3 => Some(Action::Quit),
-            4 => Some(Action::Options),
-            _ => None,
-        }
-    }
+    actions[chosen?]
 }
 
-struct Menu(HMENU);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Drop for Menu {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyMenu(self.0) };
+    fn texts(lines: &[(Line, Option<Action>)]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|(line, _)| match line {
+                Line::Separator => "-".into(),
+                Line::Item {
+                    text,
+                    checked,
+                    enabled,
+                } => format!(
+                    "{text}{}{}",
+                    if *checked { " ✓" } else { "" },
+                    if *enabled { "" } else { " (off)" }
+                ),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_menu_controls_the_capture_with_the_window_shown_or_hidden() {
+        let running = Capture {
+            transport: Transport::Pause,
+            controls: true,
+        };
+        let shown = menu(Language::English, true, running, Some(true));
+        assert_eq!(
+            texts(&shown),
+            [
+                "Hide Backtracking",
+                "-",
+                "Pause capture",
+                "Save snapshot",
+                "-",
+                "Options…",
+                "Start with Windows ✓",
+                "-",
+                "Quit",
+            ]
+        );
+        // A line without an action could not be chosen, and a separator needs none.
+        for (line, action) in &shown {
+            assert_eq!(*line == Line::Separator, action.is_none());
+        }
+        assert_eq!(shown[2].1, Some(Action::ToggleCapture));
+        assert_eq!(shown[3].1, Some(Action::SaveSnapshot));
+
+        let paused = Capture {
+            transport: Transport::Resume,
+            controls: false,
+        };
+        // An extra capture window has no startup entry.
+        assert_eq!(
+            texts(&menu(Language::TraditionalChinese, false, paused, None)),
+            [
+                "顯示 Backtracking",
+                "-",
+                "繼續擷取 (off)",
+                "儲存快照 (off)",
+                "-",
+                "選項…",
+                "-",
+                "結束",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_that_does_not_fit_its_field_ends_in_an_ellipsis() {
+        let read = |size: usize, text: &str| {
+            let mut field = vec![0xffff; size];
+            write_text(&mut field, text);
+            let end = field.iter().position(|unit| *unit == 0).unwrap();
+            String::from_utf16(&field[..end]).unwrap()
+        };
+        assert_eq!(read(8, "快照"), "快照");
+        assert_eq!(read(5, "快照完成"), "快照完成");
+        assert_eq!(read(5, "快照已完成"), "快照已…");
+        // A letter of two units is written whole or not at all.
+        assert_eq!(read(4, "a😀"), "a😀");
+        assert_eq!(read(4, "ab😀"), "ab…");
+        assert_eq!(read(4, ""), "");
     }
 }

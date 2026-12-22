@@ -252,6 +252,48 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_is_undone_unless_the_lanes_take_other_channels_with_it() {
+        unsafe {
+            let core = tracks(&[1]);
+            bt_tracks_set_retain_silence(core, 1);
+            let frames = || {
+                [
+                    bt_tracks_first_held_frame(core),
+                    bt_tracks_first_frame(core),
+                    bt_tracks_end_frame(core),
+                ]
+            };
+            push(core, 0, 0, &[0.5]);
+            bt_tracks_pause(core);
+            assert_eq!(bt_tracks_can_undo_clear(core), 0);
+            bt_tracks_clear_with_undo(core);
+            assert_eq!(
+                (frames(), bt_tracks_can_undo_clear(core)),
+                ([0, 480, 480], 1)
+            );
+            assert_eq!(bt_tracks_undo_clear(core), 1);
+            assert_eq!((frames(), bt_tracks_can_undo_clear(core)), ([0, 0, 480], 0));
+            assert_eq!(frame(core, 0, 0), [0.5]);
+            assert_eq!(bt_tracks_undo_clear(core), 0);
+
+            // The lane kept its stereo channels for the audio alone, so they go with it.
+            let (keeps, ..) = go_on(core, "Merged", "L R").unwrap();
+            assert_eq!(keeps, [0]);
+            bt_tracks_resume(core);
+            push(core, 0, 1, &[0.5, -0.5]);
+            bt_tracks_pause(core);
+            let (keeps, ..) = go_on(core, "L R", "Merged").unwrap();
+            assert_eq!(keeps, [1]);
+            bt_tracks_clear_with_undo(core);
+            assert_eq!(bt_tracks_can_undo_clear(core), 0);
+            assert_eq!(bt_tracks_has_outlived_channels(core), 1);
+            assert_eq!(bt_tracks_first_held_frame(core), bt_tracks_end_frame(core));
+            bt_tracks_free(core);
+            assert_eq!(bt_tracks_can_undo_clear(std::ptr::null()), 0);
+        }
+    }
+
+    #[test]
     fn a_lane_goes_on_beside_one_that_holds_nothing() {
         unsafe {
             // The macOS verification follows System audio through the same outputs.

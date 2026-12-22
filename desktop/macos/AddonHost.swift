@@ -1087,6 +1087,11 @@ final class LanePositionBuffer {
         }
     }
 
+    /// Lets go of what lies before `frames`, and of everything when there are none.
+    func retain(_ frames: Range<UInt64>) {
+        if let track { bt_positions_retain(track, frames.lowerBound, frames.upperBound) }
+    }
+
     func takeOverflowed() -> Bool {
         guard let track else { return false }
         return bt_positions_take_overflowed(track)

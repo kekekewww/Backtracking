@@ -22,6 +22,8 @@ pub(crate) enum Action {
     SaveSnapshotGlobal,
     ToggleCapture,
     Clear,
+    UndoClear,
+    SelectAll,
     CancelSelection,
     SeparateLanes,
     SaveSnapshot,
@@ -32,10 +34,12 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::SaveSnapshotGlobal,
         Self::ToggleCapture,
         Self::Clear,
+        Self::UndoClear,
+        Self::SelectAll,
         Self::CancelSelection,
         Self::SeparateLanes,
         Self::SaveSnapshot,
@@ -50,6 +54,8 @@ impl Action {
             Self::SaveSnapshotGlobal => "save-snapshot-global",
             Self::ToggleCapture => "toggle-capture",
             Self::Clear => "clear",
+            Self::UndoClear => "undo-clear",
+            Self::SelectAll => "select-all",
             Self::CancelSelection => "cancel-selection",
             Self::SeparateLanes => "separate-lanes",
             Self::SaveSnapshot => "save-snapshot",
@@ -64,6 +70,11 @@ impl Action {
         Self::ALL.into_iter().find(|action| action.id() == id)
     }
 
+    /// Actions that a hotkeys file can lack because an earlier version wrote it.
+    fn came_later(self) -> bool {
+        matches!(self, Self::UndoClear | Self::SelectAll)
+    }
+
     pub(crate) fn scope(self) -> Scope {
         if self == Self::SaveSnapshotGlobal {
             Scope::Global
@@ -75,6 +86,14 @@ impl Action {
     fn default_bindings(self) -> &'static [Binding] {
         const TOGGLE_CAPTURE: &[Binding] = &[bare(Key::Space)];
         const CLEAR: &[Binding] = &[bare(Key::Delete)];
+        const UNDO_CLEAR: &[Binding] = &[Binding::Chord {
+            modifiers: Modifiers::CTRL,
+            key: Key::Z,
+        }];
+        const SELECT_ALL: &[Binding] = &[Binding::Chord {
+            modifiers: Modifiers::CTRL,
+            key: Key::A,
+        }];
         const CANCEL_SELECTION: &[Binding] = &[bare(Key::Escape), bare(Key::Backspace)];
 
         match self {
@@ -84,6 +103,8 @@ impl Action {
             }],
             Self::ToggleCapture => TOGGLE_CAPTURE,
             Self::Clear => CLEAR,
+            Self::UndoClear => UNDO_CLEAR,
+            Self::SelectAll => SELECT_ALL,
             Self::CancelSelection => CANCEL_SELECTION,
             Self::SeparateLanes => &[Binding::RightCtrlTap],
             Self::SaveSnapshot
@@ -619,6 +640,10 @@ impl Hotkeys {
         if stored.version != FILE_VERSION {
             return None;
         }
+        let newer: Vec<_> = Action::ALL
+            .into_iter()
+            .filter(|action| action.came_later() && !stored.bindings.contains_key(action.id()))
+            .collect();
         let mut overrides: BTreeMap<_, _> = stored
             .bindings
             .into_iter()
@@ -634,7 +659,16 @@ impl Hotkeys {
                 hotkeys.clear(action);
             }
             let rejected = overrides.iter().find_map(|(&action, bindings)| {
-                hotkeys.set(action, bindings).err().map(|_| action)
+                loop {
+                    match hotkeys.set(action, bindings) {
+                        // The default key of a newer action gives way to the user's choice.
+                        Err(BindingError::Conflict(other)) if newer.contains(&other) => {
+                            hotkeys.clear(other);
+                        }
+                        Err(_) => return Some(action),
+                        Ok(()) => return None,
+                    }
+                }
             });
             let Some(action) = rejected else {
                 return Some(hotkeys);
@@ -727,6 +761,8 @@ mod tests {
             (Action::SaveSnapshotGlobal, &[chord(ALT, Key::KeyLeftOf1)]),
             (Action::ToggleCapture, &[bare(Key::Space)]),
             (Action::Clear, &[bare(Key::Delete)]),
+            (Action::UndoClear, &[chord(CTRL, Key::Z)]),
+            (Action::SelectAll, &[chord(CTRL, Key::A)]),
             (
                 Action::CancelSelection,
                 &[bare(Key::Escape), bare(Key::Backspace)],
@@ -749,6 +785,24 @@ mod tests {
             assert_eq!(model.bindings(action), bindings, "{action:?}");
         }
         assert_eq!(Hotkeys::default(), model);
+    }
+
+    #[test]
+    fn a_default_that_came_with_an_update_gives_way_to_the_keys_of_the_user() {
+        // A file from before the action: the user had given its later default to another one.
+        let chosen = &[chord(CTRL, Key::Z)];
+        let old = load_overrides(&[(Action::KeepOnTop, chosen)]);
+        assert_eq!(old.bindings(Action::KeepOnTop), chosen);
+        assert_eq!(old.bindings(Action::UndoClear), &[]);
+        // It stays that way once this version has written the file.
+        assert_eq!(Hotkeys::from_json(&old.to_json()), Some(old));
+        // Without that conflict the action gets its default.
+        let old = load_overrides(&[(Action::KeepOnTop, &[chord(CTRL, Key::T)])]);
+        assert_eq!(old.bindings(Action::UndoClear), chosen);
+        // An action that the file knows keeps its key, as before.
+        let both = load_overrides(&[(Action::KeepOnTop, chosen), (Action::UndoClear, chosen)]);
+        assert_eq!(both.bindings(Action::UndoClear), chosen);
+        assert_eq!(both.bindings(Action::KeepOnTop), &[]);
     }
 
     #[test]

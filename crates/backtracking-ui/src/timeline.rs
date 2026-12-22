@@ -1,7 +1,46 @@
 use std::ops::Range;
 
 use backtracking_core::waveform;
-use egui::{PointerButton, Pos2, Rect, Stroke};
+use egui::{PointerButton, Pos2, Rect, Stroke, Vec2};
+
+/// How far a swipe on a trackpad goes for one turn of a wheel, in points. A turn of the wheel
+/// moves the waveform this far too.
+pub const WHEEL_TURN: f32 = 48.0;
+
+/// The turns of the wheel among `events`. Up is positive, and so is what moves the waveform to
+/// the right, towards earlier audio. With Shift held the wheel turns sideways, as elsewhere.
+/// `mirrored` is for a window library that reports sideways turns the other way round.
+pub fn wheel_turns(events: &[egui::Event], mirrored: bool) -> Vec2 {
+    events.iter().fold(Vec2::ZERO, |turns, event| {
+        let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            ..
+        } = event
+        else {
+            return turns;
+        };
+        let turn = match unit {
+            egui::MouseWheelUnit::Point => *delta / WHEEL_TURN,
+            egui::MouseWheelUnit::Line => *delta,
+            egui::MouseWheelUnit::Page => *delta * 3.0,
+        };
+        let sideways = if mirrored { -turn.x } else { turn.x };
+        turns
+            + if modifiers.shift {
+                Vec2::new(sideways + turn.y, 0.0)
+            } else {
+                Vec2::new(sideways, turn.y)
+            }
+    })
+}
+
+/// How many frames later a view of `count` frames starts after it was panned by `sideways`
+/// turns of the wheel. The view is `width` points wide.
+pub fn wheel_pan(sideways: f32, count: u64, width: f32) -> i64 {
+    (-f64::from(sideways * WHEEL_TURN / width.max(1.0)) * count as f64).round() as i64
+}
 
 /// Keeps a view of `count` frames starting at `start` inside the retained `history`.
 pub fn fit_frame_range(history: &Range<u64>, start: u64, count: u64) -> Range<u64> {
@@ -87,9 +126,48 @@ pub fn paint_guide_lines(
 
 #[cfg(test)]
 mod tests {
-    use egui::Vec2;
-
     use super::*;
+
+    #[test]
+    fn a_sideways_turn_pans_and_shift_turns_the_wheel_sideways() {
+        let wheel = |unit, x, y, modifiers| egui::Event::MouseWheel {
+            unit,
+            delta: Vec2::new(x, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        use egui::MouseWheelUnit::{Line, Page, Point};
+        for (event, mirrored, turns) in [
+            (wheel(Line, 0.0, 1.0, none), false, Vec2::new(0.0, 1.0)),
+            (wheel(Line, 1.0, 0.0, none), false, Vec2::new(1.0, 0.0)),
+            (wheel(Line, 1.0, 0.0, none), true, Vec2::new(-1.0, 0.0)),
+            (wheel(Point, 24.0, -48.0, none), false, Vec2::new(0.5, -1.0)),
+            (wheel(Page, 0.0, -1.0, none), false, Vec2::new(0.0, -3.0)),
+            // Shift does not mirror the wheel itself.
+            (wheel(Line, 0.0, 1.0, shift), false, Vec2::new(1.0, 0.0)),
+            (wheel(Line, 0.0, 1.0, shift), true, Vec2::new(1.0, 0.0)),
+        ] {
+            let turned = wheel_turns(std::slice::from_ref(&event), mirrored);
+            assert_eq!(turned, turns, "{event:?} {mirrored}");
+        }
+        assert_eq!(
+            wheel_turns(
+                &[
+                    wheel(Line, 0.0, 1.0, none),
+                    wheel(Line, 0.0, 2.0, none),
+                    egui::Event::PointerGone
+                ],
+                false
+            ),
+            Vec2::new(0.0, 3.0)
+        );
+        // To the right is earlier audio, and a tenth of the plot is a tenth of its frames.
+        assert_eq!(wheel_pan(1.0, 1_000, 480.0), -100);
+        assert_eq!(wheel_pan(-2.5, 1_000, 480.0), 250);
+    }
 
     #[test]
     fn waveform_pan_clamps_to_retained_frames_and_preserves_view_length() {

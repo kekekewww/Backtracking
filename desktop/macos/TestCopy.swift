@@ -763,6 +763,8 @@ final class TestHarness {
         case "global-snapshot": return .globalSnapshot
         case "toggle-capture": return .toggleCapture
         case "clear": return .clear
+        case "undo-clear": return .undoClear
+        case "select-all": return .selectAll
         case "cancel-selection": return .cancelSelection
         case "separate-lanes", "edit-separately": return .separateLanes
         case "save-snapshot": return .saveSnapshot

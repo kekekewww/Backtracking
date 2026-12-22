@@ -1,4 +1,5 @@
-//! The recorder window's right-click menu and the commands it shares with the keyboard.
+//! The recorder window's right-click menu and the commands it shares with the keyboard, and the
+//! native popup that this menu and the one of the notification area icon are shown with.
 //!
 //! The menu is a native popup rather than an egui one: egui draws inside its own window, and the
 //! recorder, above all in waveform-only mode, is far shorter than the menu.
@@ -22,6 +23,8 @@ use crate::hotkeys::Action;
 pub(crate) enum WindowCommand {
     ToggleCapture,
     Clear,
+    UndoClear,
+    SelectAll,
     SaveSnapshot,
     SeparateLanes,
     WaveformOnly,
@@ -36,6 +39,8 @@ impl WindowCommand {
         match self {
             Self::ToggleCapture => Action::ToggleCapture,
             Self::Clear => Action::Clear,
+            Self::UndoClear => Action::UndoClear,
+            Self::SelectAll => Action::SelectAll,
             Self::SaveSnapshot => Action::SaveSnapshot,
             Self::SeparateLanes => Action::SeparateLanes,
             Self::WaveformOnly => Action::WaveformOnly,
@@ -51,6 +56,8 @@ impl WindowCommand {
         Some(match action {
             Action::ToggleCapture => Self::ToggleCapture,
             Action::Clear => Self::Clear,
+            Action::UndoClear => Self::UndoClear,
+            Action::SelectAll => Self::SelectAll,
             Action::SaveSnapshot => Self::SaveSnapshot,
             Action::SeparateLanes => Self::SeparateLanes,
             Action::WaveformOnly => Self::WaveformOnly,
@@ -71,7 +78,7 @@ pub(crate) enum Transport {
 }
 
 impl Transport {
-    fn label(self, language: Language) -> &'static str {
+    pub(crate) fn label(self, language: Language) -> &'static str {
         match self {
             Self::Pause => language.tr("Pause capture"),
             Self::Resume => language.tr("Resume capture"),
@@ -85,6 +92,8 @@ pub(crate) struct State {
     pub(crate) transport: Transport,
     /// False while a waveform gesture owns the capture, as for the toolbar buttons.
     pub(crate) capture_controls: bool,
+    /// Cleared audio can still come back.
+    pub(crate) can_undo_clear: bool,
     pub(crate) waveform_only: bool,
     pub(crate) keep_on_top: bool,
     /// The window shows more than one row, so rows can be edited on their own.
@@ -106,18 +115,25 @@ pub(crate) enum Entry {
 }
 
 impl Entry {
-    /// The native menu text. A tab right-aligns the shortcut, as in any Windows menu.
-    fn text(&self) -> Option<String> {
+    fn line(&self) -> Line {
         let Self::Item {
-            label, shortcut, ..
+            label,
+            shortcut,
+            checked,
+            enabled,
+            ..
         } = self
         else {
-            return None;
+            return Line::Separator;
         };
-        Some(match shortcut {
-            Some(shortcut) => format!("{label}\t{shortcut}"),
-            None => (*label).to_owned(),
-        })
+        Line::Item {
+            text: match shortcut {
+                Some(shortcut) => format!("{label}\t{shortcut}"),
+                None => (*label).to_owned(),
+            },
+            checked: *checked,
+            enabled: *enabled,
+        }
     }
 }
 
@@ -135,7 +151,7 @@ pub(crate) fn entries(
         enabled,
     };
     let capture = state.capture_controls;
-    vec![
+    let mut entries = vec![
         item(
             WindowCommand::ToggleCapture,
             state.transport.label(language),
@@ -176,46 +192,50 @@ pub(crate) fn entries(
         Entry::Separator,
         item(WindowCommand::Options, language.tr("Options…"), false, true),
         item(WindowCommand::Quit, language.tr("Quit"), false, true),
-    ]
+    ];
+    if state.can_undo_clear {
+        let undo = item(
+            WindowCommand::UndoClear,
+            language.tr("Undo clear"),
+            false,
+            capture,
+        );
+        // Right after the command it undoes.
+        entries.insert(2, undo);
+    }
+    entries
+}
+
+/// A line of a native menu. A tab in the text right-aligns what follows it, as Windows menus
+/// have their shortcuts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    Separator,
+    Item {
+        text: String,
+        checked: bool,
+        enabled: bool,
+    },
 }
 
 struct Menu(HMENU);
 
-impl Drop for Menu {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyMenu(self.0) };
-    }
-}
-
-/// Shows the menu at the pointer and waits for the user to choose or dismiss it.
-/// Capture carries on in its own threads meanwhile. Only this window's painting waits.
-pub(crate) fn show(window: &Window, entries: &[Entry]) -> Option<WindowCommand> {
-    let handle = window.window_handle().ok()?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return None;
-    };
-    let hwnd = handle.hwnd.get() as HWND;
-    let mut position = POINT::default();
-    let chosen = unsafe {
-        if GetCursorPos(&mut position) == 0 {
-            return None;
-        }
-        let menu = CreatePopupMenu();
+impl Menu {
+    fn new(lines: &[Line]) -> Option<Self> {
+        let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return None;
         }
-        let menu = Menu(menu);
-        for (index, entry) in entries.iter().enumerate() {
-            let appended = match entry {
-                Entry::Separator => AppendMenuW(menu.0, MF_SEPARATOR, 0, null()),
-                Entry::Item {
-                    checked, enabled, ..
+        let menu = Self(menu);
+        for (index, line) in lines.iter().enumerate() {
+            let appended = match line {
+                Line::Separator => unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) },
+                Line::Item {
+                    text,
+                    checked,
+                    enabled,
                 } => {
-                    let text: Vec<u16> = entry
-                        .text()?
-                        .encode_utf16()
-                        .chain(std::iter::once(0))
-                        .collect();
+                    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
                     let mut flags = MF_STRING;
                     if *checked {
                         flags |= MF_CHECKED;
@@ -223,14 +243,30 @@ pub(crate) fn show(window: &Window, entries: &[Entry]) -> Option<WindowCommand> 
                     if !*enabled {
                         flags |= MF_GRAYED;
                     }
-                    // Identifier zero means "dismissed", so entries are numbered from one.
-                    AppendMenuW(menu.0, flags, index + 1, text.as_ptr())
+                    // Identifier zero means "dismissed", so lines are numbered from one.
+                    unsafe { AppendMenuW(menu.0, flags, index + 1, text.as_ptr()) }
                 }
             };
             if appended == 0 {
                 return None;
             }
         }
+        Some(menu)
+    }
+}
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyMenu(self.0) };
+    }
+}
+
+/// Shows a native menu at `position` and waits for the user to choose from it or dismiss it.
+/// Returns the index of the chosen line. Capture carries on in its own threads meanwhile. Only
+/// the painting of this program's windows waits.
+pub(crate) fn popup(hwnd: HWND, position: POINT, lines: &[Line]) -> Option<usize> {
+    let menu = Menu::new(lines)?;
+    let chosen = unsafe {
         // A popup menu only closes on an outside click when its owner is the foreground window.
         let _ = SetForegroundWindow(hwnd);
         let chosen = TrackPopupMenu(
@@ -246,25 +282,41 @@ pub(crate) fn show(window: &Window, entries: &[Entry]) -> Option<WindowCommand> 
         chosen
     };
     let index = usize::try_from(chosen).ok()?.checked_sub(1)?;
-    match entries.get(index)? {
-        Entry::Item {
-            command,
-            enabled: true,
-            ..
-        } => Some(*command),
-        _ => None,
+    matches!(lines.get(index)?, Line::Item { enabled: true, .. }).then_some(index)
+}
+
+/// Shows the menu at the pointer and returns the command that the user chose.
+pub(crate) fn show(window: &Window, entries: &[Entry]) -> Option<WindowCommand> {
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    let mut position = POINT::default();
+    if unsafe { GetCursorPos(&mut position) } == 0 {
+        return None;
+    }
+    let lines: Vec<_> = entries.iter().map(Entry::line).collect();
+    match entries.get(popup(handle.hwnd.get() as HWND, position, &lines)?)? {
+        Entry::Item { command, .. } => Some(*command),
+        Entry::Separator => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Language, State, Transport, WindowCommand};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, MF_BYPOSITION,
+    };
+
+    use super::{Entry, Language, Line, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, Menu};
+    use super::{State, Transport, WindowCommand};
     use crate::hotkeys::{Action, Hotkeys};
 
     fn state() -> State {
         State {
             transport: Transport::Pause,
             capture_controls: true,
+            can_undo_clear: false,
             waveform_only: false,
             keep_on_top: false,
             several_rows: true,
@@ -290,7 +342,10 @@ mod tests {
     fn texts(entries: &[Entry]) -> Vec<String> {
         entries
             .iter()
-            .map(|entry| entry.text().unwrap_or_else(|| "-".into()))
+            .map(|entry| match entry.line() {
+                Line::Separator => "-".into(),
+                Line::Item { text, .. } => text,
+            })
             .collect()
     }
 
@@ -330,10 +385,72 @@ mod tests {
     }
 
     #[test]
+    fn undo_clear_stands_after_clear_while_there_is_something_to_bring_back() {
+        let entries = entries(State {
+            can_undo_clear: true,
+            ..state()
+        });
+        assert_eq!(
+            texts(&entries)[..4],
+            [
+                "Pause capture\tSpace",
+                "Clear capture\tDelete",
+                "Undo clear\tCtrl + Z",
+                "Save snapshot",
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_gets_every_line_with_its_text_number_and_state() {
+        let lines = [("暫停擷取", false, true), ("Keep on top\tF6", true, true)];
+        let mut lines = lines
+            .map(|(text, checked, enabled)| Line::Item {
+                text: text.into(),
+                checked,
+                enabled,
+            })
+            .to_vec();
+        lines.insert(1, Line::Separator);
+        lines.push(Line::Item {
+            text: "Save snapshot".into(),
+            checked: false,
+            enabled: false,
+        });
+        let menu = Menu::new(&lines).unwrap();
+        assert_eq!(unsafe { GetMenuItemCount(menu.0) }, 4);
+        for (index, line) in lines.iter().enumerate() {
+            let position = index as i32;
+            let flags = unsafe { GetMenuState(menu.0, index as u32, MF_BYPOSITION) };
+            let Line::Item {
+                text,
+                checked,
+                enabled,
+            } = line
+            else {
+                assert_ne!(flags & MF_SEPARATOR, 0);
+                continue;
+            };
+            let mut read = [0; 64];
+            let length = unsafe {
+                GetMenuStringW(menu.0, index as u32, read.as_mut_ptr(), 64, MF_BYPOSITION)
+            };
+            assert_eq!(String::from_utf16_lossy(&read[..length as usize]), *text);
+            assert_eq!(
+                (flags & MF_CHECKED != 0, flags & MF_GRAYED == 0),
+                (*checked, *enabled)
+            );
+            assert_eq!(unsafe { GetMenuItemID(menu.0, position) }, index as u32 + 1);
+        }
+    }
+
+    #[test]
     fn every_command_has_its_action_and_back() {
         for command in [
             WindowCommand::ToggleCapture,
             WindowCommand::Clear,
+            WindowCommand::UndoClear,
+            WindowCommand::SelectAll,
             WindowCommand::SaveSnapshot,
             WindowCommand::SeparateLanes,
             WindowCommand::WaveformOnly,

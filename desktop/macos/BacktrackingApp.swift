@@ -146,6 +146,24 @@ func verifyMacSelectTakesNewestAudio() throws {
 }
 
 @MainActor
+func verifyMacFailedDrag() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyFailedDrag()
+}
+
+@MainActor
+func verifyMacKeyboardAndSwipes() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyKeyboardAndSwipes()
+}
+
+@MainActor
+func verifyMacUndoClear() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyUndoClear()
+}
+
+@MainActor
 func verifyMacSourceChannelChange() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifySourceChannelChange()
@@ -865,7 +883,12 @@ private final class CapturePanel: KeyPanel {
         let shortcut = RecorderShortcut(event: event)
         let popupOpen = hasPopupOpen?() == true
         let canCancel = !popupOpen && (waveform?.canCancelSelection == true || waveform?.hasPendingDragWrite == true)
-        guard let action = actionForShortcut?(shortcut, event.isARepeat, canCancel) else { return false }
+        guard let action = actionForShortcut?(shortcut, event.isARepeat, canCancel) else {
+            // An arrow key with an action of its own does only that, also while it is held.
+            guard !popupOpen, !(firstResponder is NSControl), let step = FlagStep(shortcut),
+                  actionForShortcut?(shortcut, false, false) == nil else { return false }
+            return waveform?.moveFlag(step) == true
+        }
         if action == .cancelSelection {
             // HK-05: consume cancel key when selection or drag gesture is active and no popup is open.
             guard canCancel else { return false }
@@ -2132,6 +2155,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var lastHarnessDragFiles: [URL] = []
     private var lastHarnessDragStatus: String = ""
     private lazy var snapshotShortcut = SnapshotShortcut { [weak self] in self?.dispatchSnapshotShortcut() }
+    /// The system-wide shortcut asked for a snapshot that is not begun yet.
+    private var snapshotAsked = false
+    /// The user has taken audio out before, so the status line need not tell how.
+    private var hasExported = false
     private var hotkeys = RecorderHotkeys()
     private var recordingShortcut: (action: RecorderAction, index: Int)?
     private var hotkeyErrorAction: RecorderAction?
@@ -2185,8 +2212,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var outlineColorButton: NSButton?
     private var cleanupNote: NSTextField?
     private let statusLabel = NSTextField(labelWithString: "")
+    private let undoClearButton = NSButton(title: tr("Undo clear"), target: nil, action: nil)
+    /// Keeps the status text short enough for the button after it, while that shows.
+    private var undoClearRoom: NSLayoutConstraint?
     private var optionsCaptureButton: NSButton?
     private var optionsClearButton: NSButton?
+    private var optionsUndoClearButton: NSButton?
     private var optionsSaveButton: NSButton?
     private var optionsCancelSelectionButton: NSButton?
     private var optionsPinButton: NSButton?
@@ -2268,7 +2299,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var captureError: String?
     private var editing = false
     private var lastClick = ProcessInfo.processInfo.systemUptime
-    private var notice: String?
+    fileprivate private(set) var notice: String?
+    /// The export flags that the last clear took away, for its undo.
+    private var clearedMarker: (range: Range<UInt64>, rows: [RowIdentity])?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !independentWindow, !testCopy, startupUpdater.installWaitingUpdate() {
@@ -2279,6 +2312,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             history = saved
         }
         retainSilence = defaults.bool(forKey: "retainSilence")
+        hasExported = defaults.bool(forKey: "hasExported")
         hotkeys = RecorderHotkeys(data: defaults.data(forKey: "recorderHotkeys"))
         snapshotShortcut.bindings = hotkeys[.globalSnapshot]
         // The old idleSeconds key stored 0 for manual mode.
@@ -2633,6 +2667,139 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard let crossed = view.selectedRowsForExport ?? (view.hasSelection ? view.verifyRememberedRows : nil),
               crossed.count == 6 else {
             throw CaptureError("A new selection across rows took \(view.selectedRowsForExport ?? []) rows")
+        }
+    }
+
+    /// A click on the waveform lets go of the selection. A drag that left the app and failed keeps
+    /// it for another try, and the reason stays to be read.
+    static func verifyFailedDrag() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-drag-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 120))
+        view.controller = controller
+        controller.waveform = view
+        defer { controller.waveform = nil }
+        // Never shown, and far from any window that is: every point near it is outside the app.
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 120),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.verifyShow(rows: WaveformRow.layout(widths: [2], labels: [[]], stereo: false), laneWidths: [2], frames: 0..<48_000)
+        view.applyProgrammaticSelection(12_000..<36_000)
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let press = NSPoint(x: 300, y: 60), outside = NSPoint(x: 700, y: 60)
+        view.mouseDown(with: mouse(.leftMouseDown, press))
+        view.mouseDragged(with: mouse(.leftMouseDragged, outside))
+        view.mouseUp(with: mouse(.leftMouseUp, outside))
+        let kept = view.selectionForSaving(), reason = controller.notice
+        view.mouseDown(with: mouse(.leftMouseDown, press))
+        view.mouseUp(with: mouse(.leftMouseUp, press))
+        guard kept == 12_000..<36_000, reason == tr("No audio captured yet."), !view.hasSelection else {
+            throw CaptureError("A failed drag left \(String(describing: kept)) selected and said \(reason ?? "nothing"); after a click \(String(describing: view.selectionForSaving()))")
+        }
+    }
+
+    /// Command-A takes everything held on every row, and the arrow keys then move its flags. A
+    /// sideways swipe pans a view that is zoomed in.
+    static func verifyKeyboardAndSwipes() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-keys-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 120))
+        view.controller = controller
+        controller.waveform = view
+        defer { controller.waveform = nil }
+        // Never shown.
+        let window = CapturePanel(contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 120),
+                                  styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.waveform = view
+        window.onCommand = { controller.run($0) }
+        window.actionForShortcut = { shortcut, isRepeat, canCancel in
+            controller.hotkeys.windowAction(for: shortcut, isRepeat: isRepeat, canCancel: canCancel)
+        }
+        let rows = WaveformRow.layout(widths: [2, 2], labels: [[], []], stereo: false)
+        view.verifyShow(rows: rows, laneWidths: [2, 2], frames: 0..<48_000)
+        view.separateLanes = true
+
+        func press(_ code: Int, _ text: String, _ modifiers: NSEvent.ModifierFlags, times: Int = 1) throws {
+            for time in 0..<times {
+                guard let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: time > 0, keyCode: UInt16(code)
+                ) else { throw CaptureError("No key event for \(code)") }
+                window.sendEvent(event)
+            }
+        }
+        // As a keyboard sends them.
+        let arrow: NSEvent.ModifierFlags = [.function, .numericPad]
+        let (left, right) = ("\u{F702}", "\u{F703}")
+        try press(kVK_RightArrow, right, arrow)
+        guard !view.hasSelection else { throw CaptureError("An arrow key made a selection") }
+        controller.selectionByAddon = "Verify"
+        try press(kVK_ANSI_A, "a", .command)
+        guard view.selectionForSaving() == 0..<48_000, controller.selectionByAddon == nil,
+              Set(view.verifyRememberedRows) == Set(rows.map(\.identity)) else {
+            throw CaptureError("Command-A selected \(String(describing: view.selectionForSaving())) of rows \(view.verifyRememberedRows)")
+        }
+        var selections: [Range<UInt64>?] = []
+        try press(kVK_RightArrow, right, arrow, times: 10)
+        selections.append(view.selectionForSaving())
+        try press(kVK_LeftArrow, left, arrow.union(.shift), times: 10)
+        selections.append(view.selectionForSaving())
+        try press(kVK_RightArrow, right, arrow.union(.option))
+        selections.append(view.selectionForSaving())
+        // An arrow key with an action does only that.
+        if let reason = controller.hotkeys.set([RecorderShortcut(code: UInt16(kVK_LeftArrow), modifiers: .function, key: "←")], for: .separateLanes) {
+            throw CaptureError("The left arrow could not get an action: \(reason)")
+        }
+        try press(kVK_LeftArrow, left, arrow, times: 2)
+        selections.append(view.selectionForSaving())
+        let expected: [Range<UInt64>?] = [4_800..<48_000, 4_800..<43_200, 4_848..<43_200, 4_848..<43_200]
+        guard selections == expected else {
+            throw CaptureError("The arrow keys selected \(selections.map { String(describing: $0) })")
+        }
+
+        // Swipes over a view of a quarter, where a point is 20 frames.
+        func swipe(across: Int32, up: Int32, _ flags: CGEventFlags = []) throws -> (event: NSEvent, view: Range<UInt64>?) {
+            guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: up, wheel2: across, wheel3: 0) else {
+                throw CaptureError("No scroll event")
+            }
+            wheel.flags = flags
+            guard let event = NSEvent(cgEvent: wheel) else { throw CaptureError("No scroll event") }
+            view.applyProgrammaticView(12_000..<24_000)
+            view.scrollWheel(with: event)
+            return (event, view.verifyRequestedView)
+        }
+        for (across, up, flags) in [(60, 20, []), (-60, 0, []), (0, 60, .maskShift)] as [(Int32, Int32, CGEventFlags)] {
+            let (event, shown) = try swipe(across: across, up: up, flags)
+            // macOS may have turned the wheel sideways already while Shift is held.
+            let points = event.scrollingDeltaX + (flags.isEmpty ? 0 : event.scrollingDeltaY)
+            let start = UInt64((12_000 - points * 20).rounded())
+            guard points != 0, (points > 0) == (across + up > 0), shown == start..<(start + 12_000) else {
+                throw CaptureError("A swipe of \(points) points to the side showed \(String(describing: shown))")
+            }
+        }
+        let upward = try swipe(across: 0, up: 60).view
+        guard let zoomed = upward, zoomed.upperBound - zoomed.lowerBound < 12_000 else {
+            throw CaptureError("Turning the wheel up showed \(String(describing: upward))")
+        }
+        // A flag out of view comes into it.
+        view.applyProgrammaticView(24_000..<36_000)
+        try press(kVK_RightArrow, right, arrow)
+        guard view.selectionForSaving() == 4_968..<43_200, view.verifyRequestedView == 0..<12_000 else {
+            throw CaptureError("A flag out of view: \(String(describing: view.selectionForSaving())), view \(String(describing: view.verifyRequestedView))")
         }
     }
 
@@ -3833,6 +4000,56 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                   state.selection?.end_frame == wanted.upperBound, view.materialForExport(range: wanted) != nil else {
                 throw CaptureError("After second \(second), \(held) is held, and select took \(state.selection?.start_frame ?? 0)..<\(state.selection?.end_frame ?? 0) of a history that ends at \(state.history.end_frame)")
             }
+        }
+    }
+
+    /// For a while after a clear, the status line, the menu and the key bring the audio back,
+    /// before what was recorded since.
+    static func verifyUndoClear() throws {
+        // A source without a problem, which the status line would tell first. It is never started,
+        // so that the only audio is what this pushes.
+        SystemAudioTap.verifySystemFormat = "2.0:all"
+        defer { SystemAudioTap.verifySystemFormat = nil }
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-undo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let lanes = [CaptureLane(source: .system, route: .merged)]
+        let tap = try SystemAudioTap(history: 10, lanes: lanes)
+        controller.captureLanes = lanes
+        controller.tap = tap
+        defer { controller.tap = nil }
+        let samples = [Float](repeating: 0.25, count: 48_000 * 2)
+        func push(second: UInt64) -> Range<UInt64> {
+            _ = tap.withCaptureRead { core in
+                samples.withUnsafeBufferPointer {
+                    bt_tracks_push_interleaved(core, 0, $0.baseAddress, 48_000, second * 1_000_000_000, SystemAudioTap.timelineRate)
+                }
+            }
+            return tap.withCaptureSnapshot { bt_tracks_first_frame($0)..<bt_tracks_end_frame($0) }
+        }
+        /// What the status line and the menu offer.
+        func offers() -> String {
+            controller.updateStatus()
+            let text = controller.statusLabel.stringValue.components(separatedBy: " · ").last ?? ""
+            let button = controller.undoClearButton.isHidden ? "none" : text
+            let menu = controller.makeContextMenu().items.map(\.title).filter { $0.hasPrefix("Undo clear") }
+            return "\(button) \(menu)"
+        }
+        let first = push(second: 1)
+        var seen = [offers()]
+        controller.clearCapture()
+        let cleared = tap.heldFrames
+        seen.append(offers())
+        let second = push(second: 2)
+        _ = controller.run(.undoClear)
+        let back = tap.heldFrames
+        seen.append(offers())
+        guard seen == ["none []", "Capture cleared. [\"Undo clear    ⌘ + Z\"]", "none []"], !first.isEmpty, cleared.isEmpty,
+              second.lowerBound == first.upperBound, second.upperBound > first.upperBound,
+              back == first.lowerBound..<second.upperBound else {
+            throw CaptureError("Undoing a clear: \(seen), \(first), then \(cleared) and \(second), and \(back) at the end")
         }
     }
 
@@ -5184,7 +5401,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let visibility = NSMenuItem(title: title, action: #selector(togglePanelVisibility), keyEquivalent: "")
         visibility.target = self
         menu.addItem(visibility)
+        menu.addItem(.separator())
         menu.addItem(captureMenuItem())
+        let save = NSMenuItem(title: tr("Save snapshot"), action: #selector(saveCurrentSnapshot), keyEquivalent: "")
+        save.target = self
+        menu.addItem(save)
+        menu.addItem(.separator())
         let options = NSMenuItem(title: tr("Options…"), action: #selector(showOptions), keyEquivalent: "")
         options.target = self
         menu.addItem(options)
@@ -5319,7 +5541,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.maximumNumberOfLines = 1
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         statusLabel.isHidden = false
+        undoClearButton.target = self
+        undoClearButton.action = #selector(undoClear)
+        undoClearButton.bezelStyle = .inline
+        undoClearButton.controlSize = .small
+        undoClearButton.isHidden = true
         let content = CaptureBackground(frame: window.contentView?.bounds ?? .zero)
         content.waveform = waveform
         content.look = currentLook
@@ -5333,9 +5561,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         content.addSubview(waveform)
         content.addSubview(controls)
         content.addSubview(statusLabel)
+        content.addSubview(undoClearButton)
         waveform.translatesAutoresizingMaskIntoConstraints = false
         controls.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        undoClearButton.translatesAutoresizingMaskIntoConstraints = false
+        undoClearRoom = undoClearButton.trailingAnchor.constraint(
+            lessThanOrEqualTo: content.trailingAnchor, constant: -panelVerticalInset)
         let toolbarTrailing = controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -panelVerticalInset)
         self.toolbarTrailing = toolbarTrailing
         let waveformLeading = waveform.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: panelVerticalInset)
@@ -5354,7 +5586,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             controls.topAnchor.constraint(equalTo: content.topAnchor, constant: panelVerticalInset),
             waveformLeading, waveformTrailing, waveformBottomWithStatus,
             statusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: panelVerticalInset),
-            statusLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -panelVerticalInset),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -panelVerticalInset),
+            undoClearButton.leadingAnchor.constraint(equalTo: statusLabel.trailingAnchor, constant: 6),
+            undoClearButton.firstBaselineAnchor.constraint(equalTo: statusLabel.firstBaselineAnchor),
             statusLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: 0),
             statusHeight
         ])
@@ -5633,14 +5867,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let capture = NSButton(title: transportLabel, target: self, action: #selector(toggleCapture(_:)))
         let cancel = NSButton(title: tr("Cancel selection"), target: self, action: #selector(cancelWaveformSelection))
         let clear = NSButton(title: tr("Clear capture"), target: self, action: #selector(clearCapture))
+        let undo = NSButton(title: tr("Undo clear"), target: self, action: #selector(undoClear))
+        undo.isHidden = tap?.canUndoClear != true
         let save = NSButton(title: tr("Save snapshot"), target: self, action: #selector(saveCurrentSnapshot))
         let newWindow = NSButton(title: tr("New capture window"), target: self, action: #selector(openReceiverWindow))
         let quit = NSButton(title: tr("Quit Backtracking"), target: NSApp, action: #selector(NSApplication.terminate(_:)))
         optionsCaptureButton = capture
         optionsSaveButton = save
         optionsClearButton = clear
+        optionsUndoClearButton = undo
         optionsCancelSelectionButton = cancel
-        let controls = optionGroup(tr("Capture controls"), rows: [buttonRow([capture, cancel, clear])])
+        let controls = optionGroup(tr("Capture controls"), rows: [buttonRow([capture, cancel, clear, undo])])
         if independentWindow {
             // An extra capture window has no menu bar item to bring it back, so it closes instead
             // of hiding. The shortcut and the login item belong to the main window.
@@ -5718,8 +5955,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 setNotice(tr("The plug-in did not accept the request for a snapshot."))
             }
         } else {
-            saveCurrentSnapshot()
+            snapshotAsked = true
+            saveAskedSnapshot()
         }
+    }
+
+    /// Saves what the system-wide shortcut asked for. A drag across the waveform ends first, and
+    /// what it selects is then what is saved.
+    private func saveAskedSnapshot() {
+        guard snapshotAsked, !editing else { return }
+        snapshotAsked = false
+        saveCurrentSnapshot()
     }
 
     private func refreshShortcutPermission() {
@@ -5813,21 +6059,23 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         windowRows.append(buttonRow([resetAll]))
         groups.append(optionGroup(tr("In the Backtracking window"), rows: windowRows))
 
-        // Package 11 / HK-23: 6 fixed mouse gesture lines (Mac-adapted modifiers).
+        // Package 11 / HK-23: the fixed mouse gestures and arrow keys (Mac-adapted modifiers).
         let mouseGestures: [(String, String)] = [
             (tr("Option / Control + drag"), tr("Free selection")),
             (tr("Shift + drag"), tr("Selection that snaps to flags, bar lines or seconds lines")),
             (tr("Option + drag"), tr("Move the window (outside waveform, or ⌘⌥ anywhere); on a selection's flag, fade that end")),
             (tr("Mouse wheel"), tr("Zoom; over the side margins of a track whose rows do not fit, scroll its rows")),
+            (tr("Shift + wheel"), tr("Pan while zoomed in, as scrolling sideways does")),
             (tr("Middle-drag"), tr("Pan while zoomed in")),
-            (tr("Right-click"), tr("Open the menu"))
+            (tr("Right-click"), tr("Open the menu")),
+            (tr("Left / Right Arrow"), tr("Move the selection's start flag; with Shift, its end flag; with Option, in small steps"))
         ]
         let mouseRows: [NSView] = mouseGestures.map { gesture, desc in
             let descLabel = optionNote(desc)
             descLabel.textColor = .labelColor
             return optionField(gesture, descLabel)
         }
-        groups.append(optionGroup(tr("Mouse (fixed)"), rows: mouseRows))
+        groups.append(optionGroup(tr("Mouse and arrow keys (fixed)"), rows: mouseRows))
         return optionsTab("Hotkeys", groups: groups)
     }
 
@@ -7314,6 +7562,9 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         transport.representedObject = paused
         showKeys(.toggleCapture, on: transport)
         showKeys(.clear, on: add(tr("Clear capture"), #selector(clearCapture), enabled: captureControls))
+        if tap?.canUndoClear == true {
+            showKeys(.undoClear, on: add(tr("Undo clear"), #selector(undoClear), enabled: captureControls))
+        }
         showKeys(.saveSnapshot, on: add(tr("Save snapshot"), #selector(saveCurrentSnapshot), enabled: captureControls))
         menu.addItem(.separator())
         showKeys(.separateLanes, on: add(tr("Edit separately"), #selector(toggleSeparateLanes), enabled: multipleRows,
@@ -7337,6 +7588,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if waveform?.togglePreview() != true { toggleCapture(nil) }
         case .clear:
             if waveform?.cancelSelection() != true { clearCapture() }
+        case .undoClear: undoClear()
+        case .selectAll: selectAllHeld()
         case .separateLanes: toggleSeparateLanes()
         case .saveSnapshot: saveCurrentSnapshot()
         case .waveformOnly: toggleWaveformOnly()
@@ -8113,10 +8366,25 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     @objc private func clearCapture() {
         guard !editing, let tap else { return }
         registerClick()
+        // A second clear in a row holds on to what the first one took.
+        let earlier = tap.canUndoClear ? clearedMarker : nil
+        clearedMarker = waveform?.exportMarker ?? earlier
         tap.clear()
         selectionByAddon = nil
         notice = nil
         showChangedChannels()
+    }
+
+    /// Brings back what the last clear took away, before all that was recorded since.
+    @objc private func undoClear() {
+        guard !editing, let tap else { return }
+        registerClick()
+        guard tap.undoClear() else { return }
+        if let clearedMarker { waveform?.restoreMarker(clearedMarker) }
+        clearedMarker = nil
+        notice = nil
+        refreshWaveform()
+        updateStatus()
     }
 
     @objc private func cancelWaveformSelection() {
@@ -8209,11 +8477,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             // Recording goes on behind a hidden window.
             tap.pollCapture()
         }
+        saveAskedSnapshot()
         if shouldAutoResume(now: ProcessInfo.processInfo.systemUptime) {
             registerClick()
             resume()
         }
-        if panelVisible || optionsVisible { updateStatus() }
+        if panelVisible || optionsVisible {
+            updateStatus()
+        } else {
+            // Lets go of cleared audio in time.
+            _ = tap?.canUndoClear
+        }
         if let harness, !harness.finished {
             harness.recordFrameWork(ProcessInfo.processInfo.systemUptime - tickStart, now: tickStart)
         }
@@ -8246,6 +8520,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         optionsCaptureButton?.isEnabled = captureButton.isEnabled
         optionsClearButton?.isEnabled = clearButton.isEnabled
+        let canUndoClear = tap?.canUndoClear == true
+        let showsUndoClear = canUndoClear && !waveformOnly
+        if undoClearButton.isHidden == showsUndoClear {
+            undoClearButton.isHidden = !showsUndoClear
+            undoClearRoom?.isActive = showsUndoClear
+        }
+        undoClearButton.isEnabled = !editing
+        if let optionsUndoClearButton, optionsUndoClearButton.isHidden == canUndoClear {
+            optionsUndoClearButton.isHidden = !canUndoClear
+        }
+        optionsUndoClearButton?.isEnabled = !editing
         optionsSaveButton?.isEnabled = clearButton.isEnabled && waveform?.isPreparingMaterial != true
         optionsCancelSelectionButton?.isEnabled = waveform?.canCancelSelection == true
         updateMeter()
@@ -8276,6 +8561,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                     }
                 }
             }
+            waveform.emptyText = emptyText(canUndoClear: canUndoClear)
             waveform.laneProblems = laneProbs
             waveform.laneSourceLabels = captureLanes.map { $0.source.label }
         }
@@ -8291,6 +8577,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
         // Package 6 & 17 / WIN-06, ADD-W27: status strip below waveform (26px, empty when no text, hidden in waveform-only).
         let line: String
+        // Followed by the button that undoes it.
+        let cleared = canUndoClear && message.isEmpty ? tr("Capture cleared.") : message
         if let captureError {
             line = captureError
         } else if waveform?.isPreparingMaterial == true {
@@ -8301,9 +8589,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if let by = selectionByAddon {
                 selection = tr("{what} · by {addon}", ["what": selection, "addon": by])
             }
-            line = paused ? tr("{selection} / Paused", ["selection": selection]) : selection
+            if paused { selection = tr("{selection} / Paused", ["selection": selection]) }
+            line = [selection, nextStep()].compactMap { $0 }.joined(separator: " · ")
         } else {
-            line = [state == .paused ? stateText : nil, message.isEmpty ? nil : message]
+            line = [state == .paused ? stateText : nil, cleared.isEmpty ? nextStep() : cleared]
                 .compactMap { $0 }.joined(separator: " · ")
         }
         if statusLabel.stringValue != line {
@@ -8322,6 +8611,36 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         } else {
             waveform?.compactStatus = nil
         }
+    }
+
+    /// What the waveform says while it has nothing to show.
+    private func emptyText(canUndoClear: Bool) -> String {
+        // The bare waveform has no status line with the button for it.
+        if waveformOnly, canUndoClear, let key = hotkeys[.undoClear].first {
+            return tr("Cleared. {key} brings it back.", ["key": key.title])
+        }
+        guard let tap, !paused, captureError == nil, tap.sourceMessage == nil else { return tr("No captured audio") }
+        // Wide sources leave room for less than the setting asks for.
+        let kept = min(history, UInt32(max(1, tap.retainedSeconds)))
+        return tr("Play something. Backtracking keeps the latest {time}.", ["time": TimeText.duration(kept)])
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    private func nextStep() -> String? {
+        guard !hasExported, !editing, let waveform, waveform.showsAudio else { return nil }
+        guard waveform.hasSelection else {
+            return tr("Hold {key} and drag to select, then drag the selection into your DAW.", ["key": "Option"])
+        }
+        guard let play = hotkeys[.toggleCapture].first else { return tr("Drag it into your DAW.") }
+        return tr("Drag it into your DAW, or press {key} to hear it.", ["key": play.title])
+    }
+
+    /// The user took audio out: a file was dropped somewhere, or a snapshot was saved.
+    func noteExported() {
+        guard !hasExported else { return }
+        hasExported = true
+        defaults.set(true, forKey: "hasExported")
     }
 
     /// The user moved or dropped the selection, so the status line stops naming the add-on.
@@ -8464,6 +8783,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                         if let controlCall {
                             status = tr("{what} · by {addon}", ["what": status, "addon": controlCall.addon_name])
                             self?.replyControlSave(call: controlCall, folder: directory, urls: urls, lanes: written.lanes)
+                        } else {
+                            self?.noteExported()
                         }
                         self?.setNotice(status)
                     }
@@ -8632,6 +8953,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         case .key(let shortcut):
             if let action = hotkeys.windowAction(for: shortcut) {
                 _ = run(action)
+            } else if let step = FlagStep(shortcut) {
+                _ = waveform?.moveFlag(step)
             }
             return .success(())
         case .openMeters:
@@ -8748,6 +9071,13 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         beginEditing(retainMaterial: true)
         waveform?.applyProgrammaticSelection(range)
         endEditing(allowImmediateResume: false)
+    }
+
+    /// Selects all the audio held, as an Option drag across the whole of every row would.
+    private func selectAllHeld() {
+        guard let held = waveform?.chooseEverything() else { return }
+        selectionNoLongerByAddon()
+        selectHeld(held)
     }
 
     func runWindowAction(_ action: TestWindowAction) -> Result<String?, TestActionRefusal> {
@@ -10885,6 +11215,7 @@ extension WaveformView {
     }
 
     var verifyRememberedRows: [RowIdentity] { rememberedRows }
+    var verifyRequestedView: Range<UInt64>? { requestedView }
     var verifyMarkerFlagPoint: NSPoint? {
         guard let marker, let top = flagTopY() else { return nil }
         return NSPoint(x: flagPosition(for: marker.lowerBound), y: top - 5)
@@ -11039,6 +11370,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     private var dragRequested = false
     /// The drag has nothing to drop, and the window says why.
     private var dragFailed = false
+    /// The drag under way has been outside the app, so it is no click.
+    private var dragLeftApp = false
     private var pendingDragWrite: DispatchWorkItem?
     private var dragging = false
     private var readyFiles: [URL] = []
@@ -11523,16 +11856,28 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         }
     }
 
+    /// What the plot says while it has nothing to show.
+    var emptyText = tr("No captured audio") { didSet { if emptyText != oldValue { needsDisplay = true } } }
+
     private func drawEmptyHint() {
         guard visibleFrames.isEmpty, showsOverlay || compactStatus?.problem == nil else { return }
-        let text = NSAttributedString(string: tr("No captured audio"), attributes: [
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let text = NSAttributedString(string: emptyText, attributes: [
             .font: NSFont.systemFont(ofSize: showsOverlay ? 13 : 12),
-            .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1)
+            .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1),
+            .paragraphStyle: style
         ])
-        let size = text.size()
-        guard size.width < audioRect.width, size.height < audioRect.height else { return }
-        text.draw(at: NSPoint(x: audioRect.midX - size.width / 2, y: audioRect.midY - size.height / 2))
+        // On as many lines as it takes and there is room for.
+        let room = audioRect.insetBy(dx: 8, dy: 0)
+        guard room.width > 0 else { return }
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        let height = min(room.height, ceil(text.boundingRect(with: room.size, options: options).height))
+        text.draw(with: NSRect(x: room.minX, y: room.midY - height / 2, width: room.width, height: height), options: options)
     }
+
+    /// There is something on screen to select from.
+    var showsAudio: Bool { !visibleFrames.isEmpty }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -11784,21 +12129,36 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         let loc = convert(event.locationInWindow, from: nil)
         let inGutter = gutterWidth > 0 && loc.x < audioRect.minX
         let inScrollEdge = loc.x >= bounds.maxX - RowStackLayout.scrollbarHitWidth
-        if (inGutter || inScrollEdge), event.scrollingDeltaY != 0 {
-            let raw = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 16.0 : event.scrollingDeltaY
+        // Shift turns the wheel sideways. For most mice macOS has done that already.
+        let shift = event.modifierFlags.contains(.shift)
+        let up = shift ? 0 : event.scrollingDeltaY
+        let across = event.scrollingDeltaX + (shift ? event.scrollingDeltaY : 0)
+        if (inGutter || inScrollEdge), up != 0 {
+            let raw = event.hasPreciseScrollingDeltas ? up / 16.0 : up
             let mag = max(1, Int(abs(raw).rounded(.up)))
             // Up (positive deltaY on macOS) scrolls to earlier rows (-steps).
             let steps = raw > 0 ? -mag : mag
             if scrollRows(by: steps, at: loc) { return }
         }
-        guard !dragging, !visibleFrames.isEmpty, event.scrollingDeltaY != 0 else { return }
+        guard !dragging, !visibleFrames.isEmpty else { return }
+        // A swipe is seldom straight, so only the longer of its two directions counts.
+        if abs(across) > abs(up) {
+            let points = event.hasPreciseScrollingDeltas ? across : max(-12, min(12, across)) * wheelTurn
+            let view = requestedView ?? visibleFrames
+            let span = view.upperBound - view.lowerBound
+            // To the right is towards earlier audio.
+            let offset = Double(points / max(1, audioRect.width)) * Double(span)
+            changeView(to: fittedRange(start: Double(view.lowerBound) - offset, span: span))
+            return
+        }
+        guard up != 0 else { return }
         let fraction = Double(fraction(at: loc.x))
         let delta: Double
         if event.hasPreciseScrollingDeltas {
-            delta = Double(event.scrollingDeltaY) * 0.014
+            delta = Double(up) * 0.014
         } else {
             // Windows: x1.22 per notch, clamped to +-12 notches per frame.
-            let notches = max(-12.0, min(12.0, Double(event.scrollingDeltaY)))
+            let notches = max(-12.0, min(12.0, Double(up)))
             delta = notches * log(1.22)
         }
         changeView(to: zoomedWaveformRange(requestedView ?? visibleFrames, in: retainedFrames,
@@ -11886,6 +12246,20 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         committedMarkerRevision = reserveMarker()
     }
 
+    /// The flags of the last export, for a clear that is undone.
+    var exportMarker: (range: Range<UInt64>, rows: [RowIdentity])? {
+        guard let marker else { return nil }
+        return (range: marker, rows: markerRows)
+    }
+
+    /// Puts them back, unless another export has left its own since.
+    func restoreMarker(_ earlier: (range: Range<UInt64>, rows: [RowIdentity])) {
+        guard marker == nil else { return }
+        marker = earlier.range
+        markerRows = earlier.rows
+        needsDisplay = true
+    }
+
     func reserveMarker() -> UInt64 {
         markerRevision &+= 1
         return markerRevision
@@ -11911,6 +12285,42 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     }
 
     var hasSelection: Bool { selectionForSaving() != nil }
+
+    /// Chooses every row for a selection of everything, and returns the frames it takes. Nil while
+    /// there is no audio, or during a drag.
+    func chooseEverything() -> Range<UInt64>? {
+        guard !isPointerGestureActive, !retainedFrames.isEmpty else { return nil }
+        player?.stop()
+        discardPreparedFile()
+        selectionAnchorRow = displayedRows.first?.identity
+        selectionCursorRow = displayedRows.last?.identity
+        chooseRows(displayedRows.map(\.identity))
+        return retainedFrames
+    }
+
+    /// Moves a flag of the selection as a drag of it would, and brings it into view. False when
+    /// there is none to move.
+    func moveFlag(_ step: FlagStep) -> Bool {
+        guard let selection = selectionForSaving(), !isPointerGestureActive else { return false }
+        let view = requestedView ?? visibleFrames
+        let shown = view.upperBound - view.lowerBound
+        let next = step.applied(to: selection, shown: shown, held: retainedFrames)
+        guard next != selection else { return true }
+        // The one that was playing was another selection.
+        player?.stop()
+        discardPreparedFile()
+        controller?.selectionNoLongerByAddon()
+        controller?.beginEditing()
+        self.selection = next
+        fades = bt_fades_fitted(fades, next.upperBound - next.lowerBound)
+        controller?.endEditing(allowImmediateResume: false)
+        let flag = step.end ? next.upperBound : next.lowerBound
+        if flag < view.lowerBound || flag > view.upperBound {
+            changeView(to: fittedRange(start: Double(flag) - Double(shown) / 2, span: shown))
+        }
+        needsDisplay = true
+        return true
+    }
 
     func togglePreview() -> Bool {
         guard let selection = selectionForSaving() else { return false }
@@ -12332,6 +12742,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             needsDisplay = true
         } else {
             mouseDownEvent = event
+            dragLeftApp = false
             dragRow = rowIdentity(at: position)
             updateWaveformCursor()
         }
@@ -12395,6 +12806,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 return
             }
             if !dragRequested && hypot(current.x - start.x, current.y - start.y) >= 4 {
+                dragLeftApp = true
                 controller?.beginEditing()
                 prepareDrag()
             }
@@ -12424,6 +12836,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         }
         guard anchor != nil || mouseDownEvent != nil else { return }
         var keepSelection = false
+        var failure: String?
         if anchor != nil {
             mouseDragged(with: event)
             anchor = nil
@@ -12434,14 +12847,21 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             if keepSelection, let selection = selectionForSaving() {
                 fades = bt_fades_fitted(fades, selection.upperBound - selection.lowerBound)
             }
-        } else if !dragging && dragRequested {
-            discardPreparedFile()
+        } else if !dragging && dragLeftApp {
+            // A click lets go of the selection. A drag that had left the app only failed, and is
+            // there to be tried again.
+            keepSelection = hasSelection
             // The reason that there is nothing to drop stays to be read.
-            if !dragFailed { controller?.setNotice(nil) }
+            if dragFailed { failure = controller?.notice }
+            else if dragRequested { failure = tr("The file was not ready yet. Drag it again.") }
+            discardPreparedFile()
         }
         mouseDownEvent = nil
         updateWaveformCursor()
-        if !dragging { endGesture(keepingSelection: keepSelection) }
+        if !dragging {
+            endGesture(keepingSelection: keepSelection)
+            if let failure { controller?.setNotice(failure) }
+        }
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -12552,6 +12972,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         let exportedURLs = accepted ? readyFiles : []
         let saved = accepted ? exportDescription(exportedURLs) : nil
         if accepted {
+            controller?.noteExported()
             announceDraggedFiles(exportedURLs)
             readyFiles.removeAll()
             if let pendingDragMarker {
@@ -12559,7 +12980,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             }
             pendingDragMarker = nil
         } else { discardPreparedFile() }
-        endGesture()
+        // A drop that is refused or canceled leaves the selection for another try.
+        endGesture(keepingSelection: !accepted && hasSelection)
         if let saved { controller?.setNotice(tr("Saved {files}", ["files": saved])) }
     }
 
@@ -13091,7 +13513,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         guard showsOverlay else { return }
         let rowH = laneBoxes.first?.rowHeight ?? 0
         guard rowH >= RowStackLayout.labelledRowHeight else { return }
-        let font = NSFont.monospacedSystemFont(ofSize: 8, weight: .regular)
+        let font = NSFont.monospacedSystemFont(ofSize: RowStackLayout.labelSize(rowHeight: rowH), weight: .regular)
         let labelColor = look.rowLabel.nsColor
         var drawnLaneLetters = Set<Int>()
         for (index, row) in displayedRows.enumerated() {
@@ -13105,21 +13527,21 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                         let letter = NSAttributedString(string: captureLaneLetter(row.lane),
                                                         attributes: [.font: font, .foregroundColor: letterColor])
                         let sz = letter.size()
-                        letter.draw(at: NSPoint(x: bounds.minX + 2, y: rect.midY - sz.height / 2))
+                        letter.draw(at: NSPoint(x: bounds.minX + 1, y: rect.midY - sz.height / 2))
                     }
                     if hasStackedLane, let ch = row.shortLabel, !row.identity.isWhole {
                         let chAttr = NSAttributedString(string: ch, attributes: [.font: font, .foregroundColor: labelColor])
                         let sz = chAttr.size()
-                        chAttr.draw(at: NSPoint(x: bounds.minX + 14, y: rect.midY - sz.height / 2))
+                        chAttr.draw(at: NSPoint(x: bounds.minX + 1 + RowStackLayout.letterColumn, y: rect.midY - sz.height / 2))
                     }
                 } else if let ch = row.shortLabel {
                     let color = row.identity.isWhole ? letterColor : labelColor
                     let chAttr = NSAttributedString(string: ch, attributes: [.font: font, .foregroundColor: color])
                     let sz = chAttr.size()
-                    chAttr.draw(at: NSPoint(x: bounds.minX + 2, y: rect.midY - sz.height / 2))
+                    chAttr.draw(at: NSPoint(x: bounds.minX + 1, y: rect.midY - sz.height / 2))
                 }
             } else if let short = row.shortLabel {
-                // 1-2 non-stacked sources (2 lanes A/B, or single stereo L/R): draw subtle 8pt mono left-aligned.
+                // 1-2 non-stacked sources (2 lanes A/B, or single stereo L/R): draw subtle mono left-aligned.
                 let color = hasProblem ? WaveformTheme.statusUnavailable : labelColor
                 let attr = NSAttributedString(string: short, attributes: [.font: font, .foregroundColor: color])
                 let sz = attr.size()

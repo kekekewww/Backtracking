@@ -20,21 +20,50 @@ pub(crate) enum Mode {
     Manual,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Policy {
     pub(crate) mode: Mode,
+    /// The version the user was asked about and put off.
     pub(crate) skipped: Option<String>,
+    /// The version that could not be installed. It is not tried again at each start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failed: Option<String>,
 }
 
 impl Policy {
-    pub(crate) fn allows_prompt(&self, version: &Version) -> bool {
-        self.mode == Mode::Ask
-            && self
-                .skipped
-                .as_deref()
-                .and_then(|value| Version::parse(value).ok())
-                .is_none_or(|skipped| &skipped < version)
+    /// A mode the user chose. It forgets the versions that were passed over.
+    pub(crate) fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
     }
+
+    /// Whether a start of the app leaves `version` alone.
+    pub(crate) fn passes_over(&self, version: &Version) -> bool {
+        [&self.skipped, &self.failed]
+            .into_iter()
+            .flatten()
+            .filter_map(|passed| Version::parse(passed).ok())
+            .any(|passed| &passed >= version)
+    }
+
+    /// Keeps what the user said when asked about `version`.
+    pub(crate) fn answered(&mut self, answer: Answer, version: &Version) {
+        if let Some(mode) = answer.mode {
+            *self = Self::new(mode);
+        } else if !answer.install {
+            self.skipped = Some(version.to_string());
+        }
+    }
+}
+
+/// What the user said to an update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Answer {
+    pub(crate) install: bool,
+    /// How to deal with updates from now on; `None` leaves that as it is.
+    pub(crate) mode: Option<Mode>,
 }
 
 #[derive(Deserialize)]
@@ -67,7 +96,7 @@ impl Release {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub(crate) version: String,
@@ -191,15 +220,63 @@ mod tests {
     }
 
     #[test]
-    fn skipping_once_only_suppresses_that_version_or_older() {
-        let mut policy = Policy {
-            mode: Mode::Ask,
+    fn a_start_passes_over_the_version_put_off_or_failed_and_older_ones() {
+        let (older, version, newer) = (
+            Version::new(0, 1, 9),
+            Version::new(0, 2, 0),
+            Version::new(0, 2, 1),
+        );
+        let put_off = Policy {
             skipped: Some("0.2.0".into()),
+            ..Policy::default()
         };
-        assert!(!policy.allows_prompt(&Version::new(0, 2, 0)));
-        assert!(policy.allows_prompt(&Version::new(0, 2, 1)));
-        policy.mode = Mode::Manual;
-        assert!(!policy.allows_prompt(&Version::new(0, 2, 1)));
+        let failed = Policy {
+            failed: Some("0.2.0".into()),
+            ..Policy::new(Mode::Automatic)
+        };
+        for policy in [put_off, failed] {
+            assert!(policy.passes_over(&older));
+            assert!(policy.passes_over(&version));
+            assert!(!policy.passes_over(&newer));
+        }
+        assert!(!Policy::default().passes_over(&older));
+    }
+
+    #[test]
+    fn an_answer_changes_the_mode_only_when_it_says_so() {
+        let version = Version::new(0, 2, 0);
+        let after = |answer| {
+            let mut policy = Policy::default();
+            policy.answered(answer, &version);
+            policy
+        };
+        let once = Answer {
+            install: true,
+            mode: None,
+        };
+        assert_eq!(after(once), Policy::default());
+        let later = Answer {
+            install: false,
+            mode: None,
+        };
+        assert_eq!(after(later).mode, Mode::Ask);
+        assert!(after(later).passes_over(&version));
+        let always = Answer {
+            install: true,
+            mode: Some(Mode::Automatic),
+        };
+        assert_eq!(after(always), Policy::new(Mode::Automatic));
+    }
+
+    /// Version 0.2.2 wrote no `failed`, and reads a file that has one.
+    #[test]
+    fn the_policy_file_of_an_older_version_is_read_and_stays_readable() {
+        let old: Policy = serde_json::from_str(r#"{"mode":"automatic","skipped":null}"#).unwrap();
+        assert_eq!(old, Policy::new(Mode::Automatic));
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"mode":"automatic","skipped":null}"#
+        );
     }
 
     #[test]
