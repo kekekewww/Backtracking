@@ -4014,12 +4014,16 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     /// For a while after a clear, the status line, the menu and the key bring the audio back,
     /// before what was recorded since.
     static func verifyUndoClear() throws {
+        // A source without a problem, which the status line would tell first. It is never started,
+        // so that the only audio is what this pushes.
+        SystemAudioTap.verifySystemFormat = "2.0:all"
+        defer { SystemAudioTap.verifySystemFormat = nil }
         let controller = BacktrackingController()
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-undo-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
         controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
-        let lanes = [CaptureLane(source: .addon(addonID: "verify.undo", sourceID: "a"), route: .merged)]
+        let lanes = [CaptureLane(source: .system, route: .merged)]
         let tap = try SystemAudioTap(history: 10, lanes: lanes)
         controller.captureLanes = lanes
         controller.tap = tap
