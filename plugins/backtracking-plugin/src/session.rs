@@ -3115,12 +3115,16 @@ mod tests {
             assert!(woken(), "{name} left the capture thread waiting");
         }
 
-        // What the audio callback calls only stores atomics.
-        session.set_host_tempo(Some(120.0));
-        let _ = session.continuous_processing_requested();
-        let started = Instant::now();
-        thread::park_timeout(Duration::from_millis(150));
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        // What the audio callback calls only stores atomics. A wait can also end early for no
+        // reason, so one of a few has to last.
+        let lasted = (0..5).any(|_| {
+            session.set_host_tempo(Some(120.0));
+            let _ = session.continuous_processing_requested();
+            let started = Instant::now();
+            thread::park_timeout(Duration::from_millis(150));
+            started.elapsed() >= Duration::from_millis(100)
+        });
+        assert!(lasted);
     }
 
     #[test]
