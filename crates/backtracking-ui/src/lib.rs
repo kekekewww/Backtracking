@@ -6,6 +6,7 @@
 //! The crate depends on egui and `backtracking-core` only, except on Windows, where it also
 //! calls the system for its fonts and its language.
 
+mod first_steps;
 mod form;
 mod options;
 mod selection;
@@ -19,6 +20,7 @@ mod timeline;
 mod toolbar;
 mod trace;
 
+pub use first_steps::{EXPORTED_FILE, next_step, paint_empty_text, waiting_text};
 pub use form::{
     OPTIONS_CONTROL_OUTLINE, OPTIONS_CONTROL_WIDTH, OPTIONS_LABEL_TEXT, OPTIONS_LABEL_WIDTH,
     OPTIONS_MENU_ROW_GAP, OPTIONS_NAVIGATION_ROW, OPTIONS_NAVIGATION_WIDTH, OPTIONS_NOTE_TEXT,

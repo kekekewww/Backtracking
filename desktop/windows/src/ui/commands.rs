@@ -347,6 +347,7 @@ impl Recorder {
 
     /// As a finished drag does: freeze the audio, then keep the range.
     fn select_frames(&mut self, range: Range<u64>) {
+        self.message.clear();
         self.begin_editing();
         self.last_interaction = Instant::now();
         let flags = self.flag_update(
@@ -1091,6 +1092,51 @@ mod tests {
             selected(&mut recorder, back(100.0, 50.0)),
             Err(codes::NO_AUDIO)
         );
+    }
+
+    #[test]
+    fn the_window_tells_how_to_export_until_that_was_done_once() {
+        let mut recorder = recorder();
+        assert_eq!(recorder.empty_text(), "No captured audio");
+        hold(&recorder, 5);
+        // Nothing was drawn yet, so there is nothing to select.
+        assert_eq!(recorder.next_step(), None);
+        recorder.history_frames = 0..5 * u64::from(RATE);
+        assert_eq!(
+            recorder.next_step().as_deref(),
+            Some("Hold Ctrl and drag to select, then drag the selection into your DAW.")
+        );
+
+        // A selection says what it is for, with the key that plays it.
+        let back = Action::SelectBack { from: 2.0, to: 0.0 };
+        assert_eq!(selected(&mut recorder, back), Ok([3, 5]));
+        assert_eq!(
+            recorder.next_step().as_deref(),
+            Some("Drag it into your DAW, or press Space to hear it.")
+        );
+        recorder.gesture = Some(super::super::Gesture::Export { preparing: false });
+        assert_eq!(recorder.next_step(), None);
+        recorder.gesture = None;
+
+        recorder.note_exported();
+        assert_eq!(recorder.next_step(), None);
+        recorder.cancel_selection();
+        assert_eq!(recorder.next_step(), None);
+    }
+
+    #[test]
+    fn a_file_released_too_early_is_told_and_another_failure_stays_to_be_read() {
+        let mut recorder = recorder();
+        let not_ready = "The file was not ready yet. Drag it again.";
+        // Back over the window, the user took the drag back.
+        for (outside, after) in [(true, not_ready), (false, "")] {
+            recorder.message = super::super::preparing_wav().into();
+            recorder.end_undropped_drag(outside);
+            assert_eq!(recorder.message, after);
+        }
+        recorder.message = "Could not prepare the WAV: disk full".into();
+        recorder.end_undropped_drag(true);
+        assert_eq!(recorder.message, "Could not prepare the WAV: disk full");
     }
 
     #[test]

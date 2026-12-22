@@ -159,6 +159,7 @@
 "Saving snapshot…" = "正在儲存快照…";
 "Preparing the WAV stopped unexpectedly." = "準備 WAV 時意外中斷。";
 "Could not start dragging the file: {error}" = "無法開始拖曳檔案：{error}";
+"The file was not ready yet. Drag it again." = "檔案還沒準備好，請再拖曳一次。";
 "{label} is on show and is what you drag out" = "目前顯示{label}，拖出的也是它";
 "Show {label}" = "顯示{label}";
 "Channel {number} of {count}: {label}" = "第 {number} 聲道（共 {count} 個）：{label}";
@@ -500,6 +501,12 @@
 "1 minute" = "1 分鐘";
 "{count} minutes" = "{count} 分鐘";
 "Same as the system" = "與系統相同";
+
+/* The first steps */
+"Play something. Backtracking keeps the latest {time}." = "播放任何聲音，Backtracking 會保留最近 {time}。";
+"Hold {key} and drag to select, then drag the selection into your DAW." = "按住 {key} 並拖曳可框選，再把選區拖到 DAW。";
+"Drag it into your DAW, or press {key} to hear it." = "拖到 DAW 即可匯出，按 {key} 可試聽。";
+"Drag it into your DAW." = "拖到 DAW 即可匯出。";
 
 /* The plug-in */
 "Saving has stopped" = "儲存已中斷";

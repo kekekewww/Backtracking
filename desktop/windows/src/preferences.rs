@@ -258,6 +258,7 @@ pub(crate) enum Key {
     WaveformGradient,
     Language,
     TrayExplained,
+    Exported,
 }
 
 impl Key {
@@ -317,6 +318,8 @@ impl Key {
             Self::Language => LanguageChoice::FILE,
             // 1 once the window was hidden and the user was told where to find it.
             Self::TrayExplained => "tray-icon-explained",
+            // 1 once the user took audio out; the plug-in reads and writes it too.
+            Self::Exported => backtracking_ui::EXPORTED_FILE,
         }
     }
 }
@@ -369,6 +372,7 @@ pub(crate) struct Settings {
     pub(crate) language: LanguageChoice,
     /// Whether the user was told that the window hides to its icon in the notification area.
     pub(crate) tray_explained: bool,
+    pub(crate) exported: bool,
 }
 
 impl Default for Settings {
@@ -422,6 +426,7 @@ impl Default for Settings {
             waveform_gradient: None,
             language: LanguageChoice::default(),
             tray_explained: false,
+            exported: false,
         }
     }
 }
@@ -567,6 +572,7 @@ impl Preferences {
         }
         settings.language = self.language();
         settings.tray_explained = self.read_number::<u8>(Key::TrayExplained) == Some(1);
+        settings.exported = self.read_number::<u8>(Key::Exported) == Some(1);
         settings.show_title = self.read_number::<u8>(Key::ShowTitle) != Some(0);
         settings.show_meters = self.read_number::<u8>(Key::ShowMeters) != Some(0);
         settings.waveform_border_color = self

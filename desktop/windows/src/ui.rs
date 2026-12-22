@@ -41,12 +41,13 @@ use backtracking_ui::{
     TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS, WAV_SAMPLE_RATES, accent_color,
     add_system_font_fallbacks, auto_resume_label, cleanup_age_label, configure_options_menu,
     configure_options_style, dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range,
-    flag_handle_at, history_label, icon_button, meter_number, muted_accent, options_choice,
-    options_control_right, options_control_width, options_field, options_group_heading,
-    options_heading_text, options_list, options_menu_height, options_navigation_item, options_note,
-    options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines, paint_playhead,
-    paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
-    status_led, status_line, trace_bin, wav_format_label, waveform_press, wide_export_label,
+    flag_handle_at, history_label, icon_button, meter_number, muted_accent, next_step,
+    options_choice, options_control_right, options_control_width, options_field,
+    options_group_heading, options_heading_text, options_list, options_menu_height,
+    options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
+    paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
+    paint_waveform_trace, remeasure_options_menu, short_history_note, status_led, status_line,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wide_export_label,
 };
 use eframe::egui::{
     self, Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Vec2,
@@ -489,6 +490,8 @@ struct Recorder {
     tray_available: bool,
     /// The user was told where the window goes when it hides.
     tray_explained: bool,
+    /// The user has taken audio out before, so the status line need not tell how.
+    has_exported: bool,
     next_tray_attach: Instant,
     launch_at_login: bool,
     quitting: bool,
@@ -2742,6 +2745,7 @@ impl Recorder {
             uses_tray: true,
             tray_available: false,
             tray_explained: settings.tray_explained,
+            has_exported: settings.exported,
             next_tray_attach: Instant::now(),
             launch_at_login: false,
             quitting: false,
@@ -3494,6 +3498,7 @@ impl Recorder {
         let Some(selection) = self.selection.clone() else {
             return;
         };
+        self.message.clear();
         let Some(edit) = self.editing.as_ref() else {
             self.message = if self.edit_request.is_some() {
                 preparing_selection()
@@ -4550,10 +4555,19 @@ impl Recorder {
                 Some(addon) => Language::current().by_addon(&selection, addon),
                 None => selection,
             };
-            if paused {
+            let selection = if paused {
                 tr_with("{selection} / Paused", &[("selection", &selection)])
             } else {
                 selection
+            };
+            let more = if self.message.is_empty() {
+                self.next_step().filter(|_| selecting)
+            } else {
+                Some(self.message.clone())
+            };
+            match more {
+                Some(more) => format!("{selection} · {more}"),
+                None => selection,
             }
         } else {
             // A lane's problem stays in view, before the last message, until it is solved.
@@ -4571,12 +4585,32 @@ impl Recorder {
             let message = match problem {
                 Some(problem) if message.is_empty() => problem,
                 Some(problem) => format!("{problem} · {message}"),
+                None if message.is_empty() => self.next_step().unwrap_or_default(),
                 None => message.to_owned(),
             };
             idle_status(
                 paused.then(|| paused_status(self.auto_resume_remaining())),
                 &message,
             )
+        }
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    fn next_step(&self) -> Option<String> {
+        if self.has_exported || self.gesture.is_some() || self.history_frames.is_empty() {
+            return None;
+        }
+        let play =
+            hotkeys_page::shortcut_label(Language::current(), &self.hotkeys, Action::ToggleCapture);
+        Some(next_step(self.selection.is_some(), play.as_deref()))
+    }
+
+    /// The user took audio out: a file was dropped somewhere, or a snapshot was saved.
+    fn note_exported(&mut self) {
+        if !self.has_exported {
+            self.has_exported = true;
+            self.save_preference(Key::Exported, "1");
         }
     }
 
@@ -6778,6 +6812,9 @@ impl Recorder {
                 Err(_) => tr("Saving the snapshot stopped unexpectedly.").into(),
             };
             self.say_of_snapshot(tag.is_none(), message);
+            if tag.is_none() && saved.is_some() {
+                self.note_exported();
+            }
             if let Some(tag) = tag {
                 let outcome = saved.ok_or_else(|| self.message.clone());
                 self.finish_control_save(tag, outcome);
@@ -6939,6 +6976,8 @@ impl Recorder {
                         .any(|control| control.contains(*point))
             })
         {
+            // What was said before has been read by now.
+            self.message.clear();
             let audio = self.audio_rect(rect);
             let resize = self.flag_endpoints(audio, position);
             if let Some(end) = alt_press.then(|| self.fade_flag(audio, position)).flatten() {
@@ -7062,6 +7101,13 @@ impl Recorder {
             Some(Gesture::Export { .. }) => file_drag::primary_button_down(),
             _ => down,
         };
+        let hwnd = frame
+            .window_handle()
+            .ok()
+            .and_then(|window| match window.as_raw() {
+                RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as _)),
+                _ => None,
+            });
         if !held && let Some(gesture) = self.gesture.take() {
             self.edge_scroll = None;
             let keep_selection = match gesture {
@@ -7099,9 +7145,12 @@ impl Recorder {
                     }
                     true
                 }
-                Gesture::Export { .. } => {
-                    self.invalidate_export();
-                    false
+                Gesture::Export { preparing } => {
+                    let outside = hwnd.is_some_and(file_drag::cursor_outside_app);
+                    self.end_undropped_drag(preparing && outside);
+                    // A click lets go of the selection. A drag that had left the window only
+                    // failed, and is there to be tried again.
+                    preparing && self.selection.is_some()
                 }
             };
             self.finish_waveform_gesture(keep_selection);
@@ -7111,18 +7160,13 @@ impl Recorder {
         let Some(Gesture::Export { preparing }) = self.gesture else {
             return;
         };
-        let Ok(window) = frame.window_handle() else {
+        let Some(hwnd) = hwnd.filter(|&hwnd| file_drag::cursor_outside_app(hwnd)) else {
             return;
         };
-        let RawWindowHandle::Win32(handle) = window.as_raw() else {
-            return;
-        };
-        let hwnd = HWND(handle.hwnd.get() as _);
-        if !file_drag::cursor_outside_app(hwnd) {
-            return;
-        }
         if let Some(mut file) = self.exported.take() {
             self.gesture = None;
+            // A drop that is refused or canceled leaves the selection for another try.
+            let selected = self.selection.is_some();
             let result = file_drag::drag_files(hwnd, &file.paths);
             self.invalidate_export();
             match result {
@@ -7133,11 +7177,12 @@ impl Recorder {
                         self.apply_flags(flags);
                     }
                     self.message = file.saved_message(Language::current(), false);
+                    self.note_exported();
                     self.finish_waveform_gesture(false);
                 }
-                Ok(false) => self.finish_waveform_gesture(false),
+                Ok(false) => self.finish_waveform_gesture(selected),
                 Err(error) => {
-                    self.finish_waveform_gesture(false);
+                    self.finish_waveform_gesture(selected);
                     self.message = tr_with(
                         "Could not start dragging the file: {error}",
                         &[("error", &error)],
@@ -7148,6 +7193,16 @@ impl Recorder {
             self.begin_editing();
             self.gesture = Some(Gesture::Export { preparing: true });
             self.start_export();
+        }
+    }
+
+    /// Drops the file being prepared for a drag whose button was released before the system
+    /// took the drag over, and says so when that happened `outside`, where a drop was meant.
+    fn end_undropped_drag(&mut self, outside: bool) {
+        let preparing = self.message == preparing_wav();
+        self.invalidate_export();
+        if outside && preparing {
+            self.message = tr("The file was not ready yet. Drag it again.").into();
         }
     }
 
@@ -7828,10 +7883,15 @@ impl Recorder {
                 hotkeys_page::shortcut_label(Language::current(), &self.hotkeys, Action::UndoClear)
             })
             .flatten();
-        match undo {
-            Some(key) => tr_with("Cleared. {key} brings it back.", &[("key", &key)]),
-            None => tr("No captured audio").to_owned(),
+        if let Some(key) = undo {
+            return tr_with("Cleared. {key} brings it back.", &[("key", &key)]);
         }
+        if self.controller.is_paused() || self.capture_problem().is_some() {
+            return tr("No captured audio").to_owned();
+        }
+        let asked = f64::from(self.controller.retention().seconds());
+        let kept = self.controller.effective_retention_seconds();
+        waiting_text(kept.filter(|kept| *kept > 0.0).unwrap_or(asked))
     }
 
     fn draw_waveform(&self, ui: &egui::Ui, rect: Rect, preview_hover: bool) {
@@ -7871,22 +7931,11 @@ impl Recorder {
         let audio = self.audio_rect(rect);
         if audio.width() <= 0.0 {
             if !self.waveform_only {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    self.empty_text(),
-                    egui::FontId::proportional(13.0),
-                    Color32::GRAY,
-                );
+                paint_empty_text(&painter, rect, self.empty_text(), 13.0, Color32::GRAY);
             } else if self.capture_problem().is_none() {
                 // Dimmed, and left out when a source problem is already written on the plot.
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    self.empty_text(),
-                    egui::FontId::proportional(12.0),
-                    Color32::from_gray(104),
-                );
+                let color = Color32::from_gray(104);
+                paint_empty_text(&painter, rect, self.empty_text(), 12.0, color);
             }
             return;
         }

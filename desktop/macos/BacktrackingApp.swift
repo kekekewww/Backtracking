@@ -146,6 +146,12 @@ func verifyMacSelectTakesNewestAudio() throws {
 }
 
 @MainActor
+func verifyMacFailedDrag() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifyFailedDrag()
+}
+
+@MainActor
 func verifyMacUndoClear() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifyUndoClear()
@@ -2140,6 +2146,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private lazy var snapshotShortcut = SnapshotShortcut { [weak self] in self?.dispatchSnapshotShortcut() }
     /// The system-wide shortcut asked for a snapshot that is not begun yet.
     private var snapshotAsked = false
+    /// The user has taken audio out before, so the status line need not tell how.
+    private var hasExported = false
     private var hotkeys = RecorderHotkeys()
     private var recordingShortcut: (action: RecorderAction, index: Int)?
     private var hotkeyErrorAction: RecorderAction?
@@ -2280,7 +2288,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private var captureError: String?
     private var editing = false
     private var lastClick = ProcessInfo.processInfo.systemUptime
-    private var notice: String?
+    fileprivate private(set) var notice: String?
     /// The export flags that the last clear took away, for its undo.
     private var clearedMarker: (range: Range<UInt64>, rows: [RowIdentity])?
 
@@ -2293,6 +2301,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             history = saved
         }
         retainSilence = defaults.bool(forKey: "retainSilence")
+        hasExported = defaults.bool(forKey: "hasExported")
         hotkeys = RecorderHotkeys(data: defaults.data(forKey: "recorderHotkeys"))
         snapshotShortcut.bindings = hotkeys[.globalSnapshot]
         // The old idleSeconds key stored 0 for manual mode.
@@ -2647,6 +2656,41 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         guard let crossed = view.selectedRowsForExport ?? (view.hasSelection ? view.verifyRememberedRows : nil),
               crossed.count == 6 else {
             throw CaptureError("A new selection across rows took \(view.selectedRowsForExport ?? []) rows")
+        }
+    }
+
+    /// A click on the waveform lets go of the selection. A drag that left the app and failed keeps
+    /// it for another try, and the reason stays to be read.
+    static func verifyFailedDrag() throws {
+        let controller = BacktrackingController()
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-drag-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let view = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 120))
+        view.controller = controller
+        controller.waveform = view
+        defer { controller.waveform = nil }
+        // Never shown, and far from any window that is: every point near it is outside the app.
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 120),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.verifyShow(rows: WaveformRow.layout(widths: [2], labels: [[]], stereo: false), laneWidths: [2], frames: 0..<48_000)
+        view.applyProgrammaticSelection(12_000..<36_000)
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let press = NSPoint(x: 300, y: 60), outside = NSPoint(x: 700, y: 60)
+        view.mouseDown(with: mouse(.leftMouseDown, press))
+        view.mouseDragged(with: mouse(.leftMouseDragged, outside))
+        view.mouseUp(with: mouse(.leftMouseUp, outside))
+        let kept = view.selectionForSaving(), reason = controller.notice
+        view.mouseDown(with: mouse(.leftMouseDown, press))
+        view.mouseUp(with: mouse(.leftMouseUp, press))
+        guard kept == 12_000..<36_000, reason == tr("No audio captured yet."), !view.hasSelection else {
+            throw CaptureError("A failed drag left \(String(describing: kept)) selected and said \(reason ?? "nothing"); after a click \(String(describing: view.selectionForSaving()))")
         }
     }
 
@@ -8429,9 +8473,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             if let by = selectionByAddon {
                 selection = tr("{what} · by {addon}", ["what": selection, "addon": by])
             }
-            line = paused ? tr("{selection} / Paused", ["selection": selection]) : selection
+            if paused { selection = tr("{selection} / Paused", ["selection": selection]) }
+            line = [selection, nextStep()].compactMap { $0 }.joined(separator: " · ")
         } else {
-            line = [state == .paused ? stateText : nil, cleared.isEmpty ? nil : cleared]
+            line = [state == .paused ? stateText : nil, cleared.isEmpty ? nextStep() : cleared]
                 .compactMap { $0 }.joined(separator: " · ")
         }
         if statusLabel.stringValue != line {
@@ -8458,7 +8503,28 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         if waveformOnly, canUndoClear, let key = hotkeys[.undoClear].first {
             return tr("Cleared. {key} brings it back.", ["key": key.title])
         }
-        return tr("No captured audio")
+        guard let tap, !paused, captureError == nil, tap.sourceMessage == nil else { return tr("No captured audio") }
+        // Wide sources leave room for less than the setting asks for.
+        let kept = min(history, UInt32(max(1, tap.retainedSeconds)))
+        return tr("Play something. Backtracking keeps the latest {time}.", ["time": TimeText.duration(kept)])
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    private func nextStep() -> String? {
+        guard !hasExported, !editing, let waveform, waveform.showsAudio else { return nil }
+        guard waveform.hasSelection else {
+            return tr("Hold {key} and drag to select, then drag the selection into your DAW.", ["key": "Option"])
+        }
+        guard let play = hotkeys[.toggleCapture].first else { return tr("Drag it into your DAW.") }
+        return tr("Drag it into your DAW, or press {key} to hear it.", ["key": play.title])
+    }
+
+    /// The user took audio out: a file was dropped somewhere, or a snapshot was saved.
+    func noteExported() {
+        guard !hasExported else { return }
+        hasExported = true
+        defaults.set(true, forKey: "hasExported")
     }
 
     /// The user moved or dropped the selection, so the status line stops naming the add-on.
@@ -8601,6 +8667,8 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                         if let controlCall {
                             status = tr("{what} · by {addon}", ["what": status, "addon": controlCall.addon_name])
                             self?.replyControlSave(call: controlCall, folder: directory, urls: urls, lanes: written.lanes)
+                        } else {
+                            self?.noteExported()
                         }
                         self?.setNotice(status)
                     }
@@ -11176,6 +11244,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
     private var dragRequested = false
     /// The drag has nothing to drop, and the window says why.
     private var dragFailed = false
+    /// The drag under way has been outside the app, so it is no click.
+    private var dragLeftApp = false
     private var pendingDragWrite: DispatchWorkItem?
     private var dragging = false
     private var readyFiles: [URL] = []
@@ -11665,14 +11735,23 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
 
     private func drawEmptyHint() {
         guard visibleFrames.isEmpty, showsOverlay || compactStatus?.problem == nil else { return }
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
         let text = NSAttributedString(string: emptyText, attributes: [
             .font: NSFont.systemFont(ofSize: showsOverlay ? 13 : 12),
-            .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1)
+            .foregroundColor: showsOverlay ? NSColor.gray : NSColor(white: 104 / 255, alpha: 1),
+            .paragraphStyle: style
         ])
-        let size = text.size()
-        guard size.width < audioRect.width, size.height < audioRect.height else { return }
-        text.draw(at: NSPoint(x: audioRect.midX - size.width / 2, y: audioRect.midY - size.height / 2))
+        // On as many lines as it takes and there is room for.
+        let room = audioRect.insetBy(dx: 8, dy: 0)
+        guard room.width > 0 else { return }
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        let height = min(room.height, ceil(text.boundingRect(with: room.size, options: options).height))
+        text.draw(with: NSRect(x: room.minX, y: room.midY - height / 2, width: room.width, height: height), options: options)
     }
+
+    /// There is something on screen to select from.
+    var showsAudio: Bool { !visibleFrames.isEmpty }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -12486,6 +12565,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             needsDisplay = true
         } else {
             mouseDownEvent = event
+            dragLeftApp = false
             dragRow = rowIdentity(at: position)
             updateWaveformCursor()
         }
@@ -12549,6 +12629,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
                 return
             }
             if !dragRequested && hypot(current.x - start.x, current.y - start.y) >= 4 {
+                dragLeftApp = true
                 controller?.beginEditing()
                 prepareDrag()
             }
@@ -12578,6 +12659,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         }
         guard anchor != nil || mouseDownEvent != nil else { return }
         var keepSelection = false
+        var failure: String?
         if anchor != nil {
             mouseDragged(with: event)
             anchor = nil
@@ -12588,14 +12670,21 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             if keepSelection, let selection = selectionForSaving() {
                 fades = bt_fades_fitted(fades, selection.upperBound - selection.lowerBound)
             }
-        } else if !dragging && dragRequested {
-            discardPreparedFile()
+        } else if !dragging && dragLeftApp {
+            // A click lets go of the selection. A drag that had left the app only failed, and is
+            // there to be tried again.
+            keepSelection = hasSelection
             // The reason that there is nothing to drop stays to be read.
-            if !dragFailed { controller?.setNotice(nil) }
+            if dragFailed { failure = controller?.notice }
+            else if dragRequested { failure = tr("The file was not ready yet. Drag it again.") }
+            discardPreparedFile()
         }
         mouseDownEvent = nil
         updateWaveformCursor()
-        if !dragging { endGesture(keepingSelection: keepSelection) }
+        if !dragging {
+            endGesture(keepingSelection: keepSelection)
+            if let failure { controller?.setNotice(failure) }
+        }
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -12706,6 +12795,7 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         let exportedURLs = accepted ? readyFiles : []
         let saved = accepted ? exportDescription(exportedURLs) : nil
         if accepted {
+            controller?.noteExported()
             announceDraggedFiles(exportedURLs)
             readyFiles.removeAll()
             if let pendingDragMarker {
@@ -12713,7 +12803,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             }
             pendingDragMarker = nil
         } else { discardPreparedFile() }
-        endGesture()
+        // A drop that is refused or canceled leaves the selection for another try.
+        endGesture(keepingSelection: !accepted && hasSelection)
         if let saved { controller?.setNotice(tr("Saved {files}", ["files": saved])) }
     }
 

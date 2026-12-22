@@ -26,12 +26,12 @@ use backtracking_ui::{
     RECORDING_DIM, RECORDING_LIT, SpectrumPalette, TraceStyle, TransportGlyph, WAV_SAMPLE_FORMATS,
     WAV_SAMPLE_RATES, accent_color, auto_resume_label, cleanup_age_label, configure_options_style,
     dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
-    icon_button, meter_number, muted_accent, options_choice, options_control_width, options_field,
-    options_group_heading, options_heading_text, options_list, options_navigation_item,
-    options_note, options_value, paint_colored_waveform_trace, paint_fades, paint_guide_lines,
-    paint_playhead, paint_transport_glyph, paint_waveform_trace, selected_waveform_color,
-    short_history_note, status_led, status_line, trace_bin, wav_format_label, waveform_press,
-    wide_export_label,
+    icon_button, meter_number, muted_accent, next_step, options_choice, options_control_width,
+    options_field, options_group_heading, options_heading_text, options_list,
+    options_navigation_item, options_note, options_value, paint_colored_waveform_trace,
+    paint_empty_text, paint_fades, paint_guide_lines, paint_playhead, paint_transport_glyph,
+    paint_waveform_trace, selected_waveform_color, short_history_note, status_led, status_line,
+    trace_bin, waiting_text, wav_format_label, waveform_press, wide_export_label,
 };
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use nice_plug::context::gui::GuiContext;
@@ -50,6 +50,7 @@ use crate::settings::{
 };
 use crate::surround::{WideLayout, WideRow, WideSave};
 
+mod exported;
 mod keys;
 mod language;
 #[cfg(target_os = "windows")]
@@ -519,6 +520,8 @@ impl Drop for PreparedDrag {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ActiveDrag {
     file: PreparedDrag,
+    /// The files hold a selection, and not everything that was captured.
+    selected: bool,
     session: Arc<Session>,
     active: Arc<AtomicBool>,
     results: Sender<Result<SavedWav, String>>,
@@ -535,8 +538,12 @@ impl ActiveDrag {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for ActiveDrag {
     fn drop(&mut self) {
-        self.session.end_waveform_gesture(false);
-        self.session.cancel_waveform_selection();
+        // A drop that was refused or canceled leaves the selection for another try.
+        let keep_selection = self.selected && !self.file.accepted;
+        self.session.end_waveform_gesture(keep_selection);
+        if !keep_selection {
+            self.session.cancel_waveform_selection();
+        }
         self.active.store(false, Ordering::Release);
     }
 }
@@ -717,6 +724,7 @@ impl NiceEguiApp for CaptureUi {
         }
         context.set_fonts(editor_fonts());
         language::load();
+        exported::load();
         // Deleting is permanent, so a pass waits a while after the editor opens.
         self.output_cleanup.restart(Instant::now());
         Ok(())
@@ -733,6 +741,7 @@ impl NiceEguiApp for CaptureUi {
                     let marker = self.markers.issue(range);
                     let wav = SavedWav { paths, marker };
                     self.markers.accept(wav.marker.clone());
+                    exported::note();
                     snapshot_saved(&wav)
                 }
                 Err(error) => snapshot_not_saved(&error),
@@ -745,6 +754,7 @@ impl NiceEguiApp for CaptureUi {
                 Ok(Ok(wav)) => {
                     let description = wav.description();
                     self.markers.accept(wav.marker);
+                    exported::note();
                     self.reset_selection_preview();
                     self.message = tr_with("Saved {files}", &[("files", &description)]);
                     self.drag_results = None;
@@ -1688,10 +1698,13 @@ impl CaptureUi {
 
     /// The line under the waveform.
     fn status_text(&self) -> String {
-        let message = if self.message.is_empty() && self.session.can_undo_clear() {
+        let next_step = self.next_step();
+        let message = if !self.message.is_empty() {
+            &self.message
+        } else if self.session.can_undo_clear() {
             tr("Capture cleared.")
         } else {
-            &self.message
+            next_step.as_deref().unwrap_or_default()
         };
         match self.session.dropped_frames() {
             0 => message.to_owned(),
@@ -1704,6 +1717,21 @@ impl CaptureUi {
                 }
             }
         }
+    }
+
+    /// How to select and export, for somebody who has not taken audio out yet and has some to
+    /// take. Nothing during a drag, which shows that it is known.
+    fn next_step(&self) -> Option<String> {
+        if exported::done() || self.gesture.is_some() || self.seconds <= 0.0 {
+            return None;
+        }
+        let selected = self.selection.is_some();
+        let step = next_step(selected, Some("Space"));
+        Some(if selected {
+            format!("{} · {step}", tr("Selection"))
+        } else {
+            step
+        })
     }
 
     fn reset_selection_preview(&mut self) {
@@ -2006,7 +2034,21 @@ impl CaptureUi {
             );
         }
         let audio_rect = self.audio_rect(rect, seconds);
-        let width = audio_rect.width();
+        if audio_rect.width() <= 0.0 {
+            let kept = self.timeline.retention_seconds;
+            let text = if self.session.is_paused() {
+                tr("No captured audio").to_owned()
+            } else {
+                waiting_text(if kept > 0.0 { kept } else { f64::from(seconds) })
+            };
+            let (size, color) = if waveform_only {
+                (12.0, Color32::from_gray(104))
+            } else {
+                (13.0, Color32::GRAY)
+            };
+            paint_empty_text(&painter, inner, text, size, color);
+            return;
+        }
         let policy = self.display_policy(audio_rect);
 
         let explicit_range = match &self.gesture {
@@ -2037,12 +2079,12 @@ impl CaptureUi {
             _ => Fades::NONE,
         };
         let color = accent_color(settings.accent);
-        if hover_preview && width > 0.0 {
+        if hover_preview {
             painter.rect_filled(audio_rect, 2.0, muted_accent(color));
         }
 
         let selected_color = selected_waveform_color(color, SELECTION_CONTRAST);
-        if width > 0.0 && opacity > 0 {
+        if opacity > 0 {
             self.draw_reference_lines(&painter, audio_rect, settings, opacity);
         }
         let selection_clip = explicit_range.as_ref().and_then(|range|
@@ -2079,30 +2121,25 @@ impl CaptureUi {
                         Stroke::new(policy.seconds_stroke, CENTER_LINE),
                     );
                 }
-                if width <= 0.0 {
-                    continue;
-                }
                 self.paint_row(&painter, &trace, peaks, middle, extent, self.color_row(row));
             }
         }
-        if width > 0.0 {
-            for (flags, muted) in [
-                (self.markers.range(), explicit_range.is_some()),
-                (explicit_range.as_ref(), false),
-            ] {
-                if let Some(flags) = flags {
-                    for (boundary, direction) in [(flags.start, 1.0), (flags.end, -1.0)] {
-                        if let Some(fraction) =
-                            waveform::flag_fraction(boundary, self.peak_frames.clone())
-                        {
-                            paint_flag(&painter, audio_rect, fraction as f32, direction, muted);
-                        }
+        for (flags, muted) in [
+            (self.markers.range(), explicit_range.is_some()),
+            (explicit_range.as_ref(), false),
+        ] {
+            if let Some(flags) = flags {
+                for (boundary, direction) in [(flags.start, 1.0), (flags.end, -1.0)] {
+                    if let Some(fraction) =
+                        waveform::flag_fraction(boundary, self.peak_frames.clone())
+                    {
+                        paint_flag(&painter, audio_rect, fraction as f32, direction, muted);
                     }
                 }
             }
-            if let Some(frame) = self.playhead() {
-                paint_playhead(&painter, audio_rect, &self.peak_frames, frame, PLAYHEAD_COLOR);
-            }
+        }
+        if let Some(frame) = self.playhead() {
+            paint_playhead(&painter, audio_rect, &self.peak_frames, frame, PLAYHEAD_COLOR);
         }
         if !waveform_only && let Some(Gesture::Fade { end, .. }) = &self.gesture {
             let rate = f64::from(self.timeline.sample_rate.max(1));
@@ -2258,9 +2295,6 @@ impl CaptureUi {
                             Color32::from_gray(180),
                         );
                     }
-                }
-                if audio.width() <= 0.0 {
-                    continue;
                 }
                 // Rows just scrolled into view wait for their peaks.
                 if let Some(peaks) = self
@@ -2578,6 +2612,8 @@ impl CaptureUi {
             })
         {
             self.discard_drag_preparation();
+            // What was said before has been read by now.
+            self.message.clear();
             self.next_refresh = Instant::now();
             self.refresh_waveform(self.session.is_paused(), settings.waveform_layout);
             let audio_rect = self.audio_rect(rect, settings.retention.seconds() as f32);
@@ -2670,11 +2706,9 @@ impl CaptureUi {
                         }
                     }
                 } else if let Some(file) = self.take_prepared_drag() {
+                    // The selection goes once a drop is accepted.
                     self.gesture = None;
-                    self.selection = None;
-                    self.fades = Fades::NONE;
                     self.stop_preview();
-                    self.session.set_snapshot_selection(None);
                     self.message.clear();
                     self.start_native_drag(frame, file, origin);
                 }
@@ -2687,6 +2721,7 @@ impl CaptureUi {
                 return;
             }
             let resized = matches!(gesture, Gesture::ResizeSelection { .. });
+            let outside = pointer_outside_editor(frame);
             if let Gesture::Select { anchor, current } | Gesture::ResizeSelection { fixed: anchor, current } = gesture {
                 let range = anchor.min(current)..anchor.max(current);
                 // A resized selection keeps the ramps at its flags; a new one has none.
@@ -2696,7 +2731,10 @@ impl CaptureUi {
                     self.fades = Fades::NONE;
                 }
                 self.publish_selection();
+            } else if outside || matches!(gesture, Gesture::Drag { preparation_started: true, .. }) {
+                self.end_undropped_drag(outside);
             } else {
+                // A click lets go of the selection.
                 self.clear_selection_preview();
             }
             self.discard_drag_preparation();
@@ -2704,6 +2742,17 @@ impl CaptureUi {
             if self.selection.is_none() {
                 self.session.cancel_waveform_selection();
             }
+        }
+    }
+
+    /// The button of a drag that had left the window was released before the system took the drag
+    /// over. The selection stays for another try. Where a drop was meant, says what went wrong.
+    fn end_undropped_drag(&mut self, outside: bool) {
+        if self.message == tr("Preparing selection…") {
+            self.message.clear();
+        }
+        if outside && self.message.is_empty() {
+            self.message = tr("The file was not ready yet. Drag it again.").into();
         }
     }
 
@@ -2880,6 +2929,7 @@ impl CaptureUi {
                     Ok(wav) => {
                         let saved = snapshot_saved(&wav);
                         self.markers.accept(wav.marker);
+                        exported::note();
                         saved
                     }
                     Err(error) => snapshot_not_saved(&error),
@@ -2894,6 +2944,7 @@ impl CaptureUi {
         self.native_dragging.store(true, Ordering::Release);
         let drag = ActiveDrag {
             file,
+            selected: self.selection.is_some(),
             session: Arc::clone(&self.session),
             active: Arc::clone(&self.native_dragging),
             results,
@@ -2910,6 +2961,7 @@ impl CaptureUi {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn start_native_drag(&mut self, _frame: &Frame, _file: PreparedDrag, _origin: Pos2) {
+        self.clear_selection_preview();
         self.session.end_waveform_gesture(false);
         self.session.cancel_waveform_selection();
     }
@@ -4071,6 +4123,53 @@ mod tests {
         assert!(canceled.paths.iter().all(|path| !path.exists()));
         assert!(accepted.paths.iter().all(|path| path.exists()));
         std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn only_an_accepted_drop_takes_the_selection() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        let keeps_selection = |selected, accepted| {
+            session.begin_waveform_gesture();
+            let active = Arc::new(AtomicBool::new(true));
+            let (results, _receiver) = mpsc::channel();
+            drop(ActiveDrag {
+                file: PreparedDrag {
+                    wav: SavedWav {
+                        paths: Vec::new(),
+                        marker: MarkerHistory::default().issue(0..32),
+                    },
+                    accepted,
+                },
+                selected,
+                session: Arc::clone(&session),
+                active: Arc::clone(&active),
+                results,
+            });
+            assert!(!active.load(Ordering::Acquire));
+            // The audio that the selection was made of is held for as long as it is open.
+            session.editing_pending()
+        };
+        assert!(keeps_selection(true, false));
+        assert!(!keeps_selection(true, true));
+        assert!(!keeps_selection(false, false));
+    }
+
+    #[test]
+    fn a_file_released_too_early_is_told_and_another_failure_stays_to_be_read() {
+        let session = Arc::new(Session::new(crate::settings::SettingsStore::default()));
+        let editor = EguiEditorState::from_size(LogicalSize::new(640.0, 212.0), 1.0);
+        let mut ui = CaptureUi::new(session, editor);
+        let not_ready = "The file was not ready yet. Drag it again.";
+        // Back over the editor, the user took the drag back.
+        for (outside, after) in [(true, not_ready), (false, "")] {
+            ui.message = "Preparing selection…".into();
+            ui.end_undropped_drag(outside);
+            assert_eq!(ui.message, after);
+        }
+        ui.message = "Could not prepare the WAV: disk full".into();
+        ui.end_undropped_drag(true);
+        assert_eq!(ui.message, "Could not prepare the WAV: disk full");
     }
 
     #[test]

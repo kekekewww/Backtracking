@@ -166,13 +166,15 @@ macOS 版在「選項」→ **來源／Sources** 提供 **新增來源／Add sou
 
 在完整介面中，未框選時將游標移到波形上會預覽整段保留音訊。從波形按住左鍵拖出 Backtracking 視窗，成功放到接受 WAV 的位置後，即可匯出這整段音訊。例如保留時間設為 20 秒，錄滿時匯出 20 秒，目前只收錄 7 秒時就匯出 7 秒。完整介面和只顯示波形模式都以波形線條的反相配色標示框選區間，自由框選與 `Shift` 吸附框選皆適用。匯出時使用該區間。
 
+還沒有錄到聲音時，波形區會說明保留多久的音訊。第一次成功拖出檔案或儲存快照之前，狀態列會提示如何框選與匯出。
+
 | 動作 | Windows | macOS | 結果 |
 | --- | --- | --- | --- |
 | 進入框選模式 | 按住 `Ctrl` 自由框選，或 `Shift` 吸附框選 | 按住 `Option` 自由框選，或 `Shift` 吸附框選 | `Ctrl`／`Option` 再加 `Shift` 也可吸附。 |
 | 匯入 DAW | 在波形上按住滑鼠左鍵並拖出 | 在波形上按住滑鼠左鍵並拖出 | 檔案就緒後，拖到 REAPER 時間軸、FL Studio Playlist 或其他接受 WAV 的位置。 |
 | 指定起訖點 | `Ctrl` 或 `Shift` 加左鍵拖曳 | `Option` 或 `Shift` 加左鍵拖曳 | 放開後保留固定素材與選區，背景擷取維持原狀；放開修飾鍵後可拖出選取區。 |
 
-單擊、框選和視窗內的拖曳只會操作波形。要匯出框選片段，請拖出後放到可接受 WAV 的位置，或從「選項」選擇 **儲存快照／Save snapshot**。取消拖曳、拖回原視窗放開或目標拒絕時，不會留下匯出檔。若 WAV 還在準備，請保持按住滑鼠再放開。DAW 拒絕拖放時，可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。
+單擊、框選和視窗內的拖曳只會操作波形。要匯出框選片段，請拖出後放到可接受 WAV 的位置，或從「選項」選擇 **儲存快照／Save snapshot**。取消拖曳、拖回原視窗放開或目標拒絕時，不會留下匯出檔，選區也會保留，可以直接再拖一次。單擊波形則會取消選區。若 WAV 還在準備時就放開滑鼠，狀態列會提示檔案還沒準備好。DAW 拒絕拖放時，可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。
 
 Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並回到即時視野，不寫檔；背景錄音保持原狀，不會解除手動暫停。桌面版的這兩個鍵是預設值，可在[快速鍵](#快速鍵桌面版)變更。
 
@@ -526,13 +528,15 @@ Loudness measurement references. [ITU-R BS.1770](https://www.itu.int/rec/R-REC-B
 
 In the full interface, hover over an unselected waveform to preview all retained audio. Drag from anywhere on the waveform outside Backtracking onto a WAV target to export that range. For example, a full 20-second buffer exports 20 seconds; if only 7 seconds have been captured, the WAV is 7 seconds long. Both display modes invert the waveform-line color inside free or Shift-snapped selections. The selected range is used for export.
 
+While nothing has been captured yet, the waveform area says how much audio is kept. Until you have dragged out a file or saved a snapshot for the first time, the status line tells how to select and export.
+
 | Action | Windows | macOS | Result |
 | --- | --- | --- | --- |
 | Enter selection mode | Hold `Ctrl` for free selection or `Shift` for snapping | Hold `Option` for free selection or `Shift` for snapping | Adding Shift to Ctrl/Option also snaps. |
 | Drop a clip into a DAW | Hold the primary mouse button on the waveform and drag out | Hold the primary mouse button on the waveform and drag out | Once ready, drop the WAV onto the REAPER timeline, FL Studio Playlist, or another WAV drop target. |
 | Choose both ends | Hold `Ctrl` or `Shift` and left-drag | Hold `Option` or `Shift` and left-drag | Release to keep fixed material/selection while capture keeps its state; release modifiers to drag out the range. |
 
-Clicking, selecting, and dragging within the window only affect the waveform. To export a selected clip, drag it out and drop it on a target that accepts WAV files, or choose **Save snapshot** in Options. Canceled or rejected drops, including drops back in the source window, leave no export file. Keep the mouse button held while an export finishes preparing. If the DAW rejects the drop, choose **Save snapshot** in Options and import the WAV from the saved snapshots folder.
+Clicking, selecting, and dragging within the window only affect the waveform. To export a selected clip, drag it out and drop it on a target that accepts WAV files, or choose **Save snapshot** in Options. Canceled or rejected drops, including drops back in the source window, leave no export file, and the selection stays, so you can drag it again. A click on the waveform lets go of the selection. If you release the button while the WAV is still being prepared, the status line says that the file was not ready yet. If the DAW rejects the drop, choose **Save snapshot** in Options and import the WAV from the saved snapshots folder.
 
 With Backtracking focused, press `Esc` or `Backspace` to cancel editing and return to live view without writing a file. Background capture keeps its prior state; a manual pause is not cleared. In the desktop apps these are the default keys and can be changed under [Hotkeys](#hotkeys-desktop).
 
