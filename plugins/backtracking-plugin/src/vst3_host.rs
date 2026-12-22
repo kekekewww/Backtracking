@@ -311,6 +311,12 @@ enum Step {
     Fits,
     /// A key pressed and released with the editor focused, and whether the host must get it.
     Key(Keys, bool),
+    /// Text that an input method has finished.
+    Compose(String),
+    /// The input method writes in this part of the editor (left, top, right, bottom), or is off.
+    InputMethod(Option<[i32; 4]>),
+    /// Waits until the Sender has this name.
+    Named(String),
     /// Waits for the folder dialog, then takes the folder it opened at (`true`) or cancels it.
     Dialog(bool),
     /// Waits for the folder dialog and leaves it open while the host removes the plug-in and
@@ -318,27 +324,30 @@ enum Step {
     LeaveDialog,
 }
 
-/// A key by its virtual-key code, with the modifiers held.
+/// A key by its virtual-key code, with the modifiers held and Caps Lock on or off.
 #[cfg(feature = "editor")]
 #[derive(Clone, Copy, Debug)]
 struct Keys {
     ctrl: bool,
     shift: bool,
+    caps: bool,
     key: u16,
 }
 
-/// Keys such as `space`, `ctrl+s` and `f3`.
+/// Keys such as `space`, `ctrl+s`, `caps+a` and `f3`.
 #[cfg(feature = "editor")]
 fn keys(name: &str) -> Keys {
     let mut keys = Keys {
         ctrl: false,
         shift: false,
+        caps: false,
         key: 0,
     };
     for part in name.split('+') {
         match part {
             "ctrl" => keys.ctrl = true,
             "shift" => keys.shift = true,
+            "caps" => keys.caps = true,
             "space" => keys.key = 0x20,
             "escape" => keys.key = 0x1B,
             "backspace" => keys.key = 0x08,
@@ -437,6 +446,15 @@ fn steps(script: &str) -> std::collections::VecDeque<Step> {
                 assert!(matches!(owner, "host" | "editor"), "{argument}");
                 steps.extend([Step::Key(keys(name), owner == "host"), Step::Wait(150)]);
             }
+            "compose" => steps.extend([Step::Compose(argument.to_owned()), Step::Wait(150)]),
+            "ime" => steps.push_back(Step::InputMethod((argument != "off").then(|| {
+                let place: Vec<i32> = argument
+                    .split(',')
+                    .map(|v| v.trim().parse().unwrap())
+                    .collect();
+                place.try_into().expect("ime:left,top,right,bottom")
+            }))),
+            "named" => steps.push_back(Step::Named(argument.to_owned())),
             "dialog" if argument == "leave" => steps.push_back(Step::LeaveDialog),
             "dialog" => steps.extend([
                 Step::Dialog(match argument {
@@ -718,6 +736,20 @@ fn editor_pictures_dll() {
                     Step::Scale(scale) => window.scale(*scale),
                     Step::Fits => window.check_fit(),
                     Step::Key(keys, host) => window.press_key(*keys, *host),
+                    Step::Compose(text) => window.compose(text),
+                    Step::InputMethod(place) => window.check_input_method(*place),
+                    Step::Named(name) => {
+                        let senders = backtracking_core::discover_senders();
+                        if !senders.iter().any(|sender| sender.name == *name) {
+                            let names: Vec<_> = senders.iter().map(|sender| &sender.name).collect();
+                            assert!(
+                                now < start + hold + Duration::from_secs(30),
+                                "the Sender is {names:?}, not {name:?}"
+                            );
+                            ready = now + Duration::from_millis(100);
+                            script.push_front(step);
+                        }
+                    }
                     Step::Wait(ms) => ready = now + Duration::from_millis(*ms),
                     Step::Dialog(accept) => {
                         let accept = *accept;
@@ -793,7 +825,12 @@ mod editor_window {
                     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
                     MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
                 },
-                Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState},
+                Input::{
+                    Ime::{
+                        COMPOSITIONFORM, ImmGetCompositionWindow, ImmGetContext, ImmReleaseContext,
+                    },
+                    KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState},
+                },
                 WindowsAndMessaging::*,
             },
         },
@@ -1062,6 +1099,7 @@ mod editor_window {
                 let mut state = [0u8; 256];
                 state[0x11] = u8::from(keys.ctrl) << 7;
                 state[0x10] = u8::from(keys.shift) << 7;
+                state[0x14] = u8::from(keys.caps);
                 SetKeyboardState(&state).unwrap();
                 self.3.borrow_mut().clear();
                 let key = usize::from(keys.key);
@@ -1089,6 +1127,38 @@ mod editor_window {
                 ];
                 println!("{keys:?}: the host saw {seen:x?}");
                 assert_eq!(counts, [usize::from(host); 4], "{keys:?}");
+            }
+        }
+
+        /// Gives the editor `text` as Windows does once an input method has finished it.
+        pub(super) fn compose(&self, text: &str) {
+            unsafe {
+                let child = GetWindow(self.0, GW_CHILD).unwrap();
+                for unit in text.encode_utf16() {
+                    let unit = WPARAM(usize::from(unit));
+                    SendMessageW(child, WM_IME_CHAR, Some(unit), Some(LPARAM(1)));
+                }
+            }
+            self.pump();
+        }
+
+        pub(super) fn check_input_method(&self, place: Option<[i32; 4]>) {
+            unsafe {
+                let child = GetWindow(self.0, GW_CHILD).unwrap();
+                let context = ImmGetContext(child);
+                assert_eq!(!context.is_invalid(), place.is_some(), "the input method");
+                let Some([left, top, right, bottom]) = place else {
+                    return;
+                };
+                let mut form = COMPOSITIONFORM::default();
+                assert!(ImmGetCompositionWindow(context, &mut form).as_bool());
+                let _ = ImmReleaseContext(child, context);
+                let at = form.ptCurrentPos;
+                println!("the input method writes at {}, {}", at.x, at.y);
+                assert!(
+                    (left..right).contains(&at.x) && (top..bottom).contains(&at.y),
+                    "not in {place:?}"
+                );
             }
         }
 

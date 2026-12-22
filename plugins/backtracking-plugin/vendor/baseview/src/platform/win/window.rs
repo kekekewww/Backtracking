@@ -676,6 +676,13 @@ unsafe fn wnd_proc_inner(
                 return Some(0);
             }
 
+            // Backtracking: text comes as the characters that Windows makes of the keys.
+            if window_state.key_owner.edits_text()
+                && window_state.keyboard_state.borrow().makes_text(msg, wparam)
+            {
+                hook::translate();
+            }
+
             let opt_event = window_state.keyboard_state.borrow_mut().process_message(
                 window.as_raw(),
                 msg,
