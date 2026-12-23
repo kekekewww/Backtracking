@@ -122,7 +122,7 @@ fn named_key(key: egui::Key) -> Option<Key> {
 /// shortcut key, and is taken as 1.
 pub(super) fn shortcut_key(key: egui::Key, physical: Option<egui::Key>) -> Option<Key> {
     if physical == Some(egui::Key::Backtick) {
-        return Some(Key::KeyLeftOf1);
+        return Some(Key::LeftOf1);
     }
     named_key(key).or_else(|| physical.and_then(named_key))
 }
@@ -158,7 +158,7 @@ pub(super) fn pressed_chord(event: &egui::Event) -> Option<(Modifiers, Key)> {
 
 /// The key press egui-winit would report for a chord on a US layout; for the test harness.
 pub(super) fn key_event(modifiers: Modifiers, key: Key, pressed: bool) -> egui::Event {
-    let (key, physical_key) = if key == Key::KeyLeftOf1 {
+    let (key, physical_key) = if key == Key::LeftOf1 {
         (egui::Key::Backtick, Some(egui::Key::Backtick))
     } else {
         let egui_key = KEYS
@@ -776,11 +776,11 @@ mod tests {
         // The key left of 1 is known by where it is, whatever the layout calls it.
         assert_eq!(
             shortcut_key(egui::Key::Backtick, Some(egui::Key::Backtick)),
-            Some(Key::KeyLeftOf1)
+            Some(Key::LeftOf1)
         );
         assert_eq!(
             shortcut_key(egui::Key::Num2, Some(egui::Key::Backtick)),
-            Some(Key::KeyLeftOf1)
+            Some(Key::LeftOf1)
         );
         assert_eq!(shortcut_key(egui::Key::Backtick, None), Some(Key::Backtick));
         // Shift + 1 reads as `!`, and Shift + = as `+`: the key is the one under the finger.
@@ -869,7 +869,7 @@ mod tests {
         );
         assert_eq!(
             parse_binding("alt + key-left-of-1"),
-            Ok(chord(ALT, Key::KeyLeftOf1))
+            Ok(chord(ALT, Key::LeftOf1))
         );
         assert_eq!(parse_binding("f6"), Ok(chord(Modifiers::NONE, Key::F6)));
         assert_eq!(

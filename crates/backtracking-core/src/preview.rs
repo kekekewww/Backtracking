@@ -13,10 +13,9 @@ pub use selected::PreviewLane;
 use selected::WideRender;
 
 use std::ops::Range;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::{ChannelRoute, Fades, FrozenTrack, Snapshot};
+use crate::{ChannelRoute, Fades, FrozenTrack};
 
 pub use gate::PreviewGate;
 pub use slot::{PreviewSlot, SlotRender};
@@ -79,82 +78,9 @@ impl Placement {
     }
 }
 
-/// Where one lane's frames are read from.
-enum Source {
-    /// A lane of the editor's frozen capture, whose pages the preview shares.
-    Track(FrozenTrack),
-    /// A snapshot the macOS app owns, read in place. See [`Preview::from_snapshots`].
-    Snapshot(SnapshotRef),
-}
-
-/// A snapshot that a preview reads without owning it.
-struct SnapshotRef(NonNull<Snapshot>);
-
-// SAFETY: a preview only reads the snapshot, `Snapshot` itself is `Send` and `Sync`, and whoever
-// built the preview keeps the snapshot alive and unchanged until the preview is dropped.
-unsafe impl Send for SnapshotRef {}
-unsafe impl Sync for SnapshotRef {}
-
-impl Source {
-    fn sample_rate(&self) -> u32 {
-        match self {
-            Self::Track(track) => track.sample_rate(),
-            Self::Snapshot(snapshot) => snapshot.get().sample_rate,
-        }
-    }
-
-    fn channels(&self) -> usize {
-        match self {
-            Self::Track(track) => track.channels(),
-            Self::Snapshot(snapshot) => snapshot.get().channels,
-        }
-    }
-
-    fn frame_range(&self) -> Range<u64> {
-        match self {
-            Self::Track(track) => track.frame_range(),
-            Self::Snapshot(snapshot) => snapshot.get().frame_range(),
-        }
-    }
-
-    /// Copies whole frames starting at timeline frame `first` into `output`, or returns false
-    /// when the lane does not hold all of them.
-    fn read_frames(&self, first: u64, output: &mut [f32]) -> bool {
-        match self {
-            Self::Track(track) => track.read_frames(first, output),
-            Self::Snapshot(snapshot) => {
-                let snapshot = snapshot.get();
-                let channels = snapshot.channels;
-                if channels == 0 || output.len() % channels != 0 {
-                    return false;
-                }
-                let held = first
-                    .checked_sub(snapshot.first_frame)
-                    .and_then(|offset| usize::try_from(offset).ok())
-                    .and_then(|offset| Some(offset..offset.checked_add(output.len() / channels)?))
-                    .and_then(|frames| snapshot.frames(frames));
-                match held {
-                    Some(samples) => {
-                        output.copy_from_slice(samples);
-                        true
-                    }
-                    None => false,
-                }
-            }
-        }
-    }
-}
-
-impl SnapshotRef {
-    fn get(&self) -> &Snapshot {
-        // SAFETY: see the `Send` and `Sync` implementations above.
-        unsafe { self.0.as_ref() }
-    }
-}
-
 /// A selection being played back. See the module documentation.
 pub struct Preview {
-    lanes: Vec<(Source, Placement)>,
+    lanes: Vec<(FrozenTrack, Placement)>,
     wide: Option<WideRender>,
     native_layout: Option<u64>,
     /// The selection on the retained-audio timeline.
@@ -180,53 +106,22 @@ impl Preview {
         force_mono: bool,
         fades: Fades,
     ) -> Option<Self> {
-        let sources = tracks.iter().cloned().map(Source::Track).collect();
-        Self::from_sources(sources, frames, routes, force_mono, fades)
-    }
-
-    /// Like [`Preview::new`] for the snapshots the macOS app edits, which it reads in place.
-    ///
-    /// # Safety
-    ///
-    /// Every snapshot must stay alive, and unchanged, until the preview is dropped. The preview
-    /// does not borrow them, so nothing checks this.
-    pub(crate) unsafe fn from_snapshots(
-        snapshots: &[&Snapshot],
-        frames: Range<u64>,
-        routes: &[ChannelRoute],
-        force_mono: bool,
-        fades: Fades,
-    ) -> Option<Self> {
-        let sources = snapshots
-            .iter()
-            .map(|&snapshot| Source::Snapshot(SnapshotRef(NonNull::from(snapshot))))
-            .collect();
-        Self::from_sources(sources, frames, routes, force_mono, fades)
-    }
-
-    fn from_sources(
-        sources: Vec<Source>,
-        frames: Range<u64>,
-        routes: &[ChannelRoute],
-        force_mono: bool,
-        fades: Fades,
-    ) -> Option<Self> {
-        if routes.len() < sources.len() || sources.len() > crate::MAX_LANES {
+        if routes.len() < tracks.len() || tracks.len() > crate::MAX_LANES {
             return None;
         }
-        let lanes = sources
-            .into_iter()
+        let lanes = tracks
+            .iter()
             .zip(routes)
-            .map(|(source, &route)| {
-                let placement = Placement::new(route, source.channels(), force_mono)?;
-                Some((source, placement))
+            .map(|(track, &route)| {
+                let placement = Placement::new(route, track.channels(), force_mono)?;
+                Some((track.clone(), placement))
             })
             .collect::<Option<Vec<_>>>()?;
         Self::prepared(lanes, None, frames, fades)
     }
 
     fn prepared(
-        lanes: Vec<(Source, Placement)>,
+        lanes: Vec<(FrozenTrack, Placement)>,
         wide: Option<WideRender>,
         frames: Range<u64>,
         fades: Fades,
@@ -240,7 +135,7 @@ impl Preview {
             || frames.end > held.end
             || lanes
                 .iter()
-                .any(|(s, _)| s.sample_rate() != sample_rate || s.frame_range() != held)
+                .any(|(track, _)| track.sample_rate() != sample_rate || track.frame_range() != held)
         {
             return None;
         }
@@ -428,20 +323,20 @@ impl Preview {
         while written < frames && position < end {
             let count = (frames - written).min(BLOCK).min((end - position) as usize);
             let mut mixed = [[0.0f32; 2]; BLOCK];
-            for (source, placement) in &self.lanes {
+            for (track, placement) in &self.lanes {
                 if let Placement::Wide(index) = placement {
                     if native {
-                        wide[*index].read(source, self.frames.start + position, count);
+                        wide[*index].read(track, self.frames.start + position, count);
                     } else {
-                        wide[*index].mix(source, self.frames.start + position, &mut mixed[..count]);
+                        wide[*index].mix(track, self.frames.start + position, &mut mixed[..count]);
                     }
                     continue;
                 }
                 let mut read = [0.0f32; BLOCK * 2];
                 // A placement exists only for one or two channels.
-                let channels = source.channels();
+                let channels = track.channels();
                 let samples = &mut read[..count * channels];
-                if !source.read_frames(self.frames.start + position, samples) {
+                if !track.read_frames(self.frames.start + position, samples) {
                     samples.fill(0.0);
                 }
                 for (mixed, frame) in mixed.iter_mut().zip(samples.chunks_exact(channels)) {
@@ -584,14 +479,24 @@ mod tests {
     #[test]
     fn lanes_that_do_not_hold_the_selection_at_one_rate_are_refused() {
         let held = ramp_track(100, 100, 2);
+        let refused = |frames, routes: &[ChannelRoute]| {
+            Preview::new(
+                std::slice::from_ref(&held),
+                frames,
+                routes,
+                false,
+                Fades::NONE,
+            )
+            .is_none()
+        };
         let route = [ChannelRoute::Merged];
-        assert!(Preview::new(&[held.clone()], 90..150, &route, false, Fades::NONE).is_none());
-        assert!(Preview::new(&[held.clone()], 150..201, &route, false, Fades::NONE).is_none());
-        assert!(Preview::new(&[held.clone()], 150..150, &route, false, Fades::NONE).is_none());
-        assert!(Preview::new(&[held.clone()], 150..200, &[], false, Fades::NONE).is_none());
+        assert!(refused(90..150, &route));
+        assert!(refused(150..201, &route));
+        assert!(refused(150..150, &route));
+        assert!(refused(150..200, &[]));
         // A stereo lane cannot be routed to one side.
-        assert!(Preview::new(&[held.clone()], 150..200, &[ChannelRoute::Left], false,
-            Fades::NONE).is_none());
+        assert!(refused(150..200, &[ChannelRoute::Left]));
+        assert!(!refused(150..200, &route));
         let other_rate = FrozenTrack::from_interleaved(44_100, 2, 100, &[0.0; 200]).unwrap();
         assert!(Preview::new(&[held, other_rate], 150..200, &[ChannelRoute::Merged; 2], false,
             Fades::NONE).is_none());
@@ -637,48 +542,33 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_read_in_place_play_like_the_frozen_tracks_they_copy() {
-        let interleaved: Vec<f32> = (0..200).map(|index| index as f32).collect();
-        let stereo = Snapshot { sample_rate: 48_000, channels: 2, samples: interleaved.clone(),
-            first_frame: 500 };
-        let mono = Snapshot { sample_rate: 48_000, channels: 1, samples: interleaved[..100].to_vec(),
-            first_frame: 500 };
-        let tracks = [
-            FrozenTrack::from_interleaved(48_000, 2, 500, &interleaved).unwrap(),
-            FrozenTrack::from_interleaved(48_000, 1, 500, &interleaved[..100]).unwrap(),
-        ];
-        let routes = [ChannelRoute::Merged, ChannelRoute::Right];
-        let fades = Fades::new(7, 11);
-        let expected = rendered(&Preview::new(&tracks, 530..590, &routes, false, fades).unwrap(), 16);
-        // SAFETY: the snapshots outlive the previews built from them in this test.
-        let preview = unsafe { Preview::from_snapshots(&[&stereo, &mono], 530..590, &routes, false,
-            fades) }.unwrap();
-        assert_eq!(rendered(&preview, 16), expected);
-        assert_eq!(expected.len(), 60);
-
-        // A selection the snapshots do not wholly hold is refused, as it is for tracks, and so is
-        // a pair whose lanes hold different frames, whose WAVs could not be exported.
-        let refused = |snapshots: &[&Snapshot], frames: Range<u64>| unsafe {
-            Preview::from_snapshots(snapshots, frames, &routes, false, Fades::NONE)
-        }.is_none();
-        // Both snapshots hold frames 500..600.
-        assert!(refused(&[&stereo, &mono], 490..590));
-        assert!(refused(&[&stereo, &mono], 530..601));
-        assert!(!refused(&[&stereo, &mono], 500..600));
-        let later = Snapshot { sample_rate: 48_000, channels: 1,
-            samples: interleaved[..100].to_vec(), first_frame: 520 };
-        assert!(refused(&[&stereo, &later], 530..590));
-        assert!(!refused(&[&later], 530..590));
-        let silent = Snapshot { sample_rate: 0, channels: 1, samples: vec![0.0; 10], first_frame: 0 };
-        assert!(unsafe { Preview::from_snapshots(&[&silent], 0..5, &routes, false, Fades::NONE) }
-            .is_none());
+    fn lanes_that_do_not_all_hold_the_selection_play_nothing() {
+        let lane =
+            |first, rate| FrozenTrack::from_interleaved(rate, 1, first, &[0.5; 100]).unwrap();
+        let plays = |lanes: &[FrozenTrack], frames: Range<u64>| {
+            let routes = [ChannelRoute::Merged, ChannelRoute::Right];
+            Preview::new(lanes, frames, &routes, false, Fades::NONE).is_some()
+        };
+        // Both hold frames 500 to 600.
+        let aligned = [lane(500, 48_000), lane(500, 48_000)];
+        assert!(plays(&aligned, 500..600));
+        assert!(!plays(&aligned, 490..590));
+        assert!(!plays(&aligned, 530..601));
+        assert!(!plays(&aligned, 530..530));
+        // Files of other frames, or of another rate, could not be written as one take.
+        let later = lane(520, 48_000);
+        assert!(plays(std::slice::from_ref(&later), 530..590));
+        assert!(!plays(&[lane(500, 48_000), later], 530..590));
+        assert!(!plays(&[lane(500, 48_000), lane(500, 44_100)], 530..590));
+        assert!(!plays(&[], 530..590));
     }
 
     #[test]
     fn interleaved_output_fills_every_channel_layout_and_silences_the_rest() {
         let track = ramp_track(0, 4, 2);
-        let preview = || Preview::new(&[track.clone()], 1..3, &[ChannelRoute::Merged], false,
-            Fades::NONE).unwrap();
+        let tracks = std::slice::from_ref(&track);
+        let preview =
+            || Preview::new(tracks, 1..3, &[ChannelRoute::Merged], false, Fades::NONE).unwrap();
         let mut stereo = [9.0f32; 6];
         assert_eq!(preview().render_interleaved(&mut stereo, 2), 2);
         assert_eq!(stereo, [1.0, 1.5, 2.0, 2.5, 0.0, 0.0]);

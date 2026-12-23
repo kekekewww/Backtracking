@@ -970,11 +970,7 @@ pub fn export_channel_range_with_profile<T: TrackAudio + ?Sized>(
             }
         }
         if let Some(error) = failure {
-            // Try every removal even when an earlier file cannot be removed.
-            files
-                .into_iter()
-                .map(WavFile::discard)
-                .fold(Ok(()), |first, next| first.and(next))?;
+            all_done(files.into_iter().map(WavFile::discard))?;
             if error.kind() == io::ErrorKind::AlreadyExists {
                 continue;
             }
@@ -988,15 +984,23 @@ pub fn export_channel_range_with_profile<T: TrackAudio + ?Sized>(
             if let Err(error) = with_track_clip(selected, &frames, fades, |clip| {
                 file.write(clip, resampling_threads())
             }) {
-                files
-                    .map(WavFile::discard)
-                    .chain(paths[..index].iter().map(fs::remove_file))
-                    .fold(Ok(()), |first, next| first.and(next))?;
+                let written = paths[..index].iter().map(fs::remove_file);
+                all_done(files.map(WavFile::discard).chain(written))?;
                 return Err(error);
             }
         }
         return Ok(paths);
     }
+}
+
+/// Goes on when one of the `removals` fails, so that no other file is left behind for it.
+/// Fails with the first error.
+fn all_done(removals: impl Iterator<Item = io::Result<()>>) -> io::Result<()> {
+    let mut done = Ok(());
+    for removal in removals {
+        done = done.and(removal);
+    }
+    done
 }
 
 fn channel_file_label(label: &str, channel: usize) -> String {
@@ -1237,11 +1241,7 @@ fn export_aligned_lanes<T: TrackAudio>(
             }) {
                 Ok(file) => files.push(file),
                 Err(err) => {
-                    // Try every removal even when an earlier file cannot be removed.
-                    files
-                        .into_iter()
-                        .map(WavFile::discard)
-                        .fold(Ok(()), |first, next| first.and(next))?;
+                    all_done(files.into_iter().map(WavFile::discard))?;
                     if err.kind() == io::ErrorKind::AlreadyExists {
                         continue 'attempts;
                     }
@@ -1294,12 +1294,11 @@ fn export_aligned_lanes<T: TrackAudio>(
         }
         // A lane that could not be written removed its own file. The other lanes' files go
         // too, so part of a take is never left behind.
-        paths
+        let written = paths
             .iter()
             .zip(&results)
-            .filter(|(_, written)| written.is_ok())
-            .map(|(path, _)| fs::remove_file(path))
-            .fold(Ok(()), |first: io::Result<()>, next| first.and(next))?;
+            .filter(|(_, written)| written.is_ok());
+        all_done(written.map(|(path, _)| fs::remove_file(path)))?;
         return Err(results
             .into_iter()
             .find_map(Result::err)
@@ -2182,7 +2181,8 @@ mod tests {
             b.strip_prefix("Backtracking_Vocal mic_B_")
         );
         // One lane of a two-source recording keeps its letter.
-        let one = export(&[lane.clone()], &[TakeLabel::new("Vocal mic", Some(Lane::B))]).unwrap();
+        let label = TakeLabel::new("Vocal mic", Some(Lane::B));
+        let one = export(std::slice::from_ref(&lane), &[label]).unwrap();
         let one = file_name(&one[0]);
         assert!(one.starts_with("Backtracking_Vocal mic_B_"), "{one}");
         for name in [&a, &b, &one] {
@@ -3484,6 +3484,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_removal_does_not_keep_the_other_files() {
+        let mut tried = 0;
+        let removals = [Some("first"), None, Some("last")]
+            .into_iter()
+            .map(|error| {
+                tried += 1;
+                error.map_or(Ok(()), |error| Err(io::Error::other(error)))
+            });
+        assert_eq!(all_done(removals).unwrap_err().to_string(), "first");
+        assert_eq!(tried, 3);
+    }
+
+    #[test]
     fn channel_export_rejects_bad_selections_and_removes_incomplete_files() {
         let dir = test_dir("channel-errors");
         let track = Unreadable {
@@ -3496,6 +3509,7 @@ mod tests {
             readable: 5_000,
         };
         let profile = WavExportProfile::default();
+        #[allow(clippy::reversed_empty_ranges)] // Ends before it starts, which is refused.
         for channels in [0..0, 11..13, 12..11] {
             assert!(export_channel_range_with_profile(
                 &dir,

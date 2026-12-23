@@ -152,15 +152,16 @@ The history lives in memory, so a longer history uses more of it. In the measure
 
 ## Build from source
 
-Use Rust 1.95 or a newer stable version. The build commands for each edition are in [Installation and build](docs/USER_GUIDE.md#安裝與建置--installation-and-build).
+[rustup](https://rustup.rs) installs and uses the Rust version that `rust-toolchain.toml` names, the one that the checks on GitHub use. Rust 1.95 or newer builds Backtracking too. The build commands for each edition are in [Installation and build](docs/USER_GUIDE.md#安裝與建置--installation-and-build).
 
 ```sh
 git clone https://github.com/kekekewww/Backtracking.git
 cd Backtracking
-cargo fmt --all -- --check
 cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+bash tools/clippy.sh
 ```
+
+The first command tests the recording core and the add-on host. The apps, the plug-in and the other crates are packages of their own, with their tests listed in the [workflow](.github/workflows/desktop-verification.yml). The second lets Clippy read all of them. On Windows, run it in Git Bash.
 
 ## Support
 

@@ -1,8 +1,4 @@
 use crate::{FrozenPositionTrack, Position, PositionKey, PositionTrack};
-#[no_mangle]
-pub extern "C" fn bt_capture_clock_ns() -> u64 {
-    crate::capture_clock_ns()
-}
 
 #[repr(C)]
 pub struct BtPositionKey {

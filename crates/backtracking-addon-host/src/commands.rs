@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Read from one command and taken apart at once.
 pub(crate) enum Request {
     Inspect {
         path: PathBuf,

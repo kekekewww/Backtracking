@@ -16,9 +16,10 @@ static void *wait_for_shutdown(void *arg) {
 }
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
-    BtCore *core = bt_new(48000, 2, 10);
+    const uint32_t widths[] = {2};
+    BtTracks *core = bt_tracks_new_lanes(48000, widths, 1, 10, 0);
     BtAddonHost *host = bt_addon_host_new(argv[1], "0.2.1", "en", BT_ADDON_PRIMARY);
-    if (!core || !host || !bt_capture_clock_ns()) return 1;
+    if (!core || !host) return 1;
     int ready = 0;
     for (int i = 0; i < 500 && !ready; ++i) {
         char *snapshot = bt_addon_host_snapshot(host);
@@ -70,6 +71,6 @@ int main(int argc, char **argv) {
     printf("shutdown=%d concurrent=%d repeated=%d null=%d\n", shutdown, other.done, repeated, missing);
     ok = ok && shutdown && other.done && repeated && !missing;
     bt_addon_host_free(host);
-    bt_free(core);
+    bt_tracks_free(core);
     return ok ? 0 : 1;
 }

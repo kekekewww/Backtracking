@@ -4,11 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct BtCore BtCore;
 typedef struct BtTracks BtTracks;
 typedef struct BtFrozenCapture BtFrozenCapture;
 typedef struct BtPreviewSlot BtPreviewSlot;
-typedef struct BtSnapshot BtSnapshot;
 typedef struct BtSenders BtSenders;
 
 typedef struct BtMeterReadings {
@@ -33,7 +31,8 @@ typedef struct BtTimelineGuideCounts {
 } BtTimelineGuideCounts;
 
 // Frames over which a selection fades in from its start and out to its end, at its own rate.
-// Ramps are linear; the outermost frame of each is silent.
+// Ramps are linear; the outermost frame of each is silent. Ramps that do not fit the selection
+// are shortened to fit it.
 typedef struct BtFades {
     uint64_t fade_in;
     uint64_t fade_out;
@@ -58,125 +57,26 @@ double bt_waveform_snap_visible(double fraction, uint64_t first, uint64_t end,
                                 const uint64_t *seconds, size_t seconds_count,
                                 double tolerance_fraction);
 
-// Call controls and bt_poll on one thread, and push from exactly one audio
-// producer. The input arrays must contain the requested number of frames.
-// Stop and join the producer before rearming after a pause, changing devices,
-// or freeing the handle.
-// History durations are 10, 20, 30, 60, 180, 300, or 600 seconds.
-BtCore *bt_new(double sample_rate, uint32_t channels, uint32_t history_secs);
-void bt_free(BtCore *core);
-uint32_t bt_push_interleaved(const BtCore *core, const float *data, uint32_t frames);
-uint32_t bt_push_planar_stereo(const BtCore *core, const float *left, const float *right, uint32_t frames);
-void bt_poll(const BtCore *core);
-void bt_pause(const BtCore *core);
-void bt_resume(const BtCore *core);
-// Discard history, pre-roll and already published audio. Preserve armed/paused mode.
-void bt_clear(const BtCore *core);
-// Unavailable readings (including pause) are negative infinity.
-BtMeterReadings bt_meter_readings(const BtCore *core);
-int32_t bt_set_history(const BtCore *core, uint32_t seconds);
-// Nonzero keeps future quiet input. Default off; preserve retained audio and pause.
-void bt_set_retain_silence(const BtCore *core, uint32_t enabled);
-uint32_t bt_state(const BtCore *core);
-uint64_t bt_revision(const BtCore *core);
-// The two output arrays must be disjoint and each contain at least bins floats.
-uint64_t bt_waveform(const BtCore *core, float *minimum, float *maximum, uint32_t bins);
-// Waveform views: 0 = mono fold-down, 1 = left, 2 = right.
-uint64_t bt_waveform_view(const BtCore *core, uint32_t view, float *minimum, float *maximum, uint32_t bins);
-uint64_t bt_first_frame(const BtCore *core);
-uint64_t bt_end_frame(const BtCore *core);
-
-BtSnapshot *bt_snapshot(const BtCore *core);
-void bt_snapshot_free(BtSnapshot *snapshot);
-uint64_t bt_snapshot_first_frame(const BtSnapshot *snapshot);
-uint64_t bt_snapshot_frame_count(const BtSnapshot *snapshot);
-uint32_t bt_snapshot_channels(const BtSnapshot *snapshot);
-uint64_t bt_snapshot_waveform(const BtSnapshot *snapshot, uint32_t view, float *minimum,
-                              float *maximum, uint32_t bins);
-uint64_t bt_snapshot_waveform_range(const BtSnapshot *snapshot, uint32_t view,
-                                    uint64_t first, uint64_t end,
-                                    float *minimum, float *maximum, uint32_t bins);
-// A frozen snapshot can be passed to a worker for export. The two endpoints
-// are fractions of its frame count. The returned UTF-8 path belongs to Rust.
-char *bt_snapshot_export(const BtSnapshot *snapshot, double start, double end, const char *directory);
-// The rate and the sample size are ones of bt_export_sample_rates and bt_export_bit_depths.
-char *bt_snapshot_export_with_profile(const BtSnapshot *snapshot, double start, double end,
-                                      const char *directory, uint32_t sample_rate,
-                                      uint32_t bits_per_sample);
-// Direct frame exports accept absolute, half-open retained-audio boundaries.
-char *bt_snapshot_export_frames_with_profile(const BtSnapshot *snapshot, uint64_t first_frame,
-                                             uint64_t end_frame, const char *directory,
-                                             uint32_t sample_rate, uint32_t bits_per_sample);
-int32_t bt_snapshots_export_pair_frames_with_profile(const BtSnapshot *snapshot_a,
-                                                     const BtSnapshot *snapshot_b,
-                                                     uint64_t first_frame, uint64_t end_frame,
-                                                     const char *directory, uint32_t sample_rate,
-                                                     uint32_t bits_per_sample, char **path_a, char **path_b);
-// Routes describe already-extracted samples: 0 = Left, 1 = Right, 2 = Center,
-// 3 = Mid, 4 = Side, 5 = Merged. Nonzero force_mono applies to each WAV separately.
-char *bt_snapshot_export_routed_frames_with_profile(const BtSnapshot *snapshot, uint64_t first_frame,
-                                                    uint64_t end_frame, const char *directory,
-                                                    uint32_t sample_rate, uint32_t bits_per_sample,
-                                                    uint32_t route, uint32_t force_mono);
-int32_t bt_snapshots_export_pair_routed_frames_with_profile(const BtSnapshot *snapshot_a,
-                                                            const BtSnapshot *snapshot_b,
-                                                            uint64_t first_frame, uint64_t end_frame,
-                                                            const char *directory, uint32_t sample_rate,
-                                                            uint32_t bits_per_sample, uint32_t route_a,
-                                                            uint32_t route_b, uint32_t force_mono,
-                                                            char **path_a, char **path_b);
-// The same exports with a fade in and a fade out, in the snapshot's own frames. Ramps that
-// do not fit the clip are shortened to fit it.
-char *bt_snapshot_export_routed_faded_frames(const BtSnapshot *snapshot, uint64_t first_frame,
-                                             uint64_t end_frame, const char *directory,
-                                             uint32_t sample_rate, uint32_t bits_per_sample,
-                                             uint32_t route, uint32_t force_mono,
-                                             uint64_t fade_in, uint64_t fade_out);
-int32_t bt_snapshots_export_pair_routed_faded_frames(const BtSnapshot *snapshot_a,
-                                                     const BtSnapshot *snapshot_b,
-                                                     uint64_t first_frame, uint64_t end_frame,
-                                                     const char *directory, uint32_t sample_rate,
-                                                     uint32_t bits_per_sample, uint32_t route_a,
-                                                     uint32_t route_b, uint32_t force_mono,
-                                                     uint64_t fade_in, uint64_t fade_out,
-                                                     char **path_a, char **path_b);
-// The faded exports, with each file named after its source and lane:
-// Backtracking_<source>_<lane>_<date>_<time>_<length>s.wav. A source name is UTF-8 and may be
-// NULL or empty to leave it out; the lane then follows the take, as in the unnamed exports:
-// Backtracking_<date>_<time>_<length>s-A.wav. lane is 0 for a single source, 1 for A through
-// 64 for BL, and is given whenever multiple sources record.
-char *bt_snapshot_export_labelled_frames(const BtSnapshot *snapshot, uint64_t first_frame,
-                                         uint64_t end_frame, const char *directory,
-                                         uint32_t sample_rate, uint32_t bits_per_sample,
-                                         uint32_t route, uint32_t force_mono,
-                                         uint64_t fade_in, uint64_t fade_out,
-                                         const char *source_name, uint32_t lane);
-int32_t bt_snapshots_export_pair_labelled_frames(const BtSnapshot *snapshot_a,
-                                                 const BtSnapshot *snapshot_b,
-                                                 uint64_t first_frame, uint64_t end_frame,
-                                                 const char *directory, uint32_t sample_rate,
-                                                 uint32_t bits_per_sample, uint32_t route_a,
-                                                 uint32_t route_b, uint32_t force_mono,
-                                                 uint64_t fade_in, uint64_t fade_out,
-                                                 const char *source_name_a,
-                                                 const char *source_name_b,
-                                                 char **path_a, char **path_b);
-// How those files' names begin, up to the date, such as "Backtracking_System audio_A_", for
-// showing in settings; "Backtracking_" without a source name. Free the result with
-// bt_string_free. NULL for an unknown lane.
+// How the names of a source's files begin, for showing in settings, such as
+// "Backtracking_System audio_A_". They are Backtracking_<source>_<lane>_<date>_<time>_<length>s.wav.
+// A source name is UTF-8, and may be NULL or empty to leave it out. The lane then follows the
+// take, as in Backtracking_<date>_<time>_<length>s-A.wav. lane is 0 for a single source, and 1 for
+// A through 64 for BL whenever multiple sources record. Free the result with bt_string_free. NULL
+// for an unknown lane.
 char *bt_take_file_prefix(const char *source_name, uint32_t lane);
-int32_t bt_snapshots_export_pair_with_profile(const BtSnapshot *snapshot_a,
-                                              const BtSnapshot *snapshot_b,
-                                              double start, double end,
-                                              const char *directory, uint32_t sample_rate,
-                                              uint32_t bits_per_sample, char **path_a, char **path_b);
 void bt_string_free(char *string);
 
-// Call controls and bt_tracks_poll on one thread. Each lane (0 = A, 1 = B)
-// can be fed from its own single producer. Stop producers before freeing or
-// rearming the handle. Set b_channels to zero for single-lane capture.
-BtTracks *bt_tracks_new(double sample_rate, uint32_t a_channels, uint32_t b_channels, uint32_t history_secs);
+// 1 to 64 lanes with at most 64 channels total, whose widths are the channels of each. History
+// durations are 10, 20, 30, 60, 180, 300, or 600 seconds. physical_memory is what the computer
+// has, in bytes, which limits how much is held.
+//
+// Call controls and bt_tracks_poll on one thread. Each lane (0 = A, 1 = B) can be fed from its
+// own single producer, whose arrays must contain the requested number of frames. Stop producers
+// before freeing or rearming the handle.
+BtTracks *bt_tracks_new_lanes(double rate, const uint32_t *widths, size_t count,
+                             uint32_t history_secs, uint64_t physical_memory);
 void bt_tracks_free(BtTracks *core);
+char *bt_lane_letter(uint32_t index);
 // timestamp_ns is the first frame's monotonic host time, on the same clock for all lanes.
 uint32_t bt_tracks_push_interleaved(const BtTracks *core, uint32_t lane, const float *data,
                                     uint32_t frames, uint64_t timestamp_ns, double source_rate);
@@ -191,6 +91,7 @@ uint32_t bt_tracks_push_packet(const BtTracks *core, uint32_t lane, uint32_t cha
 void bt_tracks_poll(const BtTracks *core);
 void bt_tracks_pause(const BtTracks *core);
 void bt_tracks_resume(const BtTracks *core);
+// Discard history, pre-roll and already published audio. Preserve armed/paused mode.
 void bt_tracks_clear(const BtTracks *core);
 // As bt_tracks_clear, but for a while bt_tracks_undo_clear brings the audio back, before all that
 // was recorded since. The clear is final where bt_tracks_has_outlived_channels is 1 after it.
@@ -198,14 +99,15 @@ void bt_tracks_clear_with_undo(const BtTracks *core);
 // Also lets go of the cleared audio once it is too late to undo, so ask while it is offered.
 int32_t bt_tracks_can_undo_clear(const BtTracks *core);
 int32_t bt_tracks_undo_clear(const BtTracks *core);
+// 0 while waiting for sound, 1 while recording, 2 while paused.
 uint32_t bt_tracks_state(const BtTracks *core);
 uint64_t bt_tracks_revision(const BtTracks *core);
 int32_t bt_tracks_set_history(const BtTracks *core, uint32_t seconds);
 uint64_t bt_tracks_retention_frames(const BtTracks *core);
+// Nonzero keeps future quiet input. Default off; preserve retained audio and pause.
 void bt_tracks_set_retain_silence(const BtTracks *core, uint32_t enabled);
+// Unavailable readings (including pause) are negative infinity.
 BtMeterReadings bt_tracks_meter_readings(const BtTracks *core, uint32_t lane);
-uint64_t bt_tracks_waveform(const BtTracks *core, uint32_t lane, uint32_t view,
-                            float *minimum, float *maximum, uint32_t bins);
 uint64_t bt_tracks_first_frame(const BtTracks *core);
 // The first frame that is held: that of bt_tracks_first_frame, or an earlier one while a clear
 // can be undone. Positions are kept from here on.
@@ -214,12 +116,6 @@ uint64_t bt_tracks_end_frame(const BtTracks *core);
 // The channels a lane has in the history, which bt_tracks_continue can make others than those
 // its packets have.
 uint32_t bt_tracks_channels(const BtTracks *core, uint32_t lane);
-// The channels that the packets of a lane have.
-uint32_t bt_tracks_source_channels(const BtTracks *core, uint32_t lane);
-// Create 1 to 64 lanes with at most 64 channels total.
-BtTracks *bt_tracks_new_lanes(double rate, const uint32_t *widths, size_t count,
-                             uint32_t history_secs, uint64_t physical_memory);
-char *bt_lane_letter(uint32_t index);
 
 // Lets the history go on after sources came back with other channels. A lane takes packets with
 // the channels of its source from then on; stop the producer or detach the Sender it had first,
@@ -273,9 +169,10 @@ uint64_t bt_channels_on_show(const char *labels, uint32_t width, uint64_t active
 struct BtFrozenPositions;
 
 // What there is to know of a lane of a frozen capture beside its audio. NULL and 0 are for a lane
-// that does not have it, and for what a call does not need.
+// that does not have it, and for what a call does not need. The route tells what its samples were
+// taken as: 0 = Left, 1 = Right, 2 = Center, 3 = Mid, 4 = Side, 5 = Merged, 7 = all channels.
 typedef struct BtLane {
-    uint32_t route;                            // As for the exports above, or 7 for all channels.
+    uint32_t route;
     const char *source_name;                   // For file names.
     const char *channel_labels;                // Tab-separated, in order. NULL for numbers.
     const BtChannelGroup *groups;
@@ -310,7 +207,7 @@ typedef struct BtClip {
     uint64_t first;
     uint64_t end;
     BtFades fades;
-    uint32_t force_mono;    // Nonzero mixes stereo lanes to mono.
+    uint32_t force_mono;    // Nonzero mixes stereo lanes to mono, each for itself.
     uint32_t pair_binaural; // Nonzero makes the L/R pair of a wider lane binaural.
 } BtClip;
 
@@ -349,11 +246,9 @@ int32_t bt_tracks_take_frame_clock_eviction(const BtTracks *core, uint32_t lane,
 int32_t bt_tracks_retained_frame_at(const BtTracks *core, uint32_t lane, uint64_t time_ns,
                                     uint64_t *frame_out);
 
-BtSnapshot *bt_tracks_snapshot(const BtTracks *core, uint32_t lane);
-BtSnapshot *bt_tracks_snapshot_range(const BtTracks *core, uint32_t lane, uint64_t first, uint64_t end);
-
 uint32_t bt_tracks_sample_rate(const BtTracks *core);
-// Also accepts view 3 + native channel index.
+// Views: 0 = mono fold-down, 1 = left, 2 = right, 3 + n = native channel n. The two output arrays
+// must be disjoint and each contain at least bins floats.
 uint64_t bt_tracks_waveform_range(const BtTracks *core, uint32_t lane, uint32_t view,
                                   uint64_t first, uint64_t end, float *minimum, float *maximum, uint32_t bins);
 size_t bt_tracks_copy_bar_markers(const BtTracks *core, uint64_t first, uint64_t end,
@@ -364,21 +259,14 @@ void bt_tracks_detach_sender(const BtTracks *core, uint32_t lane);
 // preview may be heard, from any Backtracking process, is kept as silence.
 void bt_tracks_set_preview_silence(const BtTracks *core, uint32_t lane, uint32_t enabled);
 
-// Plays a selection back. Render the slot from one audio thread; call the rest from one other
-// thread. bt_preview_slot_play reads the snapshots in place: keep them alive until the slot
-// has let the preview go (after the next play, bt_preview_slot_clear, bt_preview_slot_reap
-// returning 0, or bt_preview_slot_free). Stop rendering before freeing the slot.
+// Plays a selection back, which bt_clip_play starts. Render the slot from one audio thread; call
+// the rest from one other thread. Stop rendering before freeing the slot.
 BtPreviewSlot *bt_preview_slot_new(void);
 // As bt_preview_slot_new, holding a gate of this process alone: rendering it never silences
 // another Backtracking's System capture. All such slots share one gate made once per process;
 // bt_preview_slot_free releases the slot itself.
 BtPreviewSlot *bt_preview_slot_new_local(void);
 void bt_preview_slot_free(BtPreviewSlot *slot);
-// One or two snapshots with their WAV routes, as exported. Returns 1 when it plays and 0,
-// leaving the slot as it was, when the snapshots do not all hold the selection at one rate.
-int32_t bt_preview_slot_play(const BtPreviewSlot *slot, const BtSnapshot *const *snapshots,
-                             size_t count, const uint32_t *routes, uint64_t first_frame,
-                             uint64_t end_frame, uint32_t force_mono, BtFades fades);
 // Falls silent over a few milliseconds, or lets go at once when nothing has rendered lately.
 void bt_preview_slot_stop(const BtPreviewSlot *slot);
 // Lets go at once, returning once no render reads the preview.

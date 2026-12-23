@@ -760,8 +760,9 @@ mod tests {
 
     #[test]
     fn setting_a_token_changes_what_that_token_resolves_to_and_nothing_else() {
+        type Change = fn(&mut Theme);
         let wild = Color32::from_rgb(1, 2, 3);
-        let cases: Vec<(&str, fn(&mut Theme))> = vec![
+        let cases: Vec<(&str, Change)> = vec![
             ("waveform_selected", |theme| theme.waveform_selected = Some(Color32::from_rgb(1, 2, 3))),
             ("center_line", |theme| theme.center_line = Color32::from_rgb(1, 2, 3)),
             ("border", |theme| theme.border = Some(Color32::from_rgb(1, 2, 3))),
@@ -801,15 +802,19 @@ mod tests {
         }
 
         // The plot's backing is drawn opaque and translucent; both follow the one token.
-        let mut theme = Theme::default();
-        theme.plot_background = wild;
+        let theme = Theme {
+            plot_background: wild,
+            ..Theme::default()
+        };
         assert_eq!(theme.translucent_plot_background(0), wild);
         assert_eq!(theme.translucent_plot_background(50), Color32::from_rgba_unmultiplied(1, 2, 3, 128));
 
         // The waveform's own colour also carries its fill and, unless set, the selected colour
         // that contrasts with it.
-        let mut theme = Theme::default();
-        theme.waveform = Some(wild);
+        let theme = Theme {
+            waveform: Some(wild),
+            ..Theme::default()
+        };
         assert_eq!(theme.waveform(accent), wild);
         assert_eq!(theme.row_waveform(None, accent), wild);
         assert_eq!(theme.waveform_selected(accent, 80), selected_waveform_color(wild, 80));
@@ -820,8 +825,10 @@ mod tests {
     fn the_users_border_colour_wins_over_the_themes_and_the_themes_over_the_accent() {
         let accent = accent_color([103, 231, 181]);
         let chosen = accent_color([10, 120, 240]);
-        let mut theme = Theme::default();
-        theme.border = Some(Color32::from_rgb(1, 2, 3));
+        let mut theme = Theme {
+            border: Some(Color32::from_rgb(1, 2, 3)),
+            ..Theme::default()
+        };
         assert_eq!(theme.border(accent, Some(chosen), false, 0), chosen);
         assert_eq!(theme.border(accent, None, false, 0), Color32::from_rgb(1, 2, 3));
         assert_eq!(theme.border(accent, None, true, 50), Color32::from_rgba_unmultiplied(1, 2, 3, 128));

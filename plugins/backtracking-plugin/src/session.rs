@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use backtracking_core::Snapshot;
 use backtracking_core::{
     AutoResumeDelay, Capture, CaptureState, DurationChoice, Fades, FrozenTrack, MeterReadings,
-    PreviewSlot, SenderEndpoint, TimedAudioQueue, WavExportProfile, WaveformView, capture_clock_ns,
+    PreviewSlot, SenderEndpoint, TimedAudioQueue, WaveformView, capture_clock_ns,
 };
 
-use crate::settings::{CaptureInput, MeterMode, SessionSettings, SettingsStore, WaveformLayout};
+use crate::settings::{CaptureInput, SessionSettings, SettingsStore, WaveformLayout};
 use crate::surround::{WideLayout, WideRow, WideSave};
 
 pub(crate) const WAVEFORM_BINS: usize = 512;
@@ -700,30 +700,12 @@ impl Session {
         self.settings.lock().saved_dir = saved_dir;
     }
 
-    pub(crate) fn set_panel_transparency(&self, panel_transparency: u8) {
-        self.settings.lock().panel_transparency = panel_transparency;
-    }
-
-    pub(crate) fn set_accent(&self, accent: [u8; 3]) {
-        self.settings.lock().accent = accent;
-    }
-
-    pub(crate) fn set_meter_mode(&self, meter_mode: MeterMode) {
-        self.settings.lock().meter_mode = meter_mode;
-    }
-
-    pub(crate) fn set_wav_export(&self, profile: WavExportProfile, force_mono: bool) {
-        let mut settings = self.settings.lock();
-        settings.wav_profile = profile;
-        settings.force_mono = force_mono;
-    }
-
-    pub(crate) fn set_show_waveform_only(&self, show_waveform_only: bool) {
-        self.settings.lock().show_waveform_only = show_waveform_only;
-    }
-
-    pub(crate) fn set_waveform_layout(&self, layout: WaveformLayout) {
-        self.settings.lock().waveform_layout = layout;
+    /// Changes the settings as the editor does.
+    #[cfg(test)]
+    pub(crate) fn change_settings(&self, change: impl FnOnce(&mut SessionSettings)) {
+        let mut settings = self.settings();
+        change(&mut settings);
+        self.update_editor_settings(settings);
     }
 
     pub(crate) fn update_editor_settings(&self, mut settings: SessionSettings) {
@@ -748,16 +730,6 @@ impl Session {
         let mut state = self.lock();
         state.host_track_name = name.filter(|value| !value.trim().is_empty()).map(str::to_owned);
         self.publish(&state);
-    }
-
-    pub(crate) fn set_retention(&self, retention: DurationChoice) {
-        self.settings.lock().retention = retention;
-        self.wake_consumer();
-    }
-
-    pub(crate) fn set_idle_resume(&self, idle_resume: AutoResumeDelay) {
-        self.settings.lock().idle_resume = idle_resume;
-        self.apply_capture_settings(&mut self.lock());
     }
 
     fn apply_capture_settings(&self, state: &mut State) {
@@ -1214,13 +1186,15 @@ impl Session {
             return SnapshotAttempt::Pending;
         }
         self.snapshot_for_shortcut_locked(&mut state, full_history)
-            .map_or(SnapshotAttempt::Empty, SnapshotAttempt::Ready)
+            .map_or(SnapshotAttempt::Empty, |job| {
+                SnapshotAttempt::Ready(Box::new(job))
+            })
     }
 
     #[cfg(test)]
     fn snapshot_for_shortcut(&self) -> Option<SnapshotJob> {
         match self.try_snapshot_for_shortcut(None) {
-            SnapshotAttempt::Ready(job) => Some(job),
+            SnapshotAttempt::Ready(job) => Some(*job),
             SnapshotAttempt::Pending | SnapshotAttempt::Empty => None,
         }
     }
@@ -1261,7 +1235,7 @@ impl Session {
             state.editing_pending = false;
             state.gesture_active = false;
         }
-        self.publish(&state);
+        self.publish(state);
         Some(SnapshotJob {
             tempo: self.host_tempo(),
             settings,
@@ -1364,7 +1338,7 @@ struct SnapshotJob {
 enum SnapshotAttempt {
     Pending,
     Empty,
-    Ready(SnapshotJob),
+    Ready(Box<SnapshotJob>),
 }
 
 impl SnapshotJob {
@@ -1789,7 +1763,7 @@ impl SenderWorker {
         let requests = session.snapshot_requests.lock().unwrap_or_else(|error| error.into_inner());
         for epoch in requests.try_iter() {
             match session.try_snapshot(Some(epoch), true) {
-                SnapshotAttempt::Ready(job) => session.queue_snapshot(job),
+                SnapshotAttempt::Ready(job) => session.queue_snapshot(*job),
                 SnapshotAttempt::Empty => {
                     *session.snapshot_result.lock().unwrap_or_else(|error| error.into_inner()) =
                         Some((epoch, 0..0, Err(crate::tr("No audio captured yet.").into())));
@@ -1809,7 +1783,7 @@ impl SenderWorker {
             }
             SnapshotAttempt::Ready(job) => {
                 self.pending_snapshots -= 1;
-                Some(job)
+                Some(*job)
             }
         }
     }
@@ -1840,6 +1814,7 @@ mod tests {
     use nice_plug::params::persist::PersistentField;
 
     use super::*;
+    use crate::surround::read_wav;
 
     #[test]
     fn wide_routes_keep_native_samples_and_share_the_history_budget() {
@@ -2400,7 +2375,7 @@ mod tests {
     fn idle_resume_does_not_pause_live_edits_or_release_an_explicit_pause() {
         for delay in AutoResumeDelay::ALL {
             let session = Session::new(SettingsStore::default());
-            session.set_idle_resume(delay);
+            session.change_settings(|settings| settings.idle_resume = delay);
             session.begin_waveform_gesture();
             let after_delay = Instant::now() - Duration::from_secs(u64::from(delay.seconds()) + 1);
             session.lock().last_interaction = after_delay;
@@ -2582,7 +2557,7 @@ mod tests {
         session.resume();
         assert!(!session.is_paused());
         assert_eq!(session.lock().selection, Some(8..24));
-        session.set_retention(DurationChoice::Seconds10);
+        session.change_settings(|settings| settings.retention = DurationChoice::Seconds10);
         session.consume();
         assert_eq!(session.positioned_snapshots(true).unwrap().1[0].first_frame(), 1000);
         let job = session.snapshot_for_shortcut().unwrap();
@@ -2683,7 +2658,7 @@ mod tests {
         let thread = worker.thread.take().unwrap();
         thread.thread().unpark();
         thread.join().unwrap();
-        session.set_idle_resume(AutoResumeDelay::Off);
+        session.change_settings(|settings| settings.idle_resume = AutoResumeDelay::Off);
         session.begin_waveform_gesture();
         session.consume();
         assert!(!session.is_paused());
@@ -2825,12 +2800,7 @@ mod tests {
         let mut settings = job.settings.clone();
         settings.saved_dir = output.clone();
         let (_, _, written) = SnapshotJob { settings, ..job }.write();
-        let wav = std::fs::read(&written.unwrap()[0]).unwrap();
-        let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
-        let samples: Vec<_> = wav[data..]
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-            .collect();
+        let (_, samples) = read_wav(&written.unwrap()[0]);
         assert_eq!(samples.len(), 12);
         assert_eq!((samples[0], samples[11]), (0.0, 0.0));
         assert_eq!(&samples[3..7], &[0.25; 4]);
@@ -2889,11 +2859,7 @@ mod tests {
             [vec![0.25_f32; 32], vec![0.5; 32]].concat(),
             [vec![0.75_f32; 32], vec![0.9; 32]].concat(),
         ]) {
-            let wav = std::fs::read(path).unwrap();
-            let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
-            let actual: Vec<_> = wav[data..].chunks_exact(4)
-                .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap())).collect();
-            assert_eq!(actual, expected);
+            assert_eq!(read_wav(path).1, expected);
             std::fs::remove_file(path).unwrap();
         }
         std::fs::remove_dir(output).unwrap();
@@ -3101,13 +3067,12 @@ mod tests {
             thread::park_timeout(Duration::from_secs(5));
             started.elapsed() < Duration::from_secs(2)
         };
-        let commands: [(&str, &dyn Fn()); 7] = [
+        let commands: [(&str, &dyn Fn()); 6] = [
             ("snapshot", &|| session.request_snapshot()),
             ("resume", &|| session.resume()),
             ("clear", &|| session.clear()),
             ("gesture", &|| session.begin_waveform_gesture()),
             ("selection", &|| session.set_snapshot_selection(None)),
-            ("retention", &|| session.set_retention(DurationChoice::Seconds60)),
             ("settings", &|| session.update_editor_settings(session.settings())),
         ];
         for (name, command) in commands {

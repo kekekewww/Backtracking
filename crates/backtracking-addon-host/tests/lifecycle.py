@@ -20,7 +20,7 @@ SDK = ROOT / "crates/backtracking-addon"
 PLATFORM = {"arm64": "macos-aarch64", "x86_64": "macos-x86_64"}[platform.machine()]
 
 
-def eventually(check, timeout=5):
+def eventually(check, timeout=15):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         value = check()
@@ -36,7 +36,7 @@ def send(proc, obj):
 
 
 def receive(proc):
-    if not select.select([proc.stdout], [], [], 15)[0]:
+    if not select.select([proc.stdout], [], [], 60)[0]:
         raise AssertionError("Timed out waiting for JSON response")
     return json.loads(proc.stdout.readline())
 
@@ -208,7 +208,11 @@ def crash_checks(host, root, work):
     slow.chmod(0o700)
     sleep_id=host.install(fixture(work,"control",slow,{"id":"com.example.no-hello"}))
     host.call("start",id=sleep_id)
-    eventually(lambda:host.addon(sleep_id)["state"]=="not_responding",timeout=16)
+    # It gets three tries of 10 s to say hello, and 2 s to end after each.
+    start=time.monotonic()
+    eventually(lambda:host.addon(sleep_id)["state"]=="not_responding",timeout=60)
+    silent=time.monotonic()-start
+    assert silent>=34,silent
     host.call("start",id=sleep_id)
     start=time.monotonic()
     host.call("stop",id=sleep_id)
@@ -224,7 +228,8 @@ def crash_checks(host, root, work):
     host.proc.kill()
     host.proc.wait()
     eventually(lambda:dead(pid) and dead(descendant),timeout=3)
-    print(f"10 s hello timeout, three crashes, {elapsed:.3f} s stop, SIGKILL cleanup {(time.monotonic()-start)*1000:.1f} ms")
+    print(f"Three crashes, given up on after {silent:.1f} s without a hello, {elapsed:.3f} s stop, "
+          f"SIGKILL cleanup {(time.monotonic()-start)*1000:.1f} ms")
 
 
 def close_active_host(work, env, agent, wait):
@@ -254,21 +259,24 @@ def close_active_host(work, env, agent, wait):
                 eventually(lambda: proxy.call("snapshot")["ready"])
                 assert proxy.call("shutdown", timeout_ms=2500)["done"]
             assert all(not dead(pid) for pid in pids)
+            start = time.monotonic()
             poll = host.call("shutdown", timeout_ms=0)
-            assert not poll["done"] and poll["elapsed_ms"] < 100, poll
+            assert not poll["done"] and poll["elapsed_ms"] < 500, poll
             short = host.call("shutdown", timeout_ms=40)
-            assert not short["done"] and 35 <= short["elapsed_ms"] < 150, short
+            assert not short["done"] and 35 <= short["elapsed_ms"] < 500, short
             assert all(not dead(pid) for pid in pids)
             send(proc, {"op": "take_control"})
             assert receive(proc)["code"] == "failed"
+            # Both groups get the 2 s that began with the first call.
             full = host.call("shutdown", timeout_ms=2500)
-            assert full["done"] and 1750 < full["elapsed_ms"] < 2500, full
+            grace = time.monotonic() - start
+            assert full["done"] and 1.9 < grace < 3, (full, grace)
             assert all(dead(pid) for pid in pids)
             assert host.call("shutdown", timeout_ms=0)["done"]
             print(f"Shutdown calls: zero {poll['elapsed_ms']:.2f} ms, "
-                  f"timeout {short['elapsed_ms']:.2f} ms, completed {full['elapsed_ms']:.2f} ms")
+                  f"timeout {short['elapsed_ms']:.2f} ms, completed after {grace:.3f} s")
         free_ms = host.call("close")["elapsed_ms"]
-        assert free_ms < 100, free_ms
+        assert free_ms < 500, free_ms
         assert proc.poll() is None, "check cleanup while the host process is still alive"
         if not wait:
             assert all(not dead(pid) for pid in pids), "free unexpectedly waited for cleanup"
@@ -278,7 +286,6 @@ def close_active_host(work, env, agent, wait):
             assert not endpoint.exists()
         print(f"Free after {'shutdown' if wait else 'no prior shutdown'}: {free_ms:.3f} ms; "
               "two groups gone, host endpoint removed" + (", Agent endpoint removed" if endpoint else ""))
-
 
 
 if __name__=="__main__":

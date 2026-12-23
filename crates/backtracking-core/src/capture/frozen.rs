@@ -1223,6 +1223,7 @@ mod tests {
             assert_eq!(bits(&read), bits(&expected));
 
             for channel in 0..track.channels() {
+                #[allow(clippy::reversed_empty_ranges)] // The last one ends before it starts.
                 for range in [
                     0..2_173,
                     127..1_025,

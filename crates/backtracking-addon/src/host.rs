@@ -36,6 +36,7 @@ pub struct Host {
 }
 
 /// A completed handshake or a failed incoming connection.
+#[allow(clippy::large_enum_variant)] // There is one for each connection, taken apart at once.
 pub enum HostEvent {
     Connected(Connection),
     Rejected { id: Option<String>, reason: String },

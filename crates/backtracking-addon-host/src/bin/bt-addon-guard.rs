@@ -7,7 +7,7 @@ mod unix {
     use std::{
         io::{self, Write},
         os::{fd::AsFd, unix::process::ExitStatusExt},
-        process::{Command, Stdio},
+        process::{Child, Command, Stdio},
     };
     #[cfg(target_os = "macos")]
     fn close_inheritable(fd: libc::c_int) -> io::Result<()> {
@@ -65,6 +65,37 @@ mod unix {
         assert_ne!(unsafe { libc::fcntl(1, libc::F_GETFD) }, -1);
     }
 
+    /// Tells the host the exit code of `child` when it ends. Returns early when the host is gone.
+    fn report_exit(child: &mut Child) {
+        let mut fd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let _ = writeln!(
+                        io::stdout().lock(),
+                        "{}",
+                        status
+                            .code()
+                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+                    );
+                    return;
+                }
+                Err(_) => return,
+                Ok(None) => {}
+            }
+            let result = unsafe { libc::poll(&mut fd, 1, 50) };
+            if result > 0
+                || (result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+            {
+                return;
+            }
+        }
+    }
+
     pub(super) fn run() {
         #[cfg(target_os = "macos")]
         if let Err(err) = close_inherited_files() {
@@ -92,33 +123,8 @@ mod unix {
             }
         };
         // Even if the host died during spawn, continue directly to group cleanup.
-        let reported = writeln!(io::stdout().lock(), "{}", child.id()).is_ok();
-        let mut fd = libc::pollfd {
-            fd: 0,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        while reported {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let _ = writeln!(
-                        io::stdout().lock(),
-                        "{}",
-                        status
-                            .code()
-                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-                    );
-                    break;
-                }
-                Err(_) => break,
-                Ok(None) => {}
-            }
-            let result = unsafe { libc::poll(&mut fd, 1, 50) };
-            if result > 0
-                || (result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
-            {
-                break;
-            }
+        if writeln!(io::stdout().lock(), "{}", child.id()).is_ok() {
+            report_exit(&mut child);
         }
         unsafe {
             libc::killpg(0, libc::SIGKILL);

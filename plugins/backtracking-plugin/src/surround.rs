@@ -352,6 +352,21 @@ fn write_mask(path: &Path, channels: usize, mask: u32) -> io::Result<()> {
 }
 
 #[cfg(test)]
+/// The channel count and the float samples of a WAV written with the default profile.
+pub(crate) fn read_wav(path: &Path) -> (usize, Vec<f32>) {
+    let bytes = std::fs::read(path).unwrap();
+    let channels = usize::from(u16::from_le_bytes([bytes[22], bytes[23]]));
+    let data = bytes.windows(4).position(|c| c == b"data").unwrap() + 8;
+    let samples = bytes[data..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    (channels, samples)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use vst3::Steinberg::Vst::SpeakerArr::*;
@@ -434,20 +449,6 @@ mod tests {
                 .all(|b| f32::from_le_bytes(*b) == 0.375)
         );
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// The channel count and the float samples of a WAV written with the default profile.
-    fn read_wav(path: &Path) -> (usize, Vec<f32>) {
-        let bytes = std::fs::read(path).unwrap();
-        let channels = usize::from(u16::from_le_bytes([bytes[22], bytes[23]]));
-        let data = bytes.windows(4).position(|c| c == b"data").unwrap() + 8;
-        let samples = bytes[data..]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
-        (channels, samples)
     }
 
     fn rms(samples: impl Iterator<Item = f32>) -> f64 {

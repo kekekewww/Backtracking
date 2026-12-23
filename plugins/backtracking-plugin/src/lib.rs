@@ -775,30 +775,24 @@ mod tests {
     #[test]
     fn plugin_state_round_trips_instance_settings_without_audio_or_pause() {
         let original = Backtracking::default();
-        original.session.set_retention(DurationChoice::Seconds60);
-        original.session.set_idle_resume(AutoResumeDelay::Off);
-        let mut capture_settings = original.session.settings();
-        capture_settings.retain_silence = true;
-        original.session.update_editor_settings(capture_settings);
-        original.session.set_panel_transparency(75);
-        original.session.set_accent([224, 90, 155]);
-        original.session.set_meter_mode(MeterMode::Lufs);
-        original.session.set_show_waveform_only(true);
-        original.session.set_waveform_layout(WaveformLayout::Stereo);
-        original.session.set_wav_export(
-            WavExportProfile {
+        let folder = std::env::temp_dir().join("Backtracking 測試");
+        original.session.change_settings(|settings| {
+            settings.retention = DurationChoice::Seconds60;
+            settings.idle_resume = AutoResumeDelay::Off;
+            settings.retain_silence = true;
+            settings.panel_transparency = 75;
+            settings.accent = [224, 90, 155];
+            settings.meter_mode = MeterMode::Lufs;
+            settings.show_waveform_only = true;
+            settings.waveform_layout = WaveformLayout::Stereo;
+            settings.wav_profile = WavExportProfile {
                 sample_rate: 96_000,
                 sample_format: WavSampleFormat::Pcm24,
-            },
-            true,
-        );
-        let output = std::env::temp_dir()
-            .join("Backtracking 測試")
-            .join("output");
-        original.session.set_output_dir(output);
-        original
-            .session
-            .set_saved_dir(std::env::temp_dir().join("Backtracking 測試").join("saved"));
+            };
+            settings.force_mono = true;
+        });
+        original.session.set_output_dir(folder.join("output"));
+        original.session.set_saved_dir(folder.join("saved"));
         let worker = Worker::new(original.session.clone(), 1_000, 1, 256).unwrap();
         worker.push(&[&mut [0.5; 32]]);
         original.session.pause();

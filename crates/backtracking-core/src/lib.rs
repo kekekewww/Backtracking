@@ -37,7 +37,7 @@ pub use local_time::LocalTime;
 pub use meter::MeterReadings;
 pub use positions::{FrozenPositionTrack, Position, PositionKey, PositionTrack, MAX_POSITION_BYTES};
 pub use preview::{Preview, PreviewGate, PreviewSlot, SlotRender};
-pub use queue::{AudioQueue, TimedAudioQueue, TimedPacket};
+pub use queue::{TimedAudioQueue, TimedPacket};
 pub use sender::{
     capture_clock_ns, discover_senders, discover_snapshot_targets, new_sender_id,
     request_sender_snapshot, SenderEndpoint, SenderInfo, SenderPacket, SenderReceiver,

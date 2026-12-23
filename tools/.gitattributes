@@ -7,3 +7,6 @@ inspect_wav.py text eol=lf
 # Quiet capture evidence.
 quiet_process_fixture.rs text eol=lf
 run_native_quiet_smoke.ps1 text eol=lf
+
+# Bash stops at the line ends that Git writes on Windows.
+clippy.sh text eol=lf

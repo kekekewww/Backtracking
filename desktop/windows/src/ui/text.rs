@@ -164,7 +164,7 @@ pub(crate) trait Words: Copy {
     /// Most keys are named as the keyboard has them printed.
     fn key_name(self, key: Key) -> String {
         match key {
-            Key::KeyLeftOf1 => self.tr("the key left of 1").to_owned(),
+            Key::LeftOf1 => self.tr("the key left of 1").to_owned(),
             Key::ArrowUp => self.tr("Up Arrow").to_owned(),
             Key::ArrowDown => self.tr("Down Arrow").to_owned(),
             Key::ArrowLeft => self.tr("Left Arrow").to_owned(),

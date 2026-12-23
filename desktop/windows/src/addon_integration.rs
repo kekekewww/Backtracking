@@ -309,12 +309,12 @@ fn test_tone_child() {
             .request_edit_snapshot()
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
-        if let Some(snapshot) = snapshot {
-            if snapshot.snapshots.first().is_some_and(|track| {
+        if let Some(snapshot) = snapshot
+            && snapshot.snapshots.first().is_some_and(|track| {
                 track.channels() == 6 && track.frame_range().end - track.frame_range().start >= 4096
-            }) {
-                break snapshot;
-            }
+            })
+        {
+            break snapshot;
         }
         assert!(
             Instant::now() < capture_deadline,
@@ -752,8 +752,10 @@ fn check_mono_wav(path: &Path, expected: &[f32]) {
         } else if id == b"data" {
             assert_eq!(bytes.len(), expected.len() * 4);
             let actual: Vec<_> = bytes
-                .chunks_exact(4)
-                .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&sample| f32::from_le_bytes(sample))
                 .collect();
             assert_eq!(
                 actual, expected,

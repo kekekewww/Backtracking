@@ -596,12 +596,12 @@ impl AddonSources {
         history_note: Option<String>,
     ) -> LaneOutcome {
         let snapshot = Arc::clone(&self.snapshot);
-        let mut outcome = LaneOutcome::default();
-        outcome.covered = !matches!(
-            source_state(&snapshot, addon_id, source_id),
-            SourceState::Ready { .. }
-        );
-        match source_state(&snapshot, addon_id, source_id) {
+        let state = source_state(&snapshot, addon_id, source_id);
+        let mut outcome = LaneOutcome {
+            covered: !matches!(state, SourceState::Ready { .. }),
+            ..LaneOutcome::default()
+        };
+        match state {
             SourceState::Ready { addon, source } => self.ready(
                 ui,
                 handle,
@@ -1041,6 +1041,13 @@ mod tests {
         }
     }
 
+    fn showing(addons: Vec<AddonInfo>) -> AddonSources {
+        AddonSources {
+            snapshot: Arc::new(snapshot(addons)),
+            ..AddonSources::default()
+        }
+    }
+
     fn snapshot(addons: Vec<AddonInfo>) -> AddonSnapshot {
         AddonSnapshot {
             revision: 1,
@@ -1206,12 +1213,7 @@ mod tests {
 
     #[test]
     fn the_compact_transport_shows_the_position_and_total() {
-        let mut sources = AddonSources::default();
-        sources.snapshot = Arc::new(snapshot(vec![addon(
-            "com.example.a",
-            true,
-            AddonState::Running,
-        )]));
+        let mut sources = showing(vec![addon("com.example.a", true, AddonState::Running)]);
         let now = Instant::now();
         let chip = sources.chip("com.example.a", "main", now).unwrap();
         assert!(chip.playing);
@@ -1298,12 +1300,7 @@ mod tests {
 
     #[test]
     fn the_lane_draws_its_formats_file_button_and_transport_without_a_manager() {
-        let mut sources = AddonSources::default();
-        sources.snapshot = Arc::new(snapshot(vec![addon(
-            "com.example.a",
-            true,
-            AddonState::Running,
-        )]));
+        let mut sources = showing(vec![addon("com.example.a", true, AddonState::Running)]);
         let outcome = draw_lane(&mut sources, Some(6));
         // Six channels: each has its own row, so no route applies.
         assert!(!outcome.show_route);
@@ -1321,21 +1318,13 @@ mod tests {
             channels: vec!["L".into(), "R".into()],
             positioned: false,
         }]);
-        let mut sources = AddonSources::default();
-        sources.snapshot = Arc::new(snapshot(vec![stereo]));
-        assert!(draw_lane(&mut sources, None).show_route);
+        assert!(draw_lane(&mut showing(vec![stereo]), None).show_route);
     }
 
     #[test]
     fn a_missing_source_has_no_route() {
-        let mut sources = AddonSources::default();
-        sources.snapshot = Arc::new(snapshot(vec![addon(
-            "com.example.a",
-            false,
-            AddonState::Stopped,
-        )]));
+        let mut sources = showing(vec![addon("com.example.a", false, AddonState::Stopped)]);
         assert!(!draw_lane(&mut sources, Some(2)).show_route);
-        sources.snapshot = Arc::new(snapshot(Vec::new()));
-        assert!(!draw_lane(&mut sources, Some(2)).show_route);
+        assert!(!draw_lane(&mut showing(Vec::new()), Some(2)).show_route);
     }
 }

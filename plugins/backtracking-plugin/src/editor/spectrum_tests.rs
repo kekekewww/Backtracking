@@ -322,8 +322,8 @@ impl Canvas {
                 ((clip.bottom() * pixels_per_point).ceil() as usize).min(self.height),
             ];
             let texture = textures.get(&mesh.texture_id);
-            for triangle in mesh.indices.chunks_exact(3) {
-                let [a, b, c] = [0, 1, 2].map(|corner| mesh.vertices[triangle[corner] as usize]);
+            for triangle in mesh.indices.as_chunks().0 {
+                let [a, b, c] = triangle.map(|corner| mesh.vertices[corner as usize]);
                 self.triangle([a, b, c], pixels_per_point, clip, texture);
             }
         }

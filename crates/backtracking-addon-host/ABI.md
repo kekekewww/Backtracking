@@ -117,7 +117,7 @@ no_audio, no_selection, failed, timeout.
 BtFrozenPositions points directly to a backtracking_core::FrozenPositionTrack from
 the same crate; track_ffi.rs can borrow it as &FrozenPositionTrack for preview/export.
 Clone that value when its lifetime must extend beyond the caller's handle.
-bt_capture_clock_ns uses the Sender clock. Map timestamps via
+The times of position keys are on the Sender clock. Map them via
 SynchronizedCapture::retained_frame_at. Forward take_frame_clock_eviction values to
 bt_positions_clock_evicted_before before retaining or freezing. Each live lane has a
 6 MiB key budget. Retention starts at max(first, clock_floor); ordinary retention
@@ -133,10 +133,10 @@ wakes the guard to terminate its group. What the add-on prints goes to its log. 
 input is empty.
 
 ## Local backend verification
-From the checkout root with Rust 1.99.1, set HOME and TMPDIR to dedicated test
-directories. Build the host workspace and the SDK test programs and run the lifecycle
-test. Pass the optional Agent package to include a real stdio MCP call to get_state.
-The reply's capture data in this test comes from the CLI fixture.
+From the checkout root of a Mac, build the host workspace and the SDK test programs and
+run the lifecycle test. It keeps all it writes below target. Pass the optional Agent package
+to include a real stdio MCP call to get_state. The reply's capture data in this test comes
+from the CLI fixture. The macOS job of the desktop verification workflow runs it too.
 
 ```sh
 cargo build --locked -p backtracking-addon-host

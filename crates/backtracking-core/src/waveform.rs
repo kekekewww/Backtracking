@@ -186,6 +186,7 @@ pub struct TimelineGuides {
 /// Select the exact guides to both draw and snap to. `bars` must be sorted by
 /// retained frame position. Seconds stay anchored at retained frame zero and
 /// use multiples of the selected interval when a long view needs fewer lines.
+#[allow(clippy::too_many_arguments)]
 pub fn timeline_guides(
     visible: Range<u64>,
     sample_rate: u32,

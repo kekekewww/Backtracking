@@ -7553,7 +7553,7 @@ struct ColumnColors<'a> {
 /// in the colour of the row's `channel` (its label) or the waveform's, and in the selected
 /// colour across `selection`, given as fractions of the row's width.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn paint_row_waveform(
     painter: &egui::Painter,
     audio: Rect,
@@ -7931,6 +7931,7 @@ impl eframe::App for Recorder {
             .preference_writer
             .as_ref()
             .and_then(PreferenceWriter::poll_error)
+            .or_else(|| self.controller.group_preference_error())
         {
             self.message = settings_not_saved(&error);
         }
@@ -9297,7 +9298,7 @@ mod tests {
             alt: true,
             ..Modifiers::NONE
         };
-        assert_eq!(press(&hotkeys, alt, K::KeyLeftOf1), None);
+        assert_eq!(press(&hotkeys, alt, K::LeftOf1), None);
         assert_eq!(press(&hotkeys, none, K::Escape), None);
         // A held key still runs nothing more.
         let held = egui::Event::Key {
@@ -10869,7 +10870,7 @@ mod tests {
         assert_eq!(label_gutter(2, true), Some(stack::LABEL_GUTTER));
         assert_eq!(label_gutter(3, false), Some(LETTER_GUTTER));
         assert_eq!(label_gutter(6, true), Some(LETTERED_GUTTER));
-        assert!(LETTERED_GUTTER > stack::LABEL_GUTTER);
+        const { assert!(LETTERED_GUTTER > stack::LABEL_GUTTER) };
 
         // 64 lanes in 500 points: 35 rows show, and the column scrolls by whole rows.
         let (boxes, column) = stack::lay_out_column(500.0, &[mono; 64], 40);
