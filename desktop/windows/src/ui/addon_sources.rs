@@ -862,7 +862,12 @@ impl AddonSources {
                     egui::Slider::new(&mut value, 0.0..=duration)
                         .show_value(false)
                         .trailing_fill(true),
-                );
+                )
+                .accessible_name(language.tr("Position"));
+                // Without this it is a bare number of seconds.
+                ui.ctx().accesskit_node_builder(slider.id, |node| {
+                    node.set_value(format!("{} / {}", clock(value), clock(duration)));
+                });
                 let held = slider.dragged() || slider.is_pointer_button_down_on();
                 released =
                     next_draft.update(value, slider.changed(), held && !slider.drag_stopped());

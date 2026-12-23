@@ -15,6 +15,7 @@ use crate::controller::{
 use crate::file_drag;
 use crate::hotkeys::{Action, Binding, Hotkeys, Modifiers, Scope};
 use crate::lane_key;
+use crate::options_reader::OptionsReader;
 use crate::playback::PreviewPlayer;
 use crate::preferences::{
     BORDER_WIDTHS, DEFAULT_ACCENT, Key, MeterMode, PairRender, PreferenceWriter, Preferences,
@@ -41,8 +42,9 @@ use backtracking_ui::{
     auto_resume_label, cleanup_age_label, configure_options_menu, configure_options_style,
     dragged_fades, fade_end_at, fade_waveform_bins, fit_frame_range, flag_handle_at, history_label,
     icon_button, meter_number, next_step, options_choice, options_control_right,
-    options_control_width, options_field, options_group_heading, options_heading_text,
-    options_list, options_menu_height, options_navigation_item, options_note, options_value,
+    options_control_width, options_field, options_group_heading, options_heading_node,
+    options_heading_text, options_list, options_menu_height, options_navigation,
+    options_navigation_item, options_note, options_section, options_value,
     paint_colored_waveform_trace, paint_empty_text, paint_fades, paint_guide_lines, paint_playhead,
     paint_transport_glyph, paint_waveform_trace, remeasure_options_menu, short_history_note,
     status_led, status_line, trace_bin, waiting_text, wav_format_label, wav_rate_label,
@@ -75,6 +77,7 @@ mod flag_keys;
 mod harness;
 mod hotkeys_page;
 mod look;
+mod reader;
 mod spectrum;
 #[cfg(test)]
 mod test_profile;
@@ -514,6 +517,8 @@ struct Recorder {
     options_open: bool,
     options_in_taskbar: bool,
     options_focus_requested: bool,
+    /// What a screen reader finds in the Options window, and does there.
+    options_reader: OptionsReader,
     options_section: OptionsSection,
     addons_page: AddonsPage,
     /// What add-on sources add to the Sources section, and the compact transport.
@@ -623,6 +628,8 @@ struct Recorder {
     selection_whole: Vec<bool>,
     /// The waveform as the keyboard focus knows it, once it was drawn.
     waveform_id: Option<egui::Id>,
+    /// What a screen reader is told without asking.
+    announcer: reader::Announcer,
     /// The row a drag-out without a selection takes while rows are separate.
     drag_row: Option<RowSource>,
     /// While a drag selecting rows is past the edge of a lane that scrolls, when that lane
@@ -1514,6 +1521,7 @@ const TRANSPORT_MIN_LANE_HEIGHT: f32 = 22.0;
 /// A lane's compact transport: play or pause, and the position.
 struct TransportChip {
     rect: Rect,
+    lane: usize,
     addon_id: String,
     source_id: String,
     chip: addon_sources::Chip,
@@ -2049,6 +2057,7 @@ impl Recorder {
             options_open: false,
             options_in_taskbar: false,
             options_focus_requested: false,
+            options_reader: OptionsReader::default(),
             options_section: OptionsSection::Actions,
             addons_page: AddonsPage::default(),
             addon_sources: AddonSources::new(startup::test_instance().is_some()),
@@ -2120,6 +2129,7 @@ impl Recorder {
             selection_rows: Vec::new(),
             selection_whole: vec![false; MAX_LANES],
             waveform_id: None,
+            announcer: reader::Announcer::default(),
             drag_row: None,
             edge_scroll: None,
             lane_key: None,
@@ -3919,7 +3929,8 @@ impl Recorder {
         let unmeasured = mode == MeterMode::Lufs
             && readings.is_some_and(|readings| readings.momentary_lufs.is_none());
         let number = meter_number(value, mode == MeterMode::Vu);
-        let text = if self.dual_source() {
+        let dual = self.dual_source();
+        let text = if dual {
             format!("{} {number} {}", lane_name(lane), mode.unit())
         } else {
             format!("{number} {}", mode.unit())
@@ -3930,7 +3941,12 @@ impl Recorder {
             102.0
         };
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::hover());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &text));
+        response.widget_info(|| {
+            let mut info =
+                egui::WidgetInfo::labeled(egui::Role::Status, true, meter_name(dual, lane));
+            info.current_text_value = Some(format!("{number} {}", mode.unit()));
+            info
+        });
         if unmeasured {
             response.on_hover_text(format!(
                 "{}\n{}",
@@ -4201,7 +4217,7 @@ impl Recorder {
         };
         if self.test_copy {
             // The installed app's Options window has the plain title, and windows are found
-            // by title (`tray::prepare_options_window`).
+            // by title (`tray::window_titled`).
             title.push_str(" (test copy)");
         }
         let size = self
@@ -4258,8 +4274,12 @@ impl Recorder {
             if std::mem::take(&mut self.options_focus_requested)
                 && class == egui::ViewportClass::Immediate
             {
-                if !self.options_in_taskbar {
-                    tray::prepare_options_window(&title);
+                if let Some(window) = tray::window_titled(&title) {
+                    if !self.options_in_taskbar {
+                        tray::prepare_options_window(window);
+                    }
+                    self.options_reader
+                        .connect(ui.ctx(), options_viewport(), HWND(window));
                 }
                 ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
                 ui.ctx()
@@ -4289,6 +4309,7 @@ impl Recorder {
             }
             action
         });
+        self.options_reader.publish();
         if self.waveform_only != waveform_only {
             self.apply_waveform_mode(ctx, frame);
         } else {
@@ -4330,6 +4351,7 @@ impl Recorder {
         ui: &mut egui::Ui,
         frame: &eframe::Frame,
     ) -> Option<OptionsAction> {
+        self.announcer.show(ui.ctx());
         configure_options_style(ui);
         egui::Panel::left("options-navigation")
             .exact_size(OPTIONS_NAVIGATION_WIDTH)
@@ -4339,16 +4361,18 @@ impl Recorder {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add_space(6.0);
                 let language = Language::current();
-                for section in OptionsSection::ALL {
-                    if !self.primary && section == OptionsSection::Updates {
-                        continue;
+                options_navigation(ui, tr("Options"), |ui| {
+                    for section in OptionsSection::ALL {
+                        if !self.primary && section == OptionsSection::Updates {
+                            continue;
+                        }
+                        let selected = self.options_section == section;
+                        let title = section.title(language);
+                        if options_navigation_item(ui, title, selected, self.accent).clicked() {
+                            self.options_section = section;
+                        }
                     }
-                    let selected = self.options_section == section;
-                    let title = section.title(language);
-                    if options_navigation_item(ui, title, selected, self.accent).clicked() {
-                        self.options_section = section;
-                    }
-                }
+                });
             });
         // Changes apply at once and the window closes from its title bar or with Escape, so
         // the only thing left for a footer is a message, when there is one.
@@ -4366,9 +4390,9 @@ impl Recorder {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(22))
             .show(ui, |ui| {
-                let title =
-                    options_heading_text(ui, self.options_section.title(Language::current()), 20.0);
-                ui.label(title);
+                let title = self.options_section.title(Language::current());
+                let heading = ui.label(options_heading_text(ui, title, 20.0));
+                options_heading_node(&heading, title, 1);
                 ui.add_space(2.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -4833,11 +4857,7 @@ impl Recorder {
         });
         let dual = self.dual_source();
         for lane in 0..self.lane_count() {
-            let label = if dual {
-                tr_with("Meter {source}", &[("source", &lane_name(lane))])
-            } else {
-                tr("Meter").to_owned()
-            };
+            let label = meter_name(dual, lane);
             ui.push_id(lane, |ui| {
                 options_field(ui, &label, |ui| {
                     if options_choice(
@@ -4897,8 +4917,8 @@ impl Recorder {
             .sum();
         ui.add_enabled_ui(self.gesture.is_none(), |ui| {
             for (lane, settings) in sources.iter_mut().enumerate() {
-                ui.push_id(lane, |ui| {
-                    let title = language.tr_with("Source {source}", &[("source", &lane_name(lane))]);
+                let title = language.tr_with("Source {source}", &[("source", &lane_name(lane))]);
+                options_section(ui, lane, &title, |ui| {
                     if source_heading(ui, &title, dual, language, lane) {
                         *settings = None;
                         return;
@@ -6455,6 +6475,25 @@ impl Recorder {
         chips
     }
 
+    /// What a press on `chip` does, or that its group is the one on show.
+    fn group_tip(&self, chip: &GroupChip) -> String {
+        let language = Language::current();
+        if chip.current {
+            return language.tr_with(
+                "{label} is on show and is what you drag out",
+                &[("label", &chip.label)],
+            );
+        }
+        let next = self.lanes.iter().find_map(|plan| match &plan.kind {
+            LaneKind::Stack { groups, .. } if plan.lane == chip.lane => groups
+                .iter()
+                .find(|(id, _)| *id == chip.id)
+                .map(|(_, label)| label.as_str()),
+            _ => None,
+        });
+        language.tr_with("Show {label}", &[("label", &next.unwrap_or(&chip.label))])
+    }
+
     /// The compact transport of each lane whose add-on source reports one, at the lane's bottom
     /// left, after its group switch. It is left out of a lane too short or a window too narrow
     /// to take it without covering the waveform.
@@ -6502,6 +6541,7 @@ impl Recorder {
             }
             chips.push(TransportChip {
                 rect,
+                lane: plan.lane,
                 addon_id: addon_id.clone(),
                 source_id: source_id.clone(),
                 chip,
@@ -6726,24 +6766,7 @@ impl Recorder {
         let point = hover?;
         if let Some(chip) = chips.iter().find(|chip| chip.rect.contains(point)) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            return Some(if chip.current {
-                language.tr_with(
-                    "{label} is on show and is what you drag out",
-                    &[("label", &chip.label)],
-                )
-            } else {
-                let next = self.lanes.iter().find_map(|plan| match &plan.kind {
-                    LaneKind::Stack { groups, .. } if plan.lane == chip.lane => groups
-                        .iter()
-                        .find(|(id, _)| *id == chip.id)
-                        .map(|(_, label)| label.clone()),
-                    _ => None,
-                });
-                language.tr_with(
-                    "Show {label}",
-                    &[("label", &next.as_deref().unwrap_or(&chip.label))],
-                )
-            });
+            return Some(self.group_tip(chip));
         }
         if point.x >= inner.left() && point.x < inner.right() || !rect.contains(point) {
             return None;
@@ -8104,6 +8127,7 @@ impl eframe::App for Recorder {
                 } else {
                     self.show_status(ui, interaction_blocked);
                 }
+                self.read_waveform(ui, &response, plot, interaction_blocked);
                 let response = match lane_tip {
                     Some(tip) if window_cursor.is_none() && self.gesture.is_none() => {
                         response.on_hover_text_at_pointer(tip)
@@ -8244,6 +8268,15 @@ fn meters_shown(count: usize, available: f32, each: f32, more: f32) -> usize {
         count
     } else {
         fit(available - more).clamp(1, count.saturating_sub(1).max(1))
+    }
+}
+
+/// What the meter of `lane` is called, with its letter while there is more than one (`dual`).
+fn meter_name(dual: bool, lane: usize) -> String {
+    if dual {
+        tr_with("Meter {source}", &[("source", &lane_name(lane))])
+    } else {
+        tr("Meter").to_owned()
     }
 }
 

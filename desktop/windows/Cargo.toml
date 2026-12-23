@@ -22,7 +22,9 @@ sha2 = "0.10"
 backtracking-addon = { path = "../../crates/backtracking-addon", features = ["install"] }
 backtracking-addon-host = { path = "../../crates/backtracking-addon-host" }
 backtracking-core = { path = "../../crates/backtracking-core" }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+# What eframe connects the main window to screen readers with, here for the Options window.
+accesskit_windows = "0.35"
 rfd = "0.17"
 dunce = "1.0"
 winit = { version = "0.30", default-features = false }

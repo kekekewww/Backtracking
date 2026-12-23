@@ -4,6 +4,7 @@
 //! lays out its own frame around these pieces, so the pages read the same in both.
 
 use backtracking_core::waveform;
+use egui::accesskit::{Node, Role};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::options::combo_popup_height;
@@ -68,7 +69,54 @@ pub fn options_heading_text(ui: &egui::Ui, label: impl Into<String>, size: f32) 
 pub fn options_group_heading(ui: &mut egui::Ui, label: &str) {
     ui.add_space(2.0);
     let text = options_heading_text(ui, label, 15.0);
-    ui.label(text);
+    let heading = ui.label(text);
+    options_heading_node(&heading, label, 2);
+}
+
+/// Makes the label `heading` a heading for screen readers too, which can go from one to the
+/// next. A page's title has `level` 1.
+pub fn options_heading_node(heading: &egui::Response, text: &str, level: usize) {
+    heading.ctx.accesskit_node_builder(heading.id, |node| {
+        node.set_role(Role::Heading);
+        node.set_level(level);
+        // A label is read by its value, anything else by its name.
+        node.clear_value();
+        node.set_label(text);
+    });
+}
+
+/// The list of pages on the left, which a screen reader finds as one set of tabs.
+pub fn options_navigation<R>(
+    ui: &mut egui::Ui,
+    name: &str,
+    items: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    options_group(ui, name, Role::TabList, name, items)
+}
+
+/// A part of a page that has a name of its own, such as one source among several. Screen
+/// readers say the name on the way in, so the same controls in the next part are told apart.
+pub fn options_section<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    options_group(ui, id, Role::Group, name, contents)
+}
+
+fn options_group<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    role: Role,
+    name: &str,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let group = egui::UiBuilder::new()
+        .id_salt(id)
+        .accessibility_role(role)
+        .accessibility_label(name);
+    ui.scope_builder(group, contents).inner
 }
 
 /// One page in the list on the left. Its size never depends on whether it is selected.
@@ -81,7 +129,11 @@ pub fn options_navigation_item(
     let size = Vec2::new(ui.available_width(), OPTIONS_NAVIGATION_ROW);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+        egui::WidgetInfo::selected(Role::Tab, true, selected, label)
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.clear_toggled();
+        node.set_selected(selected);
     });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -185,7 +237,29 @@ pub fn remeasure_options_menu(ctx: &egui::Context, menu: egui::LayerId) {
     }
 }
 
+/// Where the list whose row was just pressed without the mouse is kept, as its popup's id.
+fn pressed_menu() -> egui::Id {
+    egui::Id::unique("options-menu-pressed")
+}
+
+/// Closes the open list `ui` when one of its rows is pressed with the keyboard or by a screen
+/// reader. egui itself closes a list only after a click.
+fn close_menu_after_key(ui: &egui::Ui) {
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    let rows: Vec<egui::Id> = ctx.viewport(|viewport| {
+        viewport.prev_pass.widgets.get_layer(layer).map(|row| row.id).collect()
+    });
+    let pressed = !ui.input(|input| input.pointer.any_click())
+        && rows.into_iter().any(|row| ctx.read_response(row).is_some_and(|row| row.clicked()));
+    if pressed {
+        ui.close();
+        // `options_named` gives the keyboard back to the drop-down.
+        ctx.data_mut(|data| data.insert_temp(pressed_menu(), layer.id));
+    }
+}
+
 pub fn configure_options_menu(ui: &mut egui::Ui, width: f32) {
+    close_menu_after_key(ui);
     configure_options_style(ui);
     ui.set_max_width(width);
     ui.spacing_mut().item_spacing.y = OPTIONS_MENU_ROW_GAP;
@@ -195,6 +269,14 @@ pub fn configure_options_menu(ui: &mut egui::Ui, width: f32) {
 /// A named setting: the name on the left and its control on the right, or stacked when the
 /// form is too narrow for both.
 pub fn options_field<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    options_named(ui, label, |ui| options_row(ui, label, control))
+}
+
+fn options_row<R>(
     ui: &mut egui::Ui,
     label: &str,
     control: impl FnOnce(&mut egui::Ui) -> R,
@@ -218,6 +300,77 @@ pub fn options_field<R>(
         });
         ui.vertical(|ui| control(ui)).inner
     }).inner
+}
+
+/// Tells screen readers that the controls `add` draws belong to the setting `name`: egui
+/// knows nothing of a name that stands beside a control. A drop-down among them gets the
+/// keyboard back when a row of its list was pressed.
+pub fn options_named<R>(
+    ui: &mut egui::Ui,
+    name: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    // egui keeps the widgets of a layer in the order they were added. An open drop-down list
+    // is a layer of its own.
+    let layer = ui.layer_id();
+    let before = ui.ctx().viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).count());
+    let result = add(ui);
+    let pressed: Option<egui::Id> = ui.ctx().data(|data| data.get_temp(pressed_menu()));
+    let (owner, described) = ui.ctx().viewport(|viewport| {
+        let pass = &viewport.this_pass;
+        let added = || pass.widgets.get_layer(layer).skip(before).map(|widget| widget.id);
+        let owner = pressed.and_then(|menu| added().find(|id| id.with("popup") == menu));
+        let described: Vec<egui::Id> = pass.accesskit_state.iter()
+            .flat_map(|tree| added().filter(|id| tree.nodes.contains_key(id)))
+            .collect();
+        (owner, described)
+    });
+    if let Some(owner) = owner {
+        ui.ctx().memory_mut(|memory| memory.request_focus(owner));
+        ui.ctx().data_mut(|data| data.remove::<egui::Id>(pressed_menu()));
+    }
+    for id in described {
+        // Where a drop-down keeps its list.
+        let open = egui::Popup::is_id_open(ui.ctx(), id.with("popup"));
+        ui.ctx().accesskit_node_builder(id, |node| name_control(node, name, open));
+    }
+    result
+}
+
+fn name_control(node: &mut Node, setting: &str, open: bool) {
+    // The tooltip that shows a shortened text in full would be read after the text.
+    if node.description().is_some() && node.description() == node.value() {
+        node.clear_description();
+    }
+    let role = node.role();
+    let named = matches!(
+        role,
+        Role::Button
+            | Role::ColorWell
+            | Role::ComboBox
+            | Role::Slider
+            | Role::SpinButton
+            | Role::TextInput
+    );
+    if !named || !node.labelled_by().is_empty() {
+        return;
+    }
+    if role == Role::ComboBox {
+        node.set_expanded(open);
+    }
+    // A control without a text of its own has its tooltip for a name, or the word "Color",
+    // in English in every language.
+    let own = node.label().filter(|own| {
+        !own.is_empty()
+            && Some(*own) != node.value()
+            && Some(*own) != node.description()
+            && !(role == Role::ColorWell && *own == "Color")
+    });
+    let name = match own {
+        Some(own) => format!("{setting}, {own}"),
+        None => setting.to_owned(),
+    };
+    node.set_label(name);
 }
 
 /// A drop-down for one of `choices`. True when the user picked a different one.
@@ -486,5 +639,154 @@ mod tests {
         }
         assert_eq!(clicked, 1);
         assert!(sizes.iter().all(|size| *size == Vec2::new(172.0, OPTIONS_NAVIGATION_ROW)));
+    }
+
+    /// Frames of one page as a screen reader gets them.
+    struct Page {
+        context: egui::Context,
+    }
+
+    impl Page {
+        fn new() -> Self {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            Self { context }
+        }
+
+        /// Draws `contents` once with `events`. Returns every node that has a role of its own.
+        fn draw(
+            &self,
+            events: Vec<egui::Event>,
+            contents: impl FnMut(&mut egui::Ui),
+        ) -> Vec<(egui::accesskit::NodeId, Node)> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 600.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut output = self.context.run_ui(input, contents);
+            let update = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            update.nodes.into_iter()
+                .filter(|(_, node)| node.role() != Role::GenericContainer)
+                .collect()
+        }
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }).into()
+    }
+
+    #[test]
+    fn a_screen_reader_hears_which_setting_a_control_belongs_to() {
+        let page = Page::new();
+        let mut value = 1;
+        let mut text = String::new();
+        let mut color = [1, 2, 3];
+        let nodes = page.draw(Vec::new(), |ui| {
+            options_list(ui, |ui| {
+                options_group_heading(ui, "Files");
+                options_field(ui, "Length", |ui| {
+                    options_choice(ui, "length", &mut value,
+                        [(1, "One".to_owned()), (2, "Two".to_owned())]);
+                });
+                options_field(ui, "File name", |ui| ui.text_edit_singleline(&mut text));
+                options_field(ui, "Theme color", |ui| {
+                    ui.color_edit_button_srgb(&mut color);
+                    let _ = ui.button("Reset");
+                    options_value(ui, "The usual one");
+                });
+                // What names itself is left alone.
+                let _ = ui.button("Reset all");
+            });
+        });
+        let found = |role: Role| -> Vec<_> {
+            // The nodes come in no order.
+            let mut found: Vec<_> = nodes.iter()
+                .filter(|(_, node)| node.role() == role)
+                .map(|(_, node)| (node.label().unwrap_or(""), node.value().unwrap_or("")))
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        assert_eq!(found(Role::Heading), [("Files", "")]);
+        assert_eq!(found(Role::ComboBox), [("Length", "One")]);
+        assert_eq!(found(Role::TextInput), [("File name", "")]);
+        assert_eq!(found(Role::ColorWell).iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["Theme color"]);
+        assert_eq!(found(Role::Button), [("Reset all", ""), ("Theme color, Reset", "")]);
+        // The tooltip of a text that may be cut short is not read after the same text.
+        for (_, node) in &nodes {
+            assert!(node.description().is_none(), "{node:?}");
+        }
+    }
+
+    #[test]
+    fn the_pages_are_tabs_and_a_part_of_a_page_has_its_name() {
+        let page = Page::new();
+        let nodes = page.draw(Vec::new(), |ui| {
+            options_navigation(ui, "Options", |ui| {
+                for name in ["Actions", "Export"] {
+                    options_navigation_item(ui, name, name == "Export", Color32::WHITE);
+                }
+            });
+            options_section(ui, 0, "Source A", |ui| ui.button("Remove"));
+        });
+        let node = |name: &str| nodes.iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .unwrap_or_else(|| panic!("no {name}"));
+        for (parent, role, child) in [
+            ("Options", Role::TabList, "Export"),
+            ("Source A", Role::Group, "Remove"),
+        ] {
+            let (parent, child) = (&node(parent).1, node(child).0);
+            assert_eq!(parent.role(), role);
+            assert!(parent.children().contains(&child));
+        }
+        for (name, selected) in [("Actions", false), ("Export", true)] {
+            let (_, tab) = node(name);
+            assert_eq!((tab.role(), tab.is_selected(), tab.toggled()),
+                (Role::Tab, Some(selected), None));
+        }
+    }
+
+    #[test]
+    fn a_row_pressed_with_the_keyboard_closes_its_list_and_the_drop_down_has_the_keyboard() {
+        let page = Page::new();
+        let mut value = 1;
+        let mut draw = |events| {
+            let nodes = page.draw(events, |ui| {
+                options_list(ui, |ui| options_field(ui, "Length", |ui| {
+                    options_choice(ui, "length", &mut value,
+                        [(1, "One".to_owned()), (2, "Two".to_owned())]);
+                }));
+            });
+            let (id, combo) = nodes.into_iter()
+                .find(|(_, node)| node.role() == Role::ComboBox)
+                .unwrap();
+            let focused = page.context.memory(|memory| memory.focused());
+            (combo.is_expanded(), focused.is_some_and(|focused| focused.accesskit_id() == id))
+        };
+        draw(Vec::new());
+        draw(key(egui::Key::Tab));
+        assert_eq!(draw(Vec::new()), (Some(false), true));
+        draw(key(egui::Key::Enter));
+        // The list is measured for a frame before it can be used.
+        draw(Vec::new());
+        assert_eq!(draw(Vec::new()), (Some(true), true));
+        for _ in 0..2 {
+            draw(key(egui::Key::ArrowDown));
+        }
+        assert_eq!(draw(Vec::new()), (Some(true), false));
+        draw(key(egui::Key::Enter));
+        assert_eq!(draw(Vec::new()), (Some(false), true));
+        assert_eq!(value, 2);
     }
 }

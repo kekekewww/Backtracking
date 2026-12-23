@@ -1008,7 +1008,7 @@ fn read_header(path: &Path) -> Option<harness::WavHeader> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Fades, MeterMode, Preferences, Settings, SourceSettings, flag_keys};
     use super::*;
 
@@ -1057,11 +1057,11 @@ mod tests {
 
     /// The window's state without a window. Its only source is a Sender that nobody runs, so
     /// it opens no audio device. A test that writes files gives it a [`Folder`] for them.
-    fn recorder() -> Recorder {
+    pub(in crate::ui) fn recorder() -> Recorder {
         recorder_with(|_| {})
     }
 
-    fn recorder_with(change: impl FnOnce(&mut Settings)) -> Recorder {
+    pub(in crate::ui) fn recorder_with(change: impl FnOnce(&mut Settings)) -> Recorder {
         let folder = std::env::temp_dir().join("backtracking-no-preferences");
         let mut settings = Settings {
             // Never the folders of the person who runs the tests.
@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     /// Holds this many seconds of audio, as if capture had gone on until then.
-    fn hold(recorder: &Recorder, seconds: usize) {
+    pub(in crate::ui) fn hold(recorder: &Recorder, seconds: usize) {
         let audio = vec![0.5; seconds * RATE as usize];
         recorder.controller.load_test_capture(RATE, &audio, 1);
     }
@@ -1103,7 +1103,10 @@ mod tests {
         }
     }
 
-    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
+    pub(in crate::ui) fn selected(
+        recorder: &mut Recorder,
+        action: Action,
+    ) -> Result<[u64; 2], &'static str> {
         recorder
             .run_action(action)
             .map_err(|refusal| refusal.code)?;

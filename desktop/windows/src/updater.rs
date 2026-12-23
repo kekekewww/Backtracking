@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use backtracking_ui::text::{tr, tr_with};
+use backtracking_ui::{options_choice, options_named};
 use ed25519_dalek::VerifyingKey;
 use eframe::egui;
 use semver::Version;
@@ -481,6 +482,11 @@ impl UpdateOptions {
         }
     }
 
+    /// What the page says of the last thing it was asked.
+    pub(crate) fn notice(&self) -> Option<String> {
+        (!self.message.is_empty()).then(|| self.message.clone())
+    }
+
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         ui.label(tr_with(
             "Installed version: v{version}",
@@ -493,21 +499,20 @@ impl UpdateOptions {
         }
 
         let mut mode = self.policy.mode;
-        egui::ComboBox::from_id_salt("startup-update-mode")
-            .selected_text(match mode {
-                Mode::Ask => tr("Ask before installing"),
-                Mode::Automatic => tr("Automatically update at startup"),
-                Mode::Manual => tr("Check manually"),
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, Mode::Ask, tr("Ask before installing"));
-                ui.selectable_value(
-                    &mut mode,
-                    Mode::Automatic,
-                    tr("Automatically update at startup"),
-                );
-                ui.selectable_value(&mut mode, Mode::Manual, tr("Check manually"));
-            });
+        // The page has no name beside the list.
+        options_named(ui, tr("How to update"), |ui| {
+            let modes = [
+                (Mode::Ask, tr("Ask before installing")),
+                (Mode::Automatic, tr("Automatically update at startup")),
+                (Mode::Manual, tr("Check manually")),
+            ];
+            options_choice(
+                ui,
+                "startup-update-mode",
+                &mut mode,
+                modes.map(|(mode, label)| (mode, label.to_owned())),
+            );
+        });
         if mode != self.policy.mode {
             let policy = Policy::new(mode);
             match install::save_state(POLICY, &policy) {
