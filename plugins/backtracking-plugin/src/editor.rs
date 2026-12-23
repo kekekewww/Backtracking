@@ -964,10 +964,14 @@ impl NiceEguiApp for CaptureUi {
         // Only a text field being edited takes keys through the input method; Space and the
         // other shortcuts come straight to the editor or the host.
         #[cfg(target_os = "windows")]
-        self.input_method.follow(
-            frame.baseview_window(),
-            ui.ctx().output(|output| output.ime.is_some()),
-        );
+        {
+            let pixels = ui.ctx().pixels_per_point();
+            let edited = ui.ctx().output(|output| output.ime);
+            self.input_method.follow(
+                frame.baseview_window(),
+                edited.map(|text| text.cursor_rect * pixels),
+            );
+        }
         ui.ctx().request_repaint_after(
             // The playhead moves every frame.
             if self.gesture.is_some() || self.drag_preparation.is_some() || self.playhead().is_some() {

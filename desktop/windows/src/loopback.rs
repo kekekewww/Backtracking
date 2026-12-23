@@ -1,12 +1,15 @@
 use std::mem::{ManuallyDrop, size_of};
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use backtracking_core::{ChannelRoute, PreviewGate, TimedAudioQueue, TimedPacket};
 use backtracking_ui::text::tr;
-use windows::Win32::Foundation::{HANDLE, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    HANDLE, PROPERTYKEY, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
@@ -14,9 +17,10 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
-    ActivateAudioInterfaceAsync, DEVICE_STATE_ACTIVE, IActivateAudioInterfaceAsyncOperation,
-    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    ActivateAudioInterfaceAsync, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
@@ -189,6 +193,7 @@ impl EventWatch {
 struct WaitState {
     running: bool,
     backlog: bool,
+    device_changed: bool,
     quiet_pending: bool,
     retain_silence: bool,
     idle_reported: bool,
@@ -204,7 +209,7 @@ fn wait_timeout(state: &WaitState) -> Option<Duration> {
     if !state.running {
         return None;
     }
-    if state.backlog {
+    if state.backlog || state.device_changed {
         return Some(Duration::ZERO);
     }
     let mut timeout = ENDPOINT_CHECK_INTERVAL.saturating_sub(state.since_source_check);
@@ -488,7 +493,7 @@ fn capture_thread(
     source: CaptureSource,
     all_channels: bool,
     commands: mpsc::Receiver<Command>,
-    wake: &Signal,
+    wake: &Arc<Signal>,
     startup: mpsc::SyncSender<Result<Started, String>>,
     errors: mpsc::Sender<String>,
     data_wake: DataWake,
@@ -515,6 +520,8 @@ fn capture_thread(
         return;
     }
 
+    let device_watch = stream.watch_default_device(wake);
+    let mut device_changed = false;
     let mut running = true;
     let mut last_packet = Instant::now();
     let mut last_source_check = last_packet;
@@ -535,9 +542,13 @@ fn capture_thread(
             Ok(command) => command,
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {
+                device_changed |= device_watch
+                    .as_ref()
+                    .is_some_and(DefaultDeviceWatch::take_change);
                 let timeout = wait_timeout(&WaitState {
                     running,
                     backlog: stream.backlog,
+                    device_changed,
                     quiet_pending: quiet_mode.pending.is_some(),
                     retain_silence: quiet_mode.retain_silence,
                     idle_reported: quiet_mode.idle_reported,
@@ -559,7 +570,8 @@ fn capture_thread(
                     stream.clock.set_retain_silence(enabled, since_ns);
                     last_padding_attempt = Instant::now();
                 }
-                if last_source_check.elapsed() >= ENDPOINT_CHECK_INTERVAL {
+                if device_changed || last_source_check.elapsed() >= ENDPOINT_CHECK_INTERVAL {
+                    device_changed = false;
                     last_source_check = Instant::now();
                     if let Err(error) = stream.verify_source() {
                         report(error);
@@ -690,6 +702,89 @@ enum SourceBinding {
         all_channels: bool,
         opened: Option<(u32, usize, u32)>,
     },
+}
+
+/// Hears from Windows when another device becomes the default. Everything plays on that one from
+/// then on, and is lost until the capture is there as well.
+struct DefaultDeviceWatch {
+    enumerator: IMMDeviceEnumerator,
+    listener: IMMNotificationClient,
+    changed: Arc<AtomicBool>,
+}
+
+impl DefaultDeviceWatch {
+    fn start(
+        enumerator: IMMDeviceEnumerator,
+        flow: EDataFlow,
+        wake: Arc<Signal>,
+    ) -> windows::core::Result<Self> {
+        let changed = Arc::new(AtomicBool::new(false));
+        let listener = DefaultDeviceListener {
+            flow,
+            changed: Arc::clone(&changed),
+            wake,
+        }
+        .into();
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&listener) }?;
+        Ok(Self {
+            enumerator,
+            listener,
+            changed,
+        })
+    }
+
+    fn take_change(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for DefaultDeviceWatch {
+    fn drop(&mut self) {
+        // Windows keeps no reference to the listener, and may call it until this is done.
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.listener)
+        };
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct DefaultDeviceListener {
+    flow: EDataFlow,
+    changed: Arc<AtomicBool>,
+    wake: Arc<Signal>,
+}
+
+// Windows calls these on a thread of its own, which must not wait for anything here.
+impl IMMNotificationClient_Impl for DefaultDeviceListener_Impl {
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _device: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == self.flow && role == eConsole {
+            self.changed.store(true, Ordering::Release);
+            self.wake.set();
+        }
+        Ok(())
+    }
+
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
 }
 
 struct WasapiStream {
@@ -840,6 +935,23 @@ impl WasapiStream {
         }
         unsafe { self.client.Start() }
             .map_err(failed("Could not start audio capture"))
+    }
+
+    /// `None` for a source that has nothing to do with the default devices, and where Windows
+    /// refuses. The check every [`ENDPOINT_CHECK_INTERVAL`] is left then.
+    fn watch_default_device(&self, wake: &Arc<Signal>) -> Option<DefaultDeviceWatch> {
+        let flow = match &self.binding {
+            SourceBinding::DefaultRender(_) => eRender,
+            SourceBinding::DefaultCapture(_) => eCapture,
+            // An application has as many channels as the default device.
+            SourceBinding::Process { all_channels, .. } if *all_channels => eRender,
+            SourceBinding::Process { .. } | SourceBinding::Microphone(_) => return None,
+        };
+        let enumerator = match &self.enumerator {
+            Some(enumerator) => enumerator.clone(),
+            None => endpoint_enumerator().ok()?,
+        };
+        DefaultDeviceWatch::start(enumerator, flow, Arc::clone(wake)).ok()
     }
 
     fn verify_format(&self, device: &IMMDevice) -> Result<(), String> {
@@ -1740,6 +1852,7 @@ mod tests {
         let mut inputs = WaitState {
             running: true,
             backlog: false,
+            device_changed: false,
             quiet_pending: false,
             retain_silence: false,
             idle_reported: true,
@@ -1766,12 +1879,61 @@ mod tests {
     }
 
     #[test]
+    fn a_new_default_device_is_looked_into_at_once() {
+        use windows::Win32::Media::Audio::eCommunications;
+
+        let wake = Arc::new(Signal::new().unwrap());
+        let changed = Arc::new(AtomicBool::new(false));
+        // As Windows calls it.
+        let listener: IMMNotificationClient = DefaultDeviceListener {
+            flow: eRender,
+            changed: Arc::clone(&changed),
+            wake: Arc::clone(&wake),
+        }
+        .into();
+        let told = |flow, role| {
+            unsafe { listener.OnDefaultDeviceChanged(flow, role, PCWSTR::null()) }.unwrap();
+            let woken = wait_for(&wake, None, Some(Duration::ZERO)) == Woke::Signal;
+            (woken, changed.swap(false, Ordering::AcqRel))
+        };
+        // Each role is told of by itself. Only calls use the communications device.
+        assert_eq!(told(eRender, eCommunications), (false, false));
+        assert_eq!(told(eCapture, eConsole), (false, false));
+        assert_eq!(told(eRender, eConsole), (true, true));
+        assert_eq!(
+            waiting(|state| state.device_changed = true),
+            Some(Duration::ZERO),
+        );
+    }
+
+    #[test]
+    fn windows_lets_go_of_the_listener_with_its_watch() {
+        let _apartment = Apartment::initialize().unwrap();
+        let wake = Arc::new(Signal::new().unwrap());
+        let watch = endpoint_enumerator().and_then(|enumerator| {
+            DefaultDeviceWatch::start(enumerator, eRender, Arc::clone(&wake))
+                .map_err(|error| error.to_string())
+        });
+        match watch {
+            Ok(watch) => {
+                assert!(!watch.take_change());
+                assert_eq!(Arc::strong_count(&wake), 2);
+                drop(watch);
+                assert_eq!(Arc::strong_count(&wake), 1);
+            }
+            // A server can be without the services for sound.
+            Err(error) => eprintln!("not tried: {error}"),
+        }
+    }
+
+    #[test]
     fn a_paused_stream_waits_only_for_commands() {
         assert_eq!(waiting(|state| state.running = false), None);
         assert_eq!(
             waiting(|state| {
                 state.running = false;
                 state.backlog = true;
+                state.device_changed = true;
                 state.quiet_pending = true;
                 state.wait_cap = Some(Duration::from_millis(10));
             }),
@@ -2009,6 +2171,7 @@ mod tests {
                 let paused = wait_timeout(&WaitState {
                     running: false,
                     backlog: false,
+                    device_changed: false,
                     quiet_pending: state.pending.is_some(),
                     retain_silence: state.retain_silence,
                     idle_reported: state.idle_reported,

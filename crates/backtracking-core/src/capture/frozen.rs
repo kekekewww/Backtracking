@@ -603,6 +603,14 @@ mod tests {
         samples.iter().map(|sample| sample.to_bits()).collect()
     }
 
+    /// What a capture keeps of `samples`: silence for one that is no number.
+    fn kept(samples: &[f32]) -> Vec<f32> {
+        samples
+            .iter()
+            .map(|&sample| if sample.is_finite() { sample } else { 0.0 })
+            .collect()
+    }
+
     /// The extrema of `view` over a flat interleaved copy, read sample by sample.
     fn scan(interleaved: &[f32], channels: usize, view: WaveformView) -> (f32, f32) {
         waveform::extrema(
@@ -1108,6 +1116,7 @@ mod tests {
         let mut capture = Capture::new_lanes(300, &widths, DurationChoice::Seconds30).unwrap();
         let audio: Vec<f32> = (0..1_733 * channels).map(|_| random.sample()).collect();
         capture.push_interleaved(&audio).unwrap();
+        let audio = kept(&audio);
         let view = capture.freeze();
         let frames = view.frame_range();
         let mut first = 0;
@@ -1142,6 +1151,7 @@ mod tests {
                 .collect();
             capture.push_interleaved(&audio).unwrap();
             let view = capture.freeze();
+            let kept = kept(&audio);
             let copied = FrozenCapture::from_interleaved(rate, channels, 500, &audio).unwrap();
             let frames = view.frame_range();
             assert_eq!(frames, 0..(audio.len() / channels) as u64);
@@ -1149,15 +1159,16 @@ mod tests {
             for _ in 0..400 {
                 let range = random.range(&frames, u64::from(rate));
                 let relative = range.start as usize..range.end as usize;
-                let every = scan(
-                    &audio[relative.start * channels..relative.end * channels],
-                    1,
-                    WaveformView::Left,
+                let samples = relative.start * channels..relative.end * channels;
+                assert_eq!(
+                    view.extrema(range.clone()),
+                    scan(&kept[samples.clone()], 1, WaveformView::Left),
+                    "{range:?} at {rate} Hz"
                 );
-                assert_eq!(view.extrema(range.clone()), every, "{range:?} at {rate} Hz");
+                // A copy holds what it was given, and passes over what is no number.
                 assert_eq!(
                     copied.extrema(range.start + 500..range.end + 500),
-                    every,
+                    scan(&audio[samples], 1, WaveformView::Left),
                     "{range:?}"
                 );
                 for (track, lane) in view.tracks().iter().zip(&lanes) {
@@ -1200,11 +1211,12 @@ mod tests {
     fn multichannel_frozen_tracks_read_and_draw_each_channel_without_mixing_lanes() {
         let channels = 14;
         let mut random = Random(31);
-        let audio: Vec<f32> = (0..2_173 * channels).map(|_| random.sample()).collect();
+        let sent: Vec<f32> = (0..2_173 * channels).map(|_| random.sample()).collect();
+        let audio = kept(&sent);
         let mut capture =
             Capture::new_tracks(1_000, 12, Some(2), DurationChoice::Seconds10).unwrap();
         capture.set_retain_silence(true);
-        capture.push_interleaved(&audio).unwrap();
+        capture.push_interleaved(&sent).unwrap();
         let view = capture.freeze();
         assert_eq!(view.track_count(), 2);
         assert_eq!(bits(&view.snapshot().samples), bits(&audio));

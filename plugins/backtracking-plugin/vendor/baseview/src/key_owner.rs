@@ -2,6 +2,8 @@
 
 use crate::EventStatus;
 use keyboard_types::{Code, KeyState, KeyboardEvent};
+#[cfg(target_os = "windows")]
+use keyboard_types::{Key, NamedKey};
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -18,6 +20,14 @@ pub(crate) struct KeyOwner {
 impl KeyOwner {
     pub fn set_filter(&self, filter: KeyFilter) {
         *self.filter.borrow_mut() = Some(filter);
+    }
+
+    /// Whether the window edits text: its filter has a use for the keys of an input method.
+    #[cfg(target_os = "windows")]
+    pub fn edits_text(&self) -> bool {
+        let key = Key::Named(NamedKey::Process);
+        let event = KeyboardEvent { key, ..KeyboardEvent::default() };
+        self.filter.borrow().as_ref().is_some_and(|uses| uses(&event))
     }
 
     /// Gives the window's handler a key event, or returns `false`: the event is the host's, and

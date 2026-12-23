@@ -898,15 +898,19 @@ impl History {
         Ok(())
     }
 
+    /// Appends one frame, `gain` times as loud. A sample that is no number is kept as silence:
+    /// files, previews and the sound card get what is kept here.
     pub(super) fn push(&mut self, frame: &[f32], gain: f32) {
         let layout = self.layout;
         let page = self.open.as_mut().expect("capacity was reserved");
-        if gain == 1.0 {
-            page.samples.extend_from_slice(frame);
-        } else {
-            page.samples
-                .extend(frame.iter().map(|&sample| sample * gain));
-        }
+        page.samples.extend(frame.iter().map(|&sample| {
+            let sample = sample * gain;
+            if sample.is_finite() {
+                sample
+            } else {
+                0.0
+            }
+        }));
         self.end += 1;
         let frames = page.samples.len() / layout.channels;
         if frames % PEAK_FRAMES == 0 {

@@ -528,6 +528,21 @@ impl KeyboardState {
         }
     }
 
+    /// Backtracking: whether a key message makes text: by itself, after an accent, or through an
+    /// input method, which also wants the release of its keys.
+    pub(crate) fn makes_text(&self, msg: u32, wparam: WPARAM) -> bool {
+        let vk = wparam as u8;
+        match vk.into() {
+            VK_PROCESSKEY => true,
+            VK_PACKET => msg == WM_KEYDOWN,
+            _ => {
+                msg == WM_KEYDOWN
+                    && PRINTABLE_VKS.iter().any(|keys| keys.contains(&vk))
+                    && !self.get_modifiers().intersects(Modifiers::CONTROL | Modifiers::ALT)
+            }
+        }
+    }
+
     /// Get the modifier state.
     ///
     /// This function is designed to be called from a message handler, and

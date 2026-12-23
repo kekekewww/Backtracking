@@ -1971,6 +1971,9 @@ impl Recorder {
         let group_error = controller.set_group_preferences(preferences.clone()).err();
         controller.set_retention(settings.history);
         controller.set_retain_silence(settings.retain_silence);
+        // The unit of a lane that is left out leaves with it.
+        let mut meter_modes = lane_meter_modes(settings.meter_modes);
+        shift_meter_modes(&mut meter_modes, &lanes_moving_up(&settings.sources));
         controller.set_sources(settings.sources);
         controller.resume();
         let generation = controller.generation();
@@ -2069,7 +2072,7 @@ impl Recorder {
             saved_waveform_gradient: settings.waveform_gradient.clone(),
             waveform_gradient: settings.waveform_gradient,
             waveform_colors: WaveformColors::default(),
-            meter_modes: lane_meter_modes(settings.meter_modes),
+            meter_modes,
             split_waveform: settings.split_waveform,
             wav_profile: settings.wav_profile,
             wav_force_mono: settings.wav_force_mono,

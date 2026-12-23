@@ -1846,6 +1846,30 @@ mod tests {
         }
     }
 
+    /// A broken app or plug-in can send such samples. In a file they make other programs fall
+    /// silent or play noise.
+    #[test]
+    fn samples_that_are_no_numbers_are_kept_as_silence() {
+        let broken = [0.5, f32::NAN, -0.25, f32::INFINITY, f32::NEG_INFINITY, 0.75];
+        let kept = [0.5, 0.0, -0.25, 0.0, 0.0, 0.75];
+        for retain_silence in [true, false] {
+            let mut capture = Capture::new(1_000, 2, DurationChoice::Seconds10).unwrap();
+            capture.set_retain_silence(retain_silence);
+            capture.push_interleaved(&broken).unwrap();
+            assert_eq!(capture.snapshot().samples, kept, "{retain_silence}");
+            // Also while the audio after a join fades in.
+            capture.smooth_next_start();
+            capture.push_interleaved(&broken).unwrap();
+            let samples = capture.snapshot().samples;
+            assert_eq!(samples.len(), 12);
+            assert!(
+                samples.iter().all(|sample| sample.is_finite()),
+                "{samples:?}"
+            );
+            assert_eq!(capture.freeze().snapshot().samples, samples);
+        }
+    }
+
     #[test]
     fn absolute_retained_frame_range_survives_wrap_and_clear() {
         let mut capture = Capture::new(1000, 1, DurationChoice::Seconds10).unwrap();

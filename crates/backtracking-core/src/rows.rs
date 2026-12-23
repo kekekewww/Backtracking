@@ -15,8 +15,8 @@ use crate::{
     spatial::HeadModel,
     waveform::{PairGroup, PreviewLane},
     wide_export::{export_wide_track, WideExportGroup, WideExportMode, WideRowExport},
-    ChannelExportMode, ChannelRoute, Fades, FrozenPositionTrack, FrozenTrack, Lane, Preview,
-    TakeLabel, WavExportProfile, MAX_LANES,
+    ChannelExportMode, ChannelRoute, Fades, FrozenPositionTrack, FrozenTrack, Lane, LocalTime,
+    Preview, TakeLabel, WavExportProfile, MAX_LANES,
 };
 
 /// Channels of a lane wider than stereo that belong together, such as the speakers of a film
@@ -467,6 +467,17 @@ impl Clip<'_> {
         profile: WavExportProfile,
         wide_mode: WideExportMode,
     ) -> io::Result<ClipFiles> {
+        self.write_taken_at(LocalTime::now(), output, profile, wide_mode)
+    }
+
+    /// One time stands in all names. The next lane may be written seconds after a wide one.
+    fn write_taken_at(
+        &self,
+        taken: LocalTime,
+        output: &Path,
+        profile: WavExportProfile,
+        wide_mode: WideExportMode,
+    ) -> io::Result<ClipFiles> {
         let mut chosen = Vec::new();
         for lane in &self.lanes {
             let Some(rows) = &lane.rows else {
@@ -482,7 +493,8 @@ impl Clip<'_> {
                 0 | 1 => None,
                 _ => Lane::from_index(lane.lane),
             };
-            chosen.push((lane, files, frames, TakeLabel::new(lane.name, letter)));
+            let label = TakeLabel::new(lane.name, letter).taken_at(taken);
+            chosen.push((lane, files, frames, label));
         }
         if !(1..=MAX_LANES).contains(&chosen.len()) {
             return Err(refused("Invalid capture lanes"));
@@ -506,7 +518,7 @@ impl Clip<'_> {
             .iter()
             .all(|(_, files, ..)| matches!(files, LaneFiles::Whole))
         {
-            // Together, so that they get one take name.
+            // Together, so that they get one take name, also when the first is taken already.
             let tracks: Vec<_> = chosen.iter().map(|(lane, ..)| lane.track).collect();
             let routes: Vec<_> = chosen.iter().map(|(lane, ..)| lane.route).collect();
             let labels: Vec<_> = chosen.iter().map(|(.., label)| label.clone()).collect();
@@ -1322,6 +1334,47 @@ mod tests {
             .unwrap();
         let name = files.paths[0].file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("Backtracking_Tone_2"), "{name}");
+    }
+
+    #[test]
+    fn all_files_of_a_clip_carry_one_time() {
+        let (wide, stereo) = (track(3), track(2));
+        let taken = LocalTime {
+            year: 2026,
+            month: 11,
+            day: 14,
+            hour: 23,
+            minute: 59,
+            second: 59,
+        };
+        // Each of these lanes is written in its own way.
+        let lanes = vec![
+            lane(&wide, &[]),
+            ClipLane {
+                lane: 1,
+                rows: rows(&[Channel(1)]),
+                ..lane(&stereo, &[])
+            },
+            ClipLane {
+                lane: 2,
+                name: "",
+                ..lane(&stereo, &[])
+            },
+        ];
+        let folder = Folder::new();
+        let files = clip(lanes)
+            .write_taken_at(
+                taken,
+                &folder.0,
+                WavExportProfile::default(),
+                WideExportMode::Multichannel,
+            )
+            .unwrap();
+        assert_eq!(files.lanes, [0, 0, 1, 2]);
+        for path in &files.paths {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(name.contains("_2026-11-14_23-59-59_"), "{name}");
+        }
     }
 
     #[test]

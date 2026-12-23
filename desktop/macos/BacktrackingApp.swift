@@ -170,6 +170,12 @@ func verifyMacUndoClear() throws {
 }
 
 @MainActor
+func verifyMacSnapshotNews() throws {
+    _ = NSApplication.shared
+    try BacktrackingController.verifySnapshotNews()
+}
+
+@MainActor
 func verifyMacSourceChannelChange() throws {
     _ = NSApplication.shared
     try BacktrackingController.verifySourceChannelChange()
@@ -367,6 +373,18 @@ private final class SnapshotShortcut {
     }
 
     deinit { stop() }
+}
+
+/// How a snapshot went, for the menu bar to show while there is no window to read it in.
+private struct SnapshotNews: Equatable {
+    let message: String
+    let failed: Bool
+    let told: TimeInterval
+
+    var symbol: String { failed ? "exclamationmark.triangle" : "checkmark" }
+
+    /// A glance is enough for one that was saved. What failed stays until somebody has looked.
+    func isOver(at now: TimeInterval) -> Bool { !failed && now - told >= 2 }
 }
 
 private class KeyPanel: NSPanel {
@@ -1942,6 +1960,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private lazy var snapshotShortcut = SnapshotShortcut { [weak self] in self?.dispatchSnapshotShortcut() }
     /// The system-wide shortcut asked for a snapshot that is not begun yet.
     private var snapshotAsked = false
+    /// What the menu bar shows in place of the app's icon.
+    private var snapshotNews: SnapshotNews? { didSet { updateStatusItem() } }
+    /// What the menu told of it when it opened last.
+    private var snapshotNewsRead: SnapshotNews?
     /// The user has taken audio out before, so the status line need not tell how.
     private var hasExported = false
     private var hotkeys = RecorderHotkeys()
@@ -3906,6 +3928,91 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
+    /// While the window is hidden, the menu bar tells how a snapshot went: one that was saved for
+    /// a moment, one that was not until the menu has said why. An add-on is told by itself.
+    static func verifySnapshotNews() throws {
+        let controller = BacktrackingController()
+        // Its menu does not ask macOS for the login item.
+        controller.testCopy = true
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bt-verify-news-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        controller.defaults = PreferencesStore.file(at: scratch.appendingPathComponent("preferences.plist"))
+        let now = ProcessInfo.processInfo.systemUptime
+        let menu = NSMenu(title: "Backtracking")
+        var seen: [String] = []
+        /// What the menu bar shows, and the first line of the menu when it is opened then.
+        func look(_ happened: String) {
+            controller.fillStatusMenu(menu)
+            seen.append("\(happened): \(controller.snapshotNews?.symbol ?? "icon"), \(menu.items[0].title)")
+        }
+        look("start")
+        controller.sayOfSnapshot("Saved for an add-on", failed: false, byUser: false)
+        look("an add-on's")
+        controller.sayOfSnapshot("Saved", failed: false)
+        controller.dropSnapshotNews(shown: false, now: now + 1)
+        look("saved")
+        controller.dropSnapshotNews(shown: false, now: now + 60)
+        look("later")
+        controller.sayOfSnapshot("Not saved", failed: true)
+        controller.dropSnapshotNews(shown: false, now: now + 60)
+        look("failed")
+        controller.sayOfSnapshot("Not saved again", failed: true)
+        controller.forgetReadSnapshotNews()
+        look("failed with the menu open")
+        controller.forgetReadSnapshotNews()
+        look("read")
+        controller.sayOfSnapshot("Not saved", failed: true)
+        controller.dropSnapshotNews(shown: true, now: now)
+        look("window shown")
+
+        // The same by the menu's own command, without audio and then with some.
+        controller.defaults.set(scratch.path, forKey: "savedDirectory")
+        controller.saveCurrentSnapshot()
+        look("nothing captured")
+        let lanes = [CaptureLane(source: .addon(addonID: "verify.news", sourceID: "a"), route: .merged)]
+        let tap = try SystemAudioTap(history: 10, lanes: lanes)
+        controller.captureLanes = lanes
+        controller.tap = tap
+        defer { controller.tap = nil }
+        let samples = [Float](repeating: 0.25, count: 4_800 * 2)
+        _ = tap.withCaptureRead { core in
+            samples.withUnsafeBufferPointer {
+                bt_tracks_push_interleaved(core, 0, $0.baseAddress, 4_800, 1_000_000_000, SystemAudioTap.timelineRate)
+            }
+        }
+        func save() {
+            controller.snapshotNews = nil
+            controller.saveCurrentSnapshot()
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while controller.snapshotNews == nil, ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        save()
+        let files = try FileManager.default.contentsOfDirectory(atPath: scratch.path).filter { $0.hasSuffix(".wav") }
+        let saved = controller.snapshotNews
+        // A file stands where the folder should be.
+        let blocked = scratch.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        controller.defaults.set(blocked.path, forKey: "savedDirectory")
+        save()
+        let last = [saved, controller.snapshotNews].map { news in
+            news.map { "\($0.symbol), \($0.message)" } ?? "nothing"
+        }
+        let expected = ["start: icon, Show Backtracking", "an add-on's: icon, Show Backtracking",
+                        "saved: checkmark, Saved", "later: icon, Show Backtracking",
+                        "failed: exclamationmark.triangle, Not saved",
+                        "failed with the menu open: exclamationmark.triangle, Not saved again",
+                        "read: icon, Show Backtracking", "window shown: icon, Show Backtracking",
+                        "nothing captured: exclamationmark.triangle, No audio captured yet."]
+        guard seen == expected, files.count == 1,
+              last[0].hasPrefix("checkmark, Saved snapshot /"), last[0].hasSuffix(files[0]),
+              last[1].hasPrefix("exclamationmark.triangle, Could not save the snapshot: ") else {
+            throw CaptureError("The menu bar told \(seen), then \(last), with \(files) saved")
+        }
+    }
+
     /// A source that comes back in other channels goes on in the audio that is held. The window
     /// shows the channels that the lane has then, and a selection of the earlier rows ends.
     /// Channels that the source has no more stay until the audio is cleared.
@@ -5236,18 +5343,22 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
 
     private func configureStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Backtracking") {
-            image.isTemplate = true
-            item.button?.image = image
-        } else {
-            item.button?.title = "BT"
-        }
-        item.button?.toolTip = "Backtracking"
         let menu = NSMenu(title: "Backtracking")
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        updateStatusItem()
         menuNeedsUpdate(menu)
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let text = snapshotNews?.message ?? "Backtracking"
+        let image = NSImage(systemSymbolName: snapshotNews?.symbol ?? "waveform", accessibilityDescription: text)
+        image?.isTemplate = true
+        button.image = image
+        button.title = image == nil ? "BT" : ""
+        button.toolTip = text
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -5262,8 +5373,20 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             refreshSourcePopup(source, choices: cachedSourceChoices ?? [], scanning: sourceScanInFlight)
             return
         }
-        guard menu === statusItem?.menu else { return }
+        if menu === statusItem?.menu { fillStatusMenu(menu) }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === statusItem?.menu { forgetReadSnapshotNews() }
+    }
+
+    private func fillStatusMenu(_ menu: NSMenu) {
         menu.removeAllItems()
+        snapshotNewsRead = snapshotNews
+        if let snapshotNews {
+            menu.addItem(withTitle: snapshotNews.message, action: nil, keyEquivalent: "")
+            menu.addItem(.separator())
+        }
         let title = panel?.isVisible == true ? tr("Hide Backtracking") : tr("Show Backtracking")
         let visibility = NSMenuItem(title: title, action: #selector(togglePanelVisibility), keyEquivalent: "")
         visibility.target = self
@@ -5817,14 +5940,35 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
     private func dispatchSnapshotShortcut() {
         if let id = snapshotTargetID {
             if requestSenderSnapshot(id) {
-                setNotice(tr("The selected plug-in was asked to save a snapshot."))
+                sayOfSnapshot(tr("The selected plug-in was asked to save a snapshot."), failed: false)
             } else {
-                setNotice(tr("The plug-in did not accept the request for a snapshot."))
+                sayOfSnapshot(tr("The plug-in did not accept the request for a snapshot."), failed: true)
             }
         } else {
             snapshotAsked = true
             saveAskedSnapshot()
         }
+    }
+
+    /// Says on the status line how a snapshot went, and in the menu bar too while the window is
+    /// hidden. For one that an add-on asked for, the add-on is told instead.
+    private func sayOfSnapshot(_ message: String, failed: Bool, byUser: Bool = true) {
+        setNotice(message)
+        guard byUser, !panelIsShown else { return }
+        snapshotNews = SnapshotNews(message: message, failed: failed, told: ProcessInfo.processInfo.systemUptime)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
+    }
+
+    /// Lets go of what the menu bar has told long enough, or the window tells now.
+    private func dropSnapshotNews(shown: Bool, now: TimeInterval) {
+        if let snapshotNews, shown || snapshotNews.isOver(at: now) { self.snapshotNews = nil }
+    }
+
+    /// The menu was open. It cannot have told what came while it was.
+    private func forgetReadSnapshotNews() {
+        if snapshotNews == snapshotNewsRead { snapshotNews = nil }
     }
 
     /// Saves what the system-wide shortcut asked for. A drag across the waveform ends first, and
@@ -8315,14 +8459,17 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         }
     }
 
+    private var panelIsShown: Bool { panel?.isVisible == true && panel?.isMiniaturized != true }
+
     @objc private func tick(_: Timer) {
         let tickStart = ProcessInfo.processInfo.systemUptime
         pollAddonHost()
         // Package 12 / WIN-23: hidden or minimized main window skips waveform/meter drawing.
-        let panelVisible = panel?.isVisible == true && panel?.isMiniaturized != true
+        let panelVisible = panelIsShown
         let optionsVisible = optionsPanel?.isVisible == true && optionsPanel?.isMiniaturized != true
         if panelVisible { waveform?.refreshHintModifiers() }
         let now = ProcessInfo.processInfo.systemUptime
+        dropSnapshotNews(shown: panelVisible, now: now)
         if !paused, now - lastSourceCheck >= 1 {
             lastSourceCheck = now
             checkSources()
@@ -8626,9 +8773,12 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 }
                 if urls.isEmpty {
                     let detail = written.error ?? tr("Check that there is audio and that the folder can be written to.")
-                    self?.setNotice(provisional
-                        ? tr("Could not prepare the WAV: {error}", ["error": detail])
-                        : tr("Could not save the snapshot: {error}", ["error": detail]))
+                    if provisional {
+                        self?.setNotice(tr("Could not prepare the WAV: {error}", ["error": detail]))
+                    } else {
+                        self?.sayOfSnapshot(tr("Could not save the snapshot: {error}", ["error": detail]),
+                                            failed: true, byUser: controlCall == nil)
+                    }
                     if let controlCall {
                         self?.addonHost?.controlReply(
                             call: controlCall,
@@ -8653,7 +8803,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                         } else {
                             self?.noteExported()
                         }
-                        self?.setNotice(status)
+                        self?.sayOfSnapshot(status, failed: false, byUser: controlCall == nil)
                     }
                 }
             }
@@ -9173,7 +9323,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 addonHost?.controlReply(call: call, error: AddonControlError(code: "failed", message: reason))
             }
         }
-        if let last = abandoned.last { setNotice(Self.sourceChangedReason(selection: last.save.range != nil)) }
+        let own = abandoned.last { $0.save.controlCall == nil }
+        if let last = own ?? abandoned.last {
+            sayOfSnapshot(Self.sourceChangedReason(selection: last.save.range != nil), failed: true, byUser: own != nil)
+        }
     }
 
     private func failPendingSnapshots(_ reason: String) {
@@ -9185,14 +9338,14 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
                 addonHost?.controlReply(call: call, error: AddonControlError(code: "failed", message: reason))
             }
         }
-        setNotice(reason)
+        sayOfSnapshot(reason, failed: true, byUser: failed.contains { $0.controlCall == nil })
     }
 
     private func executeSnapshotSave(_ job: WAVExport, request: PendingSnapshotSave) {
         let range = request.range ?? job.span
         guard range.lowerBound >= job.span.lowerBound, range.upperBound <= job.span.upperBound, !range.isEmpty else {
             let msg = tr("The selected audio is unavailable.")
-            setNotice(msg)
+            sayOfSnapshot(msg, failed: true, byUser: request.controlCall == nil)
             if let call = request.controlCall {
                 addonHost?.controlReply(call: call, error: AddonControlError(code: "no_audio", message: msg))
             }
@@ -9232,7 +9385,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             guard let self else { return }
             guard let job else {
                 let msg = tr("No audio captured yet.")
-                self.setNotice(msg)
+                self.sayOfSnapshot(msg, failed: true, byUser: controlCall == nil)
                 if let call = controlCall {
                     self.addonHost?.controlReply(call: call, error: AddonControlError(code: "no_audio", message: msg))
                 }

@@ -335,9 +335,9 @@ pub(crate) struct Settings {
     /// one stored.
     pub(crate) meter_modes: Vec<MeterMode>,
     pub(crate) split_waveform: bool,
-    /// The lanes as stored: lanes A and B, `None` for a lane that is off, from
-    /// `capture-sources`, or every lane from `capture-lanes-v1`. The controller takes the
-    /// lanes that are on ([`crate::controller::compact_sources`]).
+    /// The lanes as stored: lanes A and B from `capture-sources`, or every lane from
+    /// `capture-lanes-v1`. One that is off or cannot be read is `None`; the controller takes the
+    /// others ([`crate::controller::compact_sources`]).
     pub(crate) sources: Vec<Option<SourceSettings>>,
     pub(crate) source_names: SourceNames,
     pub(crate) wav_profile: WavExportProfile,
@@ -495,22 +495,10 @@ impl Preferences {
             );
         }
         settings.split_waveform = self.read_number::<u8>(Key::SplitWaveform) == Some(1);
-        let pair = self
-            .read(Key::CaptureSources)
-            .as_deref()
-            .and_then(parse_sources);
-        if let Some(pair) = &pair {
-            settings.sources = pair.to_vec();
-        }
-        if let Some(lanes) = self
-            .read(Key::CaptureLanes)
-            .as_deref()
-            .and_then(parse_lanes)
-            && pair
-                .as_ref()
-                .is_some_and(|pair| lanes_match_pair(&lanes, pair))
-        {
-            settings.sources = lanes.into_iter().map(Some).collect();
+        let pair = self.read(Key::CaptureSources).unwrap_or_default();
+        let lanes = self.read(Key::CaptureLanes).unwrap_or_default();
+        if let Some(sources) = stored_sources(&pair, &lanes) {
+            settings.sources = sources;
         }
         if let Some(names) = self.read(Key::SourceNames) {
             settings.source_names = SourceNames::parse(&names);
@@ -1021,26 +1009,33 @@ pub(crate) fn serialize_lanes(sources: &[Option<SourceSettings>]) -> String {
         .join("\n")
 }
 
-/// Reads [`serialize_lanes`]: 1 to `MAX_LANES` lanes, or `None` when any line is not a lane.
-fn parse_lanes(value: &str) -> Option<Vec<SourceSettings>> {
-    let lanes = value.lines().map(parse_slot).collect::<Option<Vec<_>>>()?;
-    (1..=crate::controller::MAX_LANES)
-        .contains(&lanes.len())
-        .then_some(lanes)
+/// Reads [`serialize_sources`] and [`serialize_lanes`]: every lane of the second while it begins
+/// with lanes A and B of the first, and only these two otherwise, as after an older version
+/// changed them. A lane that this version cannot read, such as one of a later version, is `None`
+/// as one that is off, and does not take the others with it.
+fn stored_sources(pair: &str, lanes: &str) -> Option<Vec<Option<SourceSettings>>> {
+    let (a, b) = pair.split_once('\n')?;
+    let lanes: Vec<_> = lanes.lines().collect();
+    let begins_with_pair = (1..=crate::controller::MAX_LANES).contains(&lanes.len())
+        && same_lane(lanes[0], a)
+        && same_lane(lanes.get(1).copied().unwrap_or("off"), b);
+    let sources: Vec<_> = if begins_with_pair {
+        lanes.into_iter().map(parse_slot).collect()
+    } else {
+        vec![parse_slot(a), parse_slot(b)]
+    };
+    sources.iter().any(Option::is_some).then_some(sources)
 }
 
-/// Whether `lanes` begins with the lanes A and B of `capture-sources`. When an older version
-/// changed those two since `capture-lanes-v1` was written, that change is kept instead.
-fn lanes_match_pair(lanes: &[SourceSettings], pair: &[Option<SourceSettings>; 2]) -> bool {
-    pair.iter()
-        .enumerate()
-        .all(|(index, stored)| match (lanes.get(index), stored) {
-            (None, None) => true,
-            (Some(lane), Some(stored)) => {
-                lane.route == stored.route && lane.source.same_source(&stored.source)
-            }
-            _ => false,
-        })
+/// Whether two lines are one lane, whatever name its source had when each was written.
+fn same_lane(line: &str, other: &str) -> bool {
+    match (parse_slot(line), parse_slot(other)) {
+        (Some(lane), Some(other)) => {
+            lane.route == other.route && lane.source.same_source(&other.source)
+        }
+        (None, None) => line == other,
+        _ => false,
+    }
 }
 
 fn encode_slot(settings: Option<&SourceSettings>) -> String {
@@ -1129,19 +1124,6 @@ fn parse_slot(line: &str) -> Option<SourceSettings> {
         .next()
         .is_none()
         .then_some(SourceSettings { source, route })
-}
-
-/// Reads `capture-sources`: lanes A and B, lane B `None` when it is `off`.
-fn parse_sources(value: &str) -> Option<[Option<SourceSettings>; 2]> {
-    let (a, b) = value.split_once('\n')?;
-    Some([
-        Some(parse_slot(a)?),
-        if b == "off" {
-            None
-        } else {
-            Some(parse_slot(b)?)
-        },
-    ])
 }
 
 /// Names may change, so only stable source identifiers appear in this key.
@@ -1536,6 +1518,19 @@ mod tests {
         SourceSettings { source, route }
     }
 
+    /// The reader of version 0.2.1, line for line.
+    fn parse_sources(value: &str) -> Option<[Option<SourceSettings>; 2]> {
+        let (a, b) = value.split_once('\n')?;
+        Some([
+            Some(parse_slot(a)?),
+            if b == "off" {
+                None
+            } else {
+                Some(parse_slot(b)?)
+            },
+        ])
+    }
+
     /// Saves the lanes as the Options page does.
     fn save_lanes(store: &Preferences, lanes: &[Option<SourceSettings>]) {
         store
@@ -1622,7 +1617,6 @@ mod tests {
     #[test]
     fn version_0_2_1_reads_lanes_a_and_b_of_more_lanes_and_its_changes_win() {
         let lanes: Vec<_> = (0..64).map(|index| Some(varied_lane(index))).collect();
-        // `parse_sources` is the reader of version 0.2.1, line for line.
         for count in [1, 2, 3, 64] {
             let written = serialize_sources(&lanes[..count]);
             assert_eq!(written.lines().count(), 2, "{count} lanes");
@@ -1685,6 +1679,49 @@ mod tests {
         save_lanes(&store, &lanes);
         store.save(Key::CaptureSources, "garbage").unwrap();
         assert_eq!(store.load().sources, Settings::default().sources);
+    }
+
+    #[test]
+    fn a_lane_that_cannot_be_read_does_not_take_the_others_with_it() {
+        let lanes: Vec<_> = (0..4).map(|index| Some(varied_lane(index))).collect();
+        let line = |lane: usize| encode_slot(lanes[lane].as_ref());
+        // Sources of a kind that a later version could add.
+        let [newer, other] = ["5\tbus\t6d6169", "5\tbus\t617578"];
+        let loaded = |label: &str, pair: [&str; 2], all: &[&str]| {
+            let store = workspace_preferences(&format!("lanes-later-{label}"));
+            store.save(Key::CaptureSources, &pair.join("\n")).unwrap();
+            store.save(Key::CaptureLanes, &all.join("\n")).unwrap();
+            store.load().sources
+        };
+        let [a, b, c, d] = [0, 1, 2, 3].map(line);
+        let [a, b, c, d] = [&*a, &*b, &*c, &*d];
+        let [first, second, third, fourth] = [0, 1, 2, 3].map(|lane| lanes[lane].clone());
+        assert_eq!(
+            loaded("third", [a, b], &[a, b, newer, d]),
+            [first.clone(), second.clone(), None, fourth.clone()]
+        );
+        assert_eq!(
+            loaded("first", [newer, b], &[newer, b, c]),
+            [None, second.clone(), third.clone()]
+        );
+        assert_eq!(
+            loaded("both", [newer, other], &[newer, other, c, d]),
+            [None, None, third, fourth]
+        );
+        // An older version, which cannot read lane A either, turned lane B into another one.
+        assert_eq!(
+            loaded("changed", [newer, c], &[newer, b, d]),
+            [None, lanes[2].clone()]
+        );
+        assert_eq!(
+            loaded("other-kind", [other, b], &[newer, b, c]),
+            [None, second]
+        );
+        // With none left, the app starts as it does the first time.
+        assert_eq!(
+            loaded("alone", [newer, "off"], &[newer]),
+            Settings::default().sources
+        );
     }
 
     #[test]

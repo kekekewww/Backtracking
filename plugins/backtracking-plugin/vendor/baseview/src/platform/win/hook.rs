@@ -12,9 +12,9 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::WindowsAndMessaging::{
-        CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, MSG, PM_REMOVE,
-        WH_GETMESSAGE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_USER,
+        CallNextHookEx, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK,
+        MSG, PM_REMOVE, WH_GETMESSAGE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_USER,
     },
 };
 
@@ -129,6 +129,8 @@ type KeyMessage = (HWND, u32, WPARAM, LPARAM);
 thread_local! {
     /// While a window is asked about a key message: whether it keeps the message.
     static KEPT: Cell<Option<bool>> = const { Cell::new(None) };
+    /// That message.
+    static ASKED: Cell<*const MSG> = const { Cell::new(ptr::null()) };
     /// The last press, if it was left to the host: its window and its key's bits of `lParam`.
     static LEFT_PRESS: Cell<Option<(HWND, LPARAM)>> = const { Cell::new(None) };
     /// The message last left to the host, until the host lets the window have it.
@@ -144,6 +146,16 @@ pub(crate) fn is_asking() -> bool {
 pub(crate) fn leave_to_host() {
     if is_asking() {
         KEPT.set(Some(false));
+    }
+}
+
+/// Does for the message that the window keeps what the host's loop would have done with it: an
+/// input method and accents only work on a translated press, and the characters follow as
+/// messages of their own. Nothing happens for a message that the host has dispatched.
+pub(crate) fn translate() {
+    if is_asking() {
+        // SAFETY: the message outlives the question about it.
+        unsafe { TranslateMessage(ASKED.get()) };
     }
 }
 
@@ -184,6 +196,7 @@ unsafe fn offer_message_to_baseview(msg: *mut MSG) -> bool {
     let kept = if follows && LEFT_PRESS.get() == Some(key) {
         false
     } else {
+        ASKED.set(msg);
         KEPT.set(Some(true));
         let _ = wnd_proc::<BaseviewWindow>(msg.hwnd, msg.message, msg.wParam, msg.lParam);
         KEPT.take().unwrap_or(true)

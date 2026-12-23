@@ -1,4 +1,4 @@
-# baseview 0.4.2 with keys for the host, and Windows paint and scale fixes
+# baseview 0.4.2 with keys for the host, and Windows text, paint and scale fixes
 
 This is baseview 0.4.2 from crates.io (via egui-baseview 0.9.0 and nice-plug-egui 0.6.0), used
 through `[patch.crates-io]` in the plug-in's `Cargo.toml`. Carry these changes forward when
@@ -42,6 +42,22 @@ and shortcut keys did nothing.
 
 Tests: `src/key_owner.rs` (run with `-p baseview` from the plug-in's folder), and `key:…=host` and
 `key:…=editor` in the editor host.
+
+## Text on Windows
+
+As published, a press that the message hook takes for the window never reaches `TranslateMessage`,
+which the host's message loop would have called. The window made the letter from the keyboard layout
+instead. An input method got no keys, so Chinese, Japanese and Korean could not be typed. Accents
+that wait for their letter were lost, and Caps Lock did nothing.
+
+- `translate` in `src/platform/win/hook.rs` makes that call for a press that the window keeps, while
+  its key filter has a use for `NamedKey::Process`: it edits text then. `makes_text` in
+  `src/platform/win/keyboard.rs` says for which presses. The text comes as `WM_CHAR`, which the
+  window handled already. An input method's comes the same way, because the window leaves
+  `WM_IME_…` to Windows.
+
+Tests: `key:caps+a=editor`, `compose:…`, `ime:…` and `named:…` in the editor host. A real input
+method works only in the window in front, so the host stands in for one.
 
 ## The scale of the display on Windows
 

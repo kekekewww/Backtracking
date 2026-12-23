@@ -94,7 +94,7 @@ Windows 桌面版啟用 **保持在最上層／Keep on top** 時，若工作列�
 
 Windows 桌面版沒有工作列按鈕，圖示在工作列右側的系統匣（圖示較多時會收在 **^** 裡）。點一下圖示可顯示視窗；按右鍵可顯示或隱藏視窗、暫停或繼續擷取、儲存快照、開啟「選項」，或結束程式。隱藏視窗後，錄音仍在背景繼續；第一次用 `Alt` + `F4` 或「選項」隱藏視窗時，Windows 通知會說明圖示的位置。視窗隱藏時，用選單或全系統快速鍵儲存快照，結果也會以通知顯示。這些通知都沒有聲音，若已在 Windows 設定中關閉通知就不會出現。要停止程式，可從系統匣或設定選擇 **結束／Quit**。先將 `Backtracking.exe` 放在固定位置，再開啟 **隨 Windows 啟動／Start with Windows**。Backtracking 會在登入 Windows 時開啟並還原上次的視窗位置。
 
-macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、儲存快照、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。
+macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、儲存快照、開啟「選項」或結束 Backtracking，也可啟用登入時開啟（**登入時啟動／Start at login**）。系統要求核准時，請在 macOS 系統設定允許 Backtracking 的登入項目。視窗隱藏時，用選單或全系統快速鍵儲存快照，選單列圖示會短暫變成勾號；若沒有存成，圖示會變成警告標誌，打開選單就能看到原因。
 
 | 動作 | Windows 桌面版 | macOS 桌面版 |
 | --- | --- | --- |
@@ -102,6 +102,10 @@ macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、�
 | 調整視窗大小 | 將游標移到視窗內容區的內緣或內角，按住左鍵拖曳。 | 將游標移到視窗內容區的內緣或內角，按住左鍵拖曳。 |
 | 框選音訊 | `Ctrl` 加左鍵自由框選，或 `Shift` 加左鍵吸附框選；兩者可合用。 | `Option`／`Control` 加左鍵自由框選，或 `Shift` 加左鍵吸附框選；可再加 Shift 吸附。 |
 | 分開編輯 | 單獨輕按右側 `Ctrl`（預設，可在「選項」→ **快速鍵／Hotkeys** 變更）。 | 單獨輕按右側 `Command`。 |
+
+### 另開擷取視窗
+
+在「選項」的 **動作／Actions** 頁按 **新增擷取視窗／New capture window**，可以再開一個擷取視窗，選擇自己的來源並保留自己的音訊。新視窗沿用已儲存的設定，之後在裡面做的變更只套用到該視窗，關閉後不會保存，也不影響主視窗。全系統快速鍵、更新、登入時啟動與拖放資料夾的自動清理只在主視窗設定。macOS 的額外視窗沒有選單列圖示，關閉它就會結束擷取。
 
 ### 讀懂波形與錄音狀態
 
@@ -364,7 +368,7 @@ Windows 和 macOS 桌面版在變更後會自動保存保留時間、自動續�
 | 狀況 | 檢查方式 |
 | --- | --- |
 | 播放有聲音，但波形沒有更新 | 先確認是固定的編輯視野還是背景擷取已暫停；取消編輯可回到即時視野，手動暫停可用 **繼續擷取／Resume capture** 恢復。Windows 確認來源使用預設播放裝置。macOS 確認系統音訊錄製權限：沒有權限時擷取照常開始，但只收到無聲的訊號，約 10 秒後狀態列和 **來源／Sources** 頁會提醒。插件確認音軌正在播放或監聽，且 Backtracking 的插入點收得到訊號。 |
-| Windows 切換喇叭或耳機後無法擷取 | 確認新的裝置已是系統預設播放裝置，再按 **重試擷取／Retry capture** 重新連線。 |
+| Windows 切換喇叭或耳機後無法擷取 | Backtracking 會自動改錄新的預設播放裝置。若沒有，請確認新的裝置已是系統預設播放裝置，再按 **重試擷取／Retry capture** 重新連線。 |
 | DAW 掃描不到插件 | 確認已複製完整 `.vst3` 或 `.clap`，架構與 DAW 相容，且檔案位於 DAW 會掃描的資料夾。依下方步驟重新掃描。 |
 | DAW 拒絕拖放 | 拖出視窗後保持按住滑鼠，等 WAV 準備完成，再放到可接受音訊檔的時間軸或 Playlist。也可從「選項」選擇 **儲存快照／Save snapshot**，再從保存資料夾手動匯入。 |
 | 無法寫入 WAV | 確認波形有可用的音訊，再選擇可寫入的存檔資料夾。 |
@@ -461,7 +465,7 @@ With **Keep on top** enabled on Windows, Backtracking reasserts its position whe
 
 The Windows app has no taskbar button. Its icon is in the system tray at the right end of the taskbar, or behind the **^** there when the tray is full. Click the icon to show the window. Right-click it to show or hide the window, pause or resume capture, save a snapshot, open Options or quit. Capture goes on while the window is hidden. The first time you hide the window with `Alt` + `F4` or from Options, a Windows notification says where the icon is, and a snapshot saved from the menu or with the system-wide shortcut while the window is hidden is reported the same way. These notifications are silent, and they do not appear when notifications are off in Windows Settings. Choose **Quit** from the tray or Settings to exit. Place `Backtracking.exe` in a permanent location and enable **Start with Windows** to open Backtracking at its last window position when you sign in.
 
-On macOS, use the menu bar item to show or hide the window, pause or resume capture, save a snapshot, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings.
+On macOS, use the menu bar item to show or hide the window, pause or resume capture, save a snapshot, open Options, or quit Backtracking, or enable **Start at login**. If macOS asks for approval, allow the Backtracking login item in System Settings. When you save a snapshot from the menu or with the system-wide shortcut while the window is hidden, the menu bar icon turns into a check mark for a moment. If the snapshot could not be saved, it turns into a warning sign, and the menu says why.
 
 | Action | Windows desktop | macOS desktop |
 | --- | --- | --- |
@@ -469,6 +473,10 @@ On macOS, use the menu bar item to show or hide the window, pause or resume capt
 | Resize the window | Move the pointer to an inside edge or corner, then left-drag. | Move the pointer to an inside edge or corner, then left-drag. |
 | Select audio | Ctrl-left-drag for free selection or Shift-left-drag for snapping; combine both if desired. | Option/Control-left-drag for free selection or Shift-left-drag for snapping; adding Shift also snaps. |
 | Edit separately | Tap the right `Ctrl` key on its own (the default; change it in Options → **Hotkeys**). | Tap the right `Command` key on its own. |
+
+### Open another capture window
+
+On the **Actions** page of Options, **New capture window** opens another recorder that has its own source and keeps its own audio. It starts from your saved settings. What you change in it applies to that window only: it is not kept when you close the window, and the main window stays as it is. The system-wide shortcut, updates, starting at login and cleaning the drag folder are set in the main window only. On macOS, an extra window has no menu bar icon, and closing it ends its capture.
 
 ### Read the waveform and capture status
 
@@ -729,7 +737,7 @@ For **VST3 and CLAP**, the DAW project stores each plug-in instance's history le
 | Symptom | What to check |
 | --- | --- |
 | Audio plays but the waveform stays still | Distinguish a fixed editing view from paused capture: cancel editing to return live, or choose **Resume capture** after a manual pause. On Windows, verify the default playback source. On macOS, check the audio permission: without it, capture starts but gets only silence, and the status line and the **Sources** page say so after about 10 seconds. In a DAW, check playback/monitoring and the signal at the insert. |
-| Capture stops after switching Windows playback devices | Set the new device as the default playback device, then choose **Retry capture** to reconnect. |
+| Capture stops after switching Windows playback devices | Backtracking follows the default playback device by itself. If it does not, set the new device as the default playback device, then choose **Retry capture** to reconnect. |
 | The plug-in does not appear in the DAW | Verify that the entire `.vst3` or `.clap` is in a scanned folder and that its architecture matches the DAW. Rescan using the steps below. |
 | The DAW refuses the drop | Drag outside the window, keep the mouse button held while the WAV prepares, and release on an audio timeline or Playlist. You can also choose **Save snapshot** in Options and import the WAV from the saved snapshots folder. |
 | The WAV could not be written | Check that the waveform contains audio and choose a writable save folder. |

@@ -58,6 +58,7 @@ enum Verify {
             }
         }
         check("capture routing", verifyMacCaptureRouting)
+        check("channels that a source does not have", verifyMacMissingChannels)
         check("Options pages", verifyMacOptions)
         check("languages", verifyMacLanguages)
         check("test copy isolation", verifyMacTestCopyIsolation)
@@ -97,6 +98,7 @@ enum Verify {
         check("a selection waits for its copy", verifyMacSelectWaitsForFreeze)
         check("a selection takes the newest audio", verifyMacSelectTakesNewestAudio)
         check("undoing a clear", verifyMacUndoClear)
+        check("snapshots behind a hidden window", verifyMacSnapshotNews)
         check("failed drags keep the selection", verifyMacFailedDrag)
         check("keyboard selection and swipes", verifyMacKeyboardAndSwipes)
         check("sources with other channels", verifyMacSourceChannelChange)
