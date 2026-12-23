@@ -399,6 +399,12 @@ impl HotkeysPage {
         }
     }
 
+    /// Why the last change was refused, while the page says so.
+    pub(super) fn notice(&self, language: Language) -> Option<String> {
+        let (_, problem) = self.problem.as_ref()?;
+        Some(problem.text(language))
+    }
+
     /// Does one edit. True when the bindings changed and need saving.
     pub(super) fn apply(
         &mut self,

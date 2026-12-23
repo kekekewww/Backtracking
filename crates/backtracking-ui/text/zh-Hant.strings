@@ -104,8 +104,6 @@
 "Single-source waveform" = "單一來源的波形";
 "Merged" = "合併";
 "Left / Right" = "左 / 右";
-"Meter {source}" = "音量表 {source}";
-"Meter" = "音量表";
 "Source {source}" = "來源 {source}";
 "Audio source" = "音訊來源";
 "Channel route" = "聲道路由";
@@ -173,6 +171,8 @@
 "Fade out {seconds} s" = "淡出 {seconds} 秒";
 "The selected audio is unavailable." = "選取的聲音已無法使用。";
 "Could not save settings: {error}" = "無法儲存設定：{error}";
+"Meter {source}" = "音量表 {source}";
+"Meter" = "音量表";
 "Remove" = "移除";
 "Remove source {letter}. The sources after it move up." = "移除來源 {letter}，後面的來源會往前遞補。";
 "Sender instance {id}" = "Sender 編號 {id}";
@@ -205,7 +205,10 @@
 "Frequency colors" = "頻率顏色";
 "Low" = "低頻";
 "High" = "高頻";
+"Color {number}" = "顏色 {number}";
+"Color {number}, position" = "顏色 {number} 的位置";
 "Where this color sits between the lowest and the highest frequencies" = "這個顏色在最低頻與最高頻之間的位置";
+"Remove color {number}" = "移除顏色 {number}";
 "Add color" = "新增顏色";
 "Each moment of the waveform mixes these colors by how much of its sound is low or high." = "波形的每個時刻，依其聲音中低頻與高頻的多寡混合這些顏色。";
 "Your own colors are used instead of the ones from the look of {addon}. Reset uses the look's colors again." = "目前使用你自己的顏色，而不是 {addon} 外觀的顏色。按「重設」會改回該外觀的顏色。";
@@ -253,6 +256,8 @@
 "Unless you delete it, its saved data stays for a later install." = "若不刪除，它儲存的資料會保留，供日後重新安裝時使用。";
 "Could not remove it: {reason}" = "無法移除：{reason}";
 "Removing…" = "正在移除…";
+"Decrease" = "減少";
+"Increase" = "增加";
 "Install this add-on?" = "要安裝這個附加元件嗎？";
 "Update this add-on?" = "更新這個附加元件？";
 "Install the same version again?" = "重新安裝相同版本？";
@@ -305,6 +310,7 @@
 "Pause" = "暫停";
 "Play" = "播放";
 "Stop" = "停止";
+"Position" = "播放位置";
 "Moving to {time}. The sound returns in a moment." = "正在移到 {time}，聲音稍後就會回來。";
 
 /* Why an add-on does not run or was not installed */
@@ -448,6 +454,13 @@
 "{count} channels" = "{count} 個聲道";
 "Pause {source}" = "暫停：{source}";
 "Play {source}" = "播放：{source}";
+
+/* What a screen reader says */
+"Capture paused" = "擷取已暫停";
+"Capture resumed" = "擷取已繼續";
+"Nothing is selected" = "沒有選取範圍";
+"Waveform of the latest {length}" = "最近 {length}的波形";
+"{length} seconds selected, from {start} to {end} seconds before the end" = "已選取 {length} 秒，從結尾前 {start} 秒到結尾前 {end} 秒";
 
 /* Sources and their state */
 "The Sender changed its audio format" = "Sender 已變更音訊格式";
@@ -710,6 +723,7 @@
 "Installed version: v{version}" = "已安裝版本：v{version}";
 "Automatic updates are unavailable for this build. Install a signed release to enable them." = "這個版本無法自動更新。請安裝已簽署的正式版本。";
 "Open GitHub Releases" = "開啟 GitHub Releases";
+"How to update" = "更新方式";
 "Ask before installing" = "安裝前先詢問";
 "Automatically update at startup" = "啟動時自動更新";
 "Check manually" = "手動檢查";

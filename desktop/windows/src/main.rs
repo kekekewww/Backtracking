@@ -26,6 +26,8 @@ mod loopback;
 #[cfg(target_os = "windows")]
 mod messages;
 #[cfg(target_os = "windows")]
+mod options_reader;
+#[cfg(target_os = "windows")]
 mod playback;
 #[cfg(target_os = "windows")]
 mod position_timeline;

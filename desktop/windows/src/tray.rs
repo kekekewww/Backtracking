@@ -8,6 +8,7 @@ use backtracking_ui::text::Language;
 use eframe::egui::Context;
 use windows::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{
@@ -18,8 +19,8 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CopyIcon, DestroyIcon, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
+    CopyIcon, DestroyIcon, EnumThreadWindows, GWL_EXSTYLE, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowTextW, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
     IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, RegisterWindowMessageW, SM_CXSMICON,
     SM_CYSMICON, STYLESTRUCT, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
@@ -243,19 +244,34 @@ pub(crate) fn suppress_taskbar(window: &Window) {
     window.set_skip_taskbar(true);
 }
 
-pub(crate) fn prepare_options_window(title: &str) {
-    let title: Vec<u16> = title
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    // eframe exposes the root Window only. The immediate viewport's native window has
-    // already been created, but it is still hidden until its first render finishes.
-    let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
-    if hwnd.is_null()
-        || unsafe { GetWindowThreadProcessId(hwnd, null_mut()) != GetCurrentThreadId() }
-    {
-        return;
+/// This thread's window called `title`. eframe exposes the root window only. The Options
+/// window has been created before its viewport is drawn, and is hidden until that is done.
+pub(crate) fn window_titled(title: &str) -> Option<HWND> {
+    struct Search {
+        title: Vec<u16>,
+        found: HWND,
     }
+    unsafe extern "system" fn compare(hwnd: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search as *mut Search) };
+        // One more than the title and its end, so a longer title does not pass for it.
+        let mut text = vec![0; search.title.len() + 2];
+        let length = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+        if text[..length as usize] != search.title {
+            return 1;
+        }
+        search.found = hwnd;
+        0
+    }
+    let mut search = Search {
+        title: title.encode_utf16().collect(),
+        found: null_mut(),
+    };
+    let pointer = &raw mut search as LPARAM;
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(compare), pointer) };
+    (!search.found.is_null()).then_some(search.found)
+}
+
+pub(crate) fn prepare_options_window(hwnd: HWND) {
     // This callback keeps the style when winit subsequently updates the visible window.
     let _ = unsafe { SetWindowSubclass(hwnd, Some(options_window_message), SUBCLASS_ID, 0) };
     set_tool_window(hwnd);

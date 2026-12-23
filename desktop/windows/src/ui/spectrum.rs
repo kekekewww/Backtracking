@@ -537,17 +537,21 @@ fn gradient_rows(
                 ui.horizontal(|ui| {
                     let [r, g, b, _] = stops[index].color.to_array();
                     let mut rgb = [r, g, b];
-                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    let name = if index == 0 {
+                        language.tr("Low").to_owned()
+                    } else if index + 1 == count {
+                        language.tr("High").to_owned()
+                    } else {
+                        language.tr_with("Color {number}", &[("number", &(index + 1))])
+                    };
+                    let button = ui.color_edit_button_srgb(&mut rgb).accessible_name(&name);
+                    if button.changed() {
                         let [r, g, b] = rgb;
                         stops[index].color = Color32::from_rgb(r, g, b);
                         changed = true;
                     }
                     if index == 0 || index + 1 == count {
-                        ui.label(if index == 0 {
-                            language.tr("Low")
-                        } else {
-                            language.tr("High")
-                        });
+                        ui.label(name);
                         return;
                     }
                     // A middle stop moves between its neighbours, so the list keeps its
@@ -565,6 +569,10 @@ fn gradient_rows(
                                 .suffix(" %")
                                 .fixed_decimals(0),
                         )
+                        .accessible_name(
+                            language
+                                .tr_with("Color {number}, position", &[("number", &(index + 1))]),
+                        )
                         .on_hover_text(language.tr(
                             "Where this color sits between the lowest and the highest frequencies",
                         ))
@@ -573,7 +581,10 @@ fn gradient_rows(
                         stops[index].position = (percent / 100.0).clamp(0.0, 1.0);
                         changed = true;
                     }
-                    if ui.small_button(language.tr("Remove")).clicked() {
+                    let remove = ui.small_button(language.tr("Remove")).accessible_name(
+                        language.tr_with("Remove color {number}", &[("number", &(index + 1))]),
+                    );
+                    if remove.clicked() {
                         removed = Some(index);
                     }
                 });

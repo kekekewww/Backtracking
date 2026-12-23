@@ -13,8 +13,8 @@ use backtracking_addon::package::PackageInfo;
 use backtracking_addon::protocol::{MessageLevel, Setting, SettingKind};
 use backtracking_ui::{
     OPTIONS_CONTROL_OUTLINE, OPTIONS_VALUE_TEXT, muted_accent, options_choice,
-    options_control_width, options_field, options_group_heading, options_heading_text,
-    options_note, options_value,
+    options_control_width, options_field, options_group_heading, options_heading_node,
+    options_heading_text, options_note, options_section, options_value,
 };
 use eframe::egui::{self, Color32, Stroke};
 use serde_json::Value;
@@ -801,8 +801,10 @@ impl AddonsPage {
             ui.label(language.tr("To add one, choose Install from file, or drop a .btaddon file on a Backtracking window."));
         }
         for addon in &snapshot.addons {
-            let card = ui.push_id(&addon.id, |ui| self.addon_card(ui, addon, language, accent));
-            request = request.or(card.inner);
+            let card = options_section(ui, &addon.id, addon_name(addon), |ui| {
+                self.addon_card(ui, addon, language, accent)
+            });
+            request = request.or(card);
         }
         if !empty {
             ui.separator();
@@ -818,6 +820,14 @@ impl AddonsPage {
             );
         }
         request
+    }
+
+    /// The question or the outcome that has the page to itself or stands at its top.
+    pub(super) fn notice(&self, language: Language) -> Option<String> {
+        match &self.review {
+            Some(review) => Some(review_heading(language, review).to_owned()),
+            None => self.notice.clone(),
+        }
     }
 
     /// Presses Install on a confirmation that is ready, as the user would. For the test harness.
@@ -939,7 +949,9 @@ impl AddonsPage {
                         .is_none_or(|removal| removal.id != addon.id);
                 let switched = ui
                     .horizontal(|ui| {
-                        ui.label(options_heading_text(ui, addon_name(addon), 16.0));
+                        let name = addon_name(addon);
+                        let heading = ui.label(options_heading_text(ui, name, 16.0));
+                        options_heading_node(&heading, name, 2);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_enabled(
                                 can_switch,
@@ -1297,6 +1309,7 @@ fn setting_control(
                             value > min,
                             egui::Button::new("−").min_size(egui::vec2(32.0, 0.0)),
                         )
+                        .accessible_name(Language::current().tr("Decrease"))
                         .clicked();
                     let field = ui.add(
                         egui::DragValue::new(&mut value)
@@ -1311,6 +1324,7 @@ fn setting_control(
                             value < max,
                             egui::Button::new("+").min_size(egui::vec2(32.0, 0.0)),
                         )
+                        .accessible_name(Language::current().tr("Increase"))
                         .clicked();
                     if down || up {
                         let moved = if up { value + step } else { value - step };
@@ -1362,6 +1376,15 @@ fn question(language: Language, reviewed: &Reviewed) -> &'static str {
     }
 }
 
+fn review_heading(language: Language, review: &Review) -> &'static str {
+    match &review.stage {
+        Stage::Ready(reviewed) | Stage::Installing(reviewed, _) | Stage::Failed(reviewed, _) => {
+            question(language, reviewed)
+        }
+        Stage::Reading(_) | Stage::Refused(_) => language.tr("Install this add-on?"),
+    }
+}
+
 /// The confirmation, from reading the package to the end of the install.
 fn review_screen(
     ui: &mut egui::Ui,
@@ -1370,13 +1393,9 @@ fn review_screen(
     accent: Color32,
 ) -> Option<ReviewChoice> {
     let mut choice = None;
-    let heading = match &review.stage {
-        Stage::Ready(reviewed) | Stage::Installing(reviewed, _) | Stage::Failed(reviewed, _) => {
-            question(language, reviewed)
-        }
-        Stage::Reading(_) | Stage::Refused(_) => language.tr("Install this add-on?"),
-    };
-    ui.label(options_heading_text(ui, heading, 17.0));
+    let question = review_heading(language, review);
+    let heading = ui.label(options_heading_text(ui, question, 17.0));
+    options_heading_node(&heading, question, 2);
     if let Some(note) = &review.note {
         options_note(ui, note);
     }

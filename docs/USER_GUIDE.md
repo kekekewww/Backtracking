@@ -235,6 +235,20 @@ Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift
 
 全系統快速鍵需要搭配 `Ctrl` 或 `Alt`，在其他程式位於前景時也有效；錄製新按鍵期間會暫時停用，以免觸發。其他快速鍵只在 Backtracking 視窗位於前景時有效。有選區時，暫停擷取的按鍵改為試聽選區，清除的按鍵改為先取消選區。與其他動作重複的按鍵會被拒絕，原本的設定不變，該列下方會說明原因。少數按鍵組合無法使用，因為 Windows 或視窗本身要用，例如 `Alt` + `F4`、縮放用的 `Ctrl` + `=`、`Ctrl` + `-`、`Ctrl` + `0`，以及 `Shift` + `Tab`。輕按右 `Ctrl` 無法錄製，分開編輯另有 **改用輕按右 Ctrl／Use a tap of Right Ctrl** 按鈕。`Esc` 用於停止錄製，要把 `Esc` 設回取消選取請按 **重設／Reset**。Win 鍵與複製、剪下、貼上的按鍵無法錄製。另開的擷取視窗也有這一頁，但變更只套用到該視窗，不會保存。滑鼠手勢（`Ctrl`／`Shift`／`Alt` 拖曳、滾輪縮放或在列數放不下的軌道左右邊緣捲動列、中鍵拖曳或水平捲動平移、右鍵選單）與移動旗標的方向鍵固定不變，列在頁面底部供參考。
 
+### 使用螢幕閱讀器（Windows 桌面版）
+
+「朗讀程式」、NVDA 等螢幕閱讀器可以讀出並操作主視窗與「選項」視窗。只有在這類程式要求時，Backtracking 才會準備這些內容。
+
+| 位置 | 讀出的內容 |
+| --- | --- |
+| 工具列 | 每個按鈕的名稱、擷取狀態，以及每個音量表的名稱與數值 |
+| 波形（按 `Tab` 移過去） | 保留的長度與目前的選取範圍。其下依序是每個來源的名稱與問題，還有聲道群組與播放按鈕 |
+| 「選項」視窗 | 各頁面是索引標籤；每個控制項都連同它所屬設定的名稱一起讀出 |
+
+暫停、繼續或清除擷取、訊息（例如快照已儲存）、來源的問題，以及停下來的選取範圍，都會自動讀出一次。音量、自動續錄的倒數與聲音的有無會一直變動，所以不會自動讀出，可到工具列與狀態列查看。
+
+焦點在波形上時，`Space`、**全選／Select all** 與方向鍵的作用和[快速鍵](#快速鍵桌面版)所述相同，因此不用滑鼠也能框選、試聽與修剪。拖放到 DAW 需要滑鼠；請改用 **儲存快照／Save snapshot** 儲存選區。
+
 ### 啟用、暫停與自動續錄
 
 選擇 **繼續擷取／Resume capture** 進入錄音待命，或選擇 **暫停擷取／Pause capture** 手動暫停。完整介面可使用工具列，只顯示波形時，桌面版可用右鍵選單或 `Space`，插件可從右鍵開啟「選項」。繼續擷取會保留目前固定的編輯素材與選區；取消、普通點擊或匯出結束才回到即時視野。重新待命後，下一段收錄的音訊會接在即時歷史後方，受保留時間上限約束。
@@ -603,6 +617,20 @@ You can select without a mouse. **Select all** selects all the audio held, on ev
 The rest of this section names the Windows keys. On macOS the system-wide shortcut needs `Fn`/Globe, `Control`, `Option` or `Command`, and the Input Monitoring permission; `Esc` can only cancel a selection, `Command` + `Z` can only undo a clear, `Command` + `A` can only select all, and `Tab` and `Command` with Q, W, X, C or V cannot be used.
 
 The system-wide shortcut needs `Ctrl` or `Alt` and works while another app is in front; it is paused while you record a new one, so it does not fire. The other shortcuts work while the Backtracking window is in front. With a selection, the key that pauses capture plays the selection instead, and the key that clears cancels the selection first. A key another action already uses is refused: the old shortcut stays and the row says why. A few key combinations cannot be used because Windows or the window itself uses them, such as `Alt` + `F4`, the zoom keys `Ctrl` + `=`, `Ctrl` + `-` and `Ctrl` + `0`, and `Shift` + `Tab`. A tap of Right Ctrl cannot be recorded, so Edit separately has a **Use a tap of Right Ctrl** button. `Esc` stops recording, so to give `Esc` back to Cancel selection, use **Reset**. The Windows key and the copy, cut and paste keys cannot be recorded. An extra capture window has this page too, but its changes apply to that window only and are not kept. The mouse gestures (`Ctrl`, `Shift` and `Alt` drags, the wheel, which zooms or, over the side margins of a track whose rows do not fit, scrolls its rows, middle-drag or sideways scrolling to pan, right-click menu) and the arrow keys that move the flags are fixed; the bottom of the page lists them.
+
+### Use a screen reader (Windows desktop)
+
+Screen readers such as Narrator and NVDA can read and operate the main window and the Options window. Backtracking prepares what they read only when such a program asks for it.
+
+| Place | What is read |
+| --- | --- |
+| Toolbar | The name of each button, the capture status, and the name and value of each level meter |
+| Waveform (press `Tab` to get there) | How much is kept and what is selected. Below it, each source with its name and its problem, and the buttons for channel groups and playback |
+| Options window | The pages are tabs, and each control is read with the name of its setting |
+
+Pausing, resuming and clearing capture, messages such as a saved snapshot, a problem with a source, and a selection that has come to rest are each read out once, without being asked for. Levels, the countdown of auto-resume and sound that comes and goes change all the time, so they are not; find them on the toolbar and the status line.
+
+With the keyboard on the waveform, `Space`, **Select all** and the arrow keys do what [Hotkeys](#hotkeys-desktop) says, so you can select, listen and trim without a mouse. Dragging into a DAW needs a mouse; use **Save snapshot** to save the selection instead.
 
 ### Arm, pause, and auto-resume capture
 
