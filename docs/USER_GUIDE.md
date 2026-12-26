@@ -20,7 +20,7 @@ Windows 上請把要取樣的程式輸出到預設播放裝置。若 DAW 使用 
 
 ### 開啟設定
 
-點擊工具列的齒輪可開啟 **Options**。在插件視窗內按滑鼠右鍵也會開啟 Options；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **Pause／Resume／Retry capture**、**Clear**、**Save snapshot**、**Edit separately／分開編輯**、**Show waveform only**、**Keep on top**、**Options…** 與 **Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除目前錄音；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，Windows 桌面版可在 Options 的 **Hotkeys／快速鍵** 頁變更，見[快速鍵](#快速鍵windows-桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **置頂／Keep on top**。
+點擊工具列的齒輪可開啟 **Options**。在插件視窗內按滑鼠右鍵也會開啟 Options；Windows／macOS 桌面版的右鍵則開啟選單，依序為 **Pause／Resume／Retry capture**、**Clear**、**Save snapshot**、**Edit separately／分開編輯**、**Show waveform only**、**Keep on top**、**Options…** 與 **Quit**。桌面版視窗有焦點時，按 `Space` 可暫停或恢復擷取，按 `Delete`（Mac 鍵盤為 `Fn` + `Delete`）清除目前錄音；有選區時，`Space` 改為試聽選區，`Delete` 則先取消選區。波形有一列以上時，單獨輕按右側 `Ctrl`（Mac 為右側 `Command`）可切換[分開編輯](#分開編輯)。這些是預設按鍵，桌面版可在 Options 的 **Hotkeys／快速鍵** 頁變更，見[快速鍵](#快速鍵桌面版)。桌面版會開啟獨立的設定視窗，VST3／CLAP 則在 DAW 的插件編輯器內開啟設定。可按分類找到錄音控制、主題色、保留時間、自動續錄、背景透明度、WAV 格式及資料夾。桌面版也可直接從工具列切換 **置頂／Keep on top**。
 
 Options 左側是分類，右側以一列一項的直向清單顯示設定。頁標題使用較大粗體，分組與欄位有明確層級，主要文字至少 15。保留時間、自動續錄、透明度和 WAV 格式使用下拉選單；少於 10 項時依實際項目數決定高度，最多顯示 10 列，超過則在選單內捲動。右側內容較長時向下捲動。桌面設定視窗可調整大小，底部關閉按鈕維持可見。插件會向 DAW 要求放大設定視窗，關閉後恢復原尺寸。
 
@@ -47,12 +47,13 @@ macOS 桌面版可使用滑鼠右鍵或觸控板的次要點擊開啟選單。`C
 - 每次打開來源下拉選單都會更新清單。Windows 會列出仍有播放串流的 App，包含串流已暫停的情況。macOS 會列出 Core Audio 辨識到有播放輸出的 App。找不到要選的 App 時，先讓它播放一段音訊，再重新打開選單。麥克風來源會列出系統目前可用的輸入裝置。
 - 可同時啟用 A 和 B。桌面版的 **Source B** 預設為 **Off**，選擇來源後即啟用。兩路各自選擇來源與 Left、Right、Center、Mid、Side 或 Merged。Merged 沿用來源的單聲道或雙聲道輸出。Center 需要來源提供原生中央聲道。
 - Windows 的 A／B 選用同一來源時，會以裝置的原始取樣率保留兩路音訊，例如 System Side／System Mid。若 WAV 設定使用不同取樣率，會在匯出整段選取時才轉換。暫停後重新開始錄音時，會平滑前後片段的接縫。
+- 在 Windows 換用取樣率不同、聲道數相同的裝置時，已保留的音訊不會清除，新音訊會轉換成原本的取樣率，直到清除歷史或更換來源。例外是原本低於 44.1 kHz、新裝置較高的情況，例如從藍牙耳機的麥克風換成一般麥克風：錄音會從頭開始，以免新音訊的音質受限。
 - 單一來源可顯示合併波形或上下兩列 L／R。啟用 A／B 時，上列顯示 A、下列顯示 B，各占波形區的一半，並各自顯示音量。
 - 完成框選或保存整段時，旗標標記範圍頭尾。`Shift` 加左鍵拖曳可直接吸附框選；Windows 的 `Ctrl`／macOS 的 `Option` 保留自由框選，也可再加 `Shift` 吸附。目標依附近可見旗標、已畫小節線、已畫秒數線的順序，同類選最近位置；拖動中的端點不吸附自己。只吸附目前畫出的目標；全透明時參考線隱藏，旗標仍可見、可操作。
 - 框選、調整旗標、縮放或平移會固定原編輯素材與視野，背景照常擷取。即時歷史循環覆寫或縮短保留時間，不會改變固定選區的原始取樣；A／B 共用起訖。完成或取消編輯後回到即時視野，手動 Pause 狀態獨立。
 - 波形區間數、筆畫和參考線密度依實際音訊區域、可見時間跨度及互動狀態調整。
 - 遠／中倍率以連續 min/max 填色與輪廓顯示峰值範圍，放大到個別取樣時改為連接原始 samples 的折線。最小縮放範圍依波形實際寬度決定，約讓一個 sample 占四個邏輯像素；調整視窗尺寸保留原視野，後續縮放遵守有效上下限。這些畫法不改變選區或匯出取樣；[本輪驗證紀錄](QUIET_CAPTURE_AND_WAVEFORM_2026-11-14.md)另列測試狀態。
-- **Save snapshot**、全域快照快捷鍵與成功拖放會同時匯出 A／B。兩個 WAV 使用同一起訖和取樣率。若 DAW 要求指定匯入位置，可選擇分開音軌並使用相同開始位置。開啟[分開編輯](#分開編輯)時，選區只匯出選取的列，沒有選區時拖出的是游標所在的那一列（macOS 為那一軌）。
+- **Save snapshot**、全域快照快捷鍵與成功拖放會同時匯出 A／B。兩個 WAV 使用同一起訖和取樣率。若 DAW 要求指定匯入位置，可選擇分開音軌並使用相同開始位置。開啟[分開編輯](#分開編輯)時，選區只匯出選取的列，沒有選區時拖出的是游標所在的那一列。
 
 [桌面版更新設定](UPDATES.md)
 
@@ -67,7 +68,7 @@ macOS 桌面版可使用滑鼠右鍵或觸控板的次要點擊開啟選單。`C
 | 桌面版 | 只顯示波形最小尺寸 | 完整介面最小尺寸 |
 | --- | --- | --- |
 | Windows | 240 × 48 邏輯像素 | 510 × 132 邏輯像素 |
-| macOS | 240 × 48 點 | 560 × 100 點 |
+| macOS | 240 × 48 點 | 510 × 132 點 |
 
 要回到完整介面，在波形上按右鍵，再取消勾選 **只顯示波形／Show waveform only**。Windows／macOS 在此模式關閉原生陰影；可見細外框則由 Options 的外觀設定控制。Windows／macOS 桌面版與外掛還可以在 Options 的 Appearance 頁選擇外框寬度（1 至 4 px），並在 **Show** 區決定要顯示哪些項目：工具列上的程式名稱、音量表，以及擷取狀態標記（**Always**、**Only when paused or failing**（外掛為 **Only when paused**）或 **Never**）。選擇 **Never** 後，擷取失敗時視窗上也不會出現標記。
 
@@ -99,7 +100,7 @@ macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、�
 
 **保留／History／Buffer** 可選 10、20、30、60 秒或 3、5、10 分鐘，預設為 20 秒。這是即時歷史的音訊長度。預設壓縮靜音時，兩段各 5 秒、相隔一分鐘的聲音會接在一起，中間只保留偵測需要的短緩衝；開啟保留安靜片段後，已知安靜時間也占用 History。非常小聲的內容在預設模式可能低於門檻。縮短會裁掉即時歷史最舊的部分，事後加長只增加接下來可保留的長度；固定編輯素材不因此重切。
 
-### 依頻率為波形上色（Windows 桌面版）
+### 依頻率為波形上色
 
 在 Options 的 **Appearance** 頁，把 **波形顏色／Waveform color** 設為 **依頻率／By frequency**，波形的每個時刻會依它含有的聲音上色：低頻偏向第一個顏色，高頻偏向最後一個。預設由低頻的紅色到高頻的藍色，所以低沉的嗡聲偏紅、鈸聲偏藍，完整的混音落在兩者之間。預設的 **單一顏色／Single color** 照舊以一種顏色繪製。
 
@@ -109,7 +110,7 @@ macOS 桌面版可從選單列顯示或隱藏視窗、暫停或恢復擷取、�
 
 附加元件的外觀（見「附加元件」）也可以提供這組顏色。只有在開啟依頻率、而且你沒有自己的顏色時才會使用，顏色下方會註明來自哪個附加元件。更改其中任何一個顏色，它們就以外觀的顏色為起點成為你自己的；之後按 **重設／Reset** 會改回外觀的顏色。附加元件無法替你開啟依頻率上色。
 
-從目前原始碼建置的 macOS 版也可設定頻率著色與漸層，詳見下方的 macOS 桌面版說明。
+Windows、macOS 桌面版與 VST3／CLAP 插件都有這項設定，附加元件的外觀只適用於桌面版。
 
 ### 多個來源（Windows 桌面版）
 
@@ -126,9 +127,9 @@ Windows 桌面版可以同時擷取 A、B 以外的更多來源，最多 64 個�
 - 匯出、拖出與快照為每個來源各寫一個 WAV 檔，檔名含該來源的字母，例如 `Backtracking_Spotify_C_….wav`。
 - VST3／CLAP 插件維持原有的來源數量。
 
-### macOS 桌面版（從原始碼建置）
+### macOS 桌面版
 
-目前原始碼的 macOS 版在 Options → **Sources** 提供 **Add source** 和 **Remove**，最多 64 個來源，合計最多 64 個聲道。來源從 A 編到 BL。使用 **All channels** 可保留多聲道來源，波形顯示立體聲 L/R 混合列及個別聲道。波形列放不下時，在左右邊緣捲動可瀏覽其他列。**Edit separately** 可選單一列，L/R 混合列視為一組。
+macOS 版在 Options → **Sources** 提供 **Add source** 和 **Remove**，最多 64 個來源，合計最多 64 個聲道。來源從 A 編到 BL。使用 **All channels** 可保留多聲道來源，波形顯示立體聲 L/R 混合列及個別聲道。波形列放不下時，在左右邊緣捲動可瀏覽其他列。**Edit separately** 可跨聲道與來源選取多列，拖過波形上下緣時會自動捲動，L/R 混合列視為一組。macOS 版一律以 48 kHz 擷取，其他取樣率的來源會先轉換。
 
 Options → **Capture** 可選多聲道來源的 L/R 聲音為立體聲或雙耳音訊，並提供 **Hide silent channels**。Options → **Export** 可選每聲道一個雙耳或單聲道檔、單一多聲道 WAV，或單一雙耳混音；含位置資料的物件群組會同時寫出 `-Positions.json`。Options → **Appearance** 的 **Waveform color** 可切換頻率著色並調整漸層，亦可由 **Look from add-on** 套用附加元件外觀。
 
@@ -160,11 +161,11 @@ Options → **Add-ons** 支援安裝、管理、停用與移除 `.btaddon` 附�
 
 單擊、框選和視窗內的拖曳只會操作波形。要匯出框選片段，請拖出後放到可接受 WAV 的位置，或從 Options 選擇 **Save snapshot**。取消拖曳、拖回原視窗放開或目標拒絕時，不會留下匯出檔。若 WAV 還在準備，請保持按住滑鼠再放開。DAW 拒絕拖放時，可從 Options 選擇 **Save snapshot**，再從保存資料夾手動匯入。
 
-Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並回到即時視野，不寫檔；背景錄音保持原狀，不會解除手動 Pause。Windows 桌面版的這兩個鍵是預設值，可在[快速鍵](#快速鍵windows-桌面版)變更。
+Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並回到即時視野，不寫檔；背景錄音保持原狀，不會解除手動 Pause。桌面版的這兩個鍵是預設值，可在[快速鍵](#快速鍵桌面版)變更。
 
 ### 試聽選區與淡入淡出
 
-有選區且 Backtracking 視窗有焦點時，按 `Space` 會從選區起點播放到終點，播放線在波形上由左往右移動；再按一次 `Space` 即停止。沒有選區時，`Space` 仍用於暫停或恢復擷取。取消選區、重新框選、移動旗標、保存或拖出選區時，播放都會停止；按住 `Alt` 調整淡化則不會。試聽依匯出方式擺放 A／B 軌，並套用 **全部轉成單聲道**。
+有選區且 Backtracking 視窗有焦點時，按 `Space` 會從選區起點播放到終點，播放線在波形上由左往右移動；再按一次 `Space` 即停止。沒有選區時，桌面版的 `Space` 仍用於暫停或恢復擷取。取消選區、重新框選、移動旗標、保存或拖出選區時，播放都會停止；按住 `Alt` 調整淡化則不會。試聽依匯出方式擺放 A／B 軌，並套用 **全部轉成單聲道**。
 
 試聽期間，所有擷取系統播放的 Backtracking 錄音器都會錄入靜音，試聽內容不會進入歷史。麥克風、單一應用程式與插件傳送端照常錄音。插件的試聽從插件所在的軌道輸出，宿主處理音訊時才會播放；部分 DAW 停止走帶時不處理音訊。試聽是該軌輸出的一部分，因此訊號鏈後段的 Backtracking 或錄音會收到它，試聽期間進行的匯出或 bounce 也會包含它。
 
@@ -174,37 +175,39 @@ Backtracking 視窗有焦點時，按 `Esc` 或 `Backspace` 可取消編輯並�
 
 可以只框選、試聽、淡化、拖出或保存部分波形列：A、B 其中一軌，立體聲來源分成 L／R 兩列時的其中一側，或多聲道來源的部分聲道。在波形上按右鍵選擇 **Edit separately／分開編輯**，或在 Backtracking 視窗有焦點時單獨輕按一下右側 `Ctrl`（Mac 為右側 `Command`）；再選一次或再輕按一次，就回到全部一起編輯。這個模式預設關閉，結束程式後不保留。此功能需要畫面上有兩列以上的波形。按住超過半秒，或同時按下其他按鍵或滑鼠按鈕，都不算輕按。
 
-Windows 版開啟這個模式後，選區涵蓋從開始拖曳的那一列到游標所在的那一列：往上或往下拖可納入更多列，拖回來就再放掉。拖過可捲動軌道的上緣或下緣時，軌道會跟著捲動。多聲道軌道最上方的 L 與 R 兩列一律一起選取。macOS 版的選區則屬於開始拖曳的那一軌。
+開啟這個模式後，選區涵蓋從開始拖曳的那一列到游標所在的那一列：往上或往下拖可納入更多列，拖回來就再放掉。拖過可捲動軌道的上緣或下緣時，軌道會跟著捲動。多聲道軌道最上方的 L 與 R 兩列一律一起選取。
 
 | 動作 | 一起編輯（預設） | 分開編輯 |
 | --- | --- | --- |
-| 框選 | 選區涵蓋所有列 | 選區只涵蓋拖過的列（macOS：開始拖曳的那一軌），只有這些列變色 |
+| 框選 | 選區涵蓋所有列 | 選區只涵蓋拖過的列，只有這些列變色 |
 | 試聽（`Space`） | 依匯出方式播放全部 | 只播放選取的列 |
 | 淡入淡出 | 套用到全部 | 只套用到選取的列 |
 | 拖出選區 | 匯出每一軌 | 只匯出選取的列 |
-| 未框選時拖出 | 匯出 A 和 B 的整段音訊 | 只匯出游標所在那一列（macOS：那一軌）的整段音訊 |
+| 未框選時拖出 | 匯出 A 和 B 的整段音訊 | 只匯出游標所在那一列的整段音訊 |
 | **Save snapshot**／全域快照快捷鍵 | 保存 A 和 B | 有選區時只保存選取的列；沒有選區時仍保存 A 和 B |
 
-一次只有一個選區，選取的列共用旗標，旗標畫在選取的列上方。完整介面的狀態列與長度標籤會寫出選取的列，例如「Selection · C–Ls」；包含 L 與 R 兩列時寫成「L/R」。切換模式不會取消選區：關閉時選區恢復涵蓋所有列，再開啟時又縮回原先拖過的列（macOS：開始框選的那一軌）。框選、拖出或調整淡化進行中時，切換不會生效。
+一次只有一個選區，選取的列共用旗標，旗標畫在選取的列上方。完整介面的狀態列與長度標籤會寫出選取的列，例如「Selection · C–Ls」；包含 L 與 R 兩列時寫成「L/R」。切換模式不會取消選區：關閉時選區恢復涵蓋所有列，再開啟時又縮回原先拖過的列。框選、拖出或調整淡化進行中時，切換不會生效。
 
 ### 保存快照
 
 從 Options 選擇 **Save snapshot**，即可保存目前錄音器的快照。有框選時使用固定素材中的原始選段，A／B 依相同取樣邊界切割；開啟分開編輯時只保存選取的列。未框選時保存觸發當下保留的整段音訊。準備和保存不隱含暫停背景錄音，也不強制解除手動 Pause。保存選段完成後可回到即時視野；全段保存於背景完成時，不會取消之後才建立的新選區。
 
-Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift），macOS 使用 Fn／Globe 加同一位置的鍵，可在背景觸發快照，不必讓 Backtracking 或插件視窗取得焦點。Linux 請使用[快照快捷鍵常駐程式](../desktop/linux/README.md)。在 Options 可指定單一插件實例作為全域快照快捷鍵的目標。Windows 的這個快捷鍵是預設值，可在[快速鍵](#快速鍵windows-桌面版)變更。Backtracking 預設沒有綁定 `Ctrl+S`；在 DAW 中仍可用它儲存專案。
+Windows 按 Alt 加數字 1 左側的實體鍵（~／grave 鍵，不必按 Shift），macOS 使用 Fn／Globe 加同一位置的鍵，可在背景觸發快照，不必讓 Backtracking 或插件視窗取得焦點。Linux 請使用[快照快捷鍵常駐程式](../desktop/linux/README.md)。在 Options 可指定單一插件實例作為全域快照快捷鍵的目標。桌面版的這個快捷鍵是預設值，可在[快速鍵](#快速鍵桌面版)變更。Backtracking 預設沒有綁定 `Ctrl+S`；在 DAW 中仍可用它儲存專案。
 
-### 快速鍵（Windows 桌面版）
+### 快速鍵（桌面版）
 
 Options 的 **Hotkeys／快速鍵** 頁列出所有鍵盤快速鍵，都可以變更。點一下動作旁的快速鍵按鈕，按鈕會顯示「Press keys…／請按下按鍵…」，接著按下想用的按鍵組合即可；按 `Esc` 會停止且不變更。每個動作最多兩組快速鍵，**Add another／再新增一組** 可加入第二組。**Clear／清除** 移除該動作的快速鍵，**Reset／重設** 恢復預設，頁面底部的 **Reset all／全部重設** 恢復全部預設。變更立即生效並保存，不必重新啟動。
 
-| 動作 | 預設 |
-| --- | --- |
-| 從任何地方儲存快照（全系統） | `Alt` 加數字 1 左側的鍵 |
-| 暫停或繼續擷取 | `Space` |
-| 清除擷取內容 | `Delete` |
-| 取消選取 | `Esc`、`Backspace` |
-| 分開編輯 | 單獨輕按右側 `Ctrl` |
-| 儲存快照、只顯示波形、保持在最上層、開啟 Options、結束 | 未設定 |
+| 動作 | Windows 預設 | macOS 預設 |
+| --- | --- | --- |
+| 從任何地方儲存快照（全系統） | `Alt` 加數字 1 左側的鍵 | `Fn`／Globe 加數字 1 左側的鍵 |
+| 暫停或繼續擷取 | `Space` | `Space` |
+| 清除擷取內容 | `Delete` | `Fn` + `Delete` |
+| 取消選取 | `Esc`、`Backspace` | `Esc`、`Delete` |
+| 分開編輯 | 單獨輕按右側 `Ctrl` | 單獨輕按右側 `Command` |
+| 儲存快照、只顯示波形、保持在最上層、開啟 Options、結束 | 未設定 | 未設定 |
+
+以下以 Windows 的按鍵說明。macOS 的全系統快速鍵需要搭配 `Fn`／Globe、`Control`、`Option` 或 `Command`，並需要「輸入監控」權限；`Esc` 只能用於取消選取，`Tab` 與 `Command` 加 Q、W、X、C、V、A、Z 無法使用。
 
 全系統快速鍵需要搭配 `Ctrl` 或 `Alt`，在其他程式位於前景時也有效；錄製新按鍵期間會暫時停用，以免觸發。其他快速鍵只在 Backtracking 視窗位於前景時有效。有選區時，暫停擷取的按鍵改為試聽選區，清除的按鍵改為先取消選區。與其他動作重複的按鍵會被拒絕，原本的設定不變，該列下方會說明原因。少數按鍵組合無法使用，因為 Windows 或視窗本身要用，例如 `Alt` + `F4`、縮放用的 `Ctrl` + `=`、`Ctrl` + `-`、`Ctrl` + `0`，以及 `Shift` + `Tab`。輕按右 `Ctrl` 無法錄製，分開編輯另有 **Use a tap of Right Ctrl／改用輕按右 Ctrl** 按鈕。`Esc` 用於停止錄製，要把 `Esc` 設回取消選取請按 **Reset／重設**。Win 鍵與複製、剪下、貼上的按鍵無法錄製。另開的擷取視窗也有這一頁，但變更只套用到該視窗，不會保存。滑鼠手勢（`Ctrl`／`Shift`／`Alt` 拖曳、滾輪縮放或在列數放不下的軌道左右邊緣捲動列、中鍵拖曳平移、右鍵選單）固定不變，列在頁面底部供參考。
 
@@ -287,7 +290,7 @@ Options 的 **Hotkeys／快速鍵** 頁列出所有鍵盤快速鍵，都可以�
 - 透過用戶端新增或移除來源，和上述一樣會重新開始記錄歷史。用戶端做的每件事，狀態列都會註明 **· 由 Backtracking Agent 操作／· by Backtracking Agent**。
 - 附加元件區塊的文字只有英文。
 
-### 多聲道來源（Windows 桌面版與插件）
+### 多聲道來源
 
 **擷取系統、應用程式或麥克風的所有聲道。** 系統播放、單一應用程式或麥克風的裝置超過兩個聲道時（例如 5.1 或 7.1 喇叭），Options → Sources 的 **Channel route** 會多一個 **All channels／所有聲道**，選了之後每個聲道各成一列，聲道名稱來自 Windows 的喇叭配置（`FL`、`FR`、`FC`、`LFE` 等）。裝置只有一或兩個聲道時不會列出這個選項；之前選過、但裝置現在只有立體聲時，Backtracking 改用合併聲道擷取，並在來源下方說明。只有一或兩個聲道的來源仍是一列或 L／R 兩列，不會變成多聲道軌道。
 
@@ -361,7 +364,7 @@ On Windows, route the source to the default playback device. If a DAW uses ASIO,
 
 ### Open settings
 
-Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause / Resume / Retry capture**, **Clear**, **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the current recording. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the Windows desktop app you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-windows-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
+Click the gear in the toolbar to open **Options**. Right-clicking inside the plug-in also opens Options. In the Windows and macOS desktop apps, right-clicking opens a menu instead: **Pause / Resume / Retry capture**, **Clear**, **Save snapshot**, **Edit separately**, **Show waveform only**, **Keep on top**, **Options…**, and **Quit**. With the desktop window focused, `Space` pauses or resumes capture and `Delete` (`Fn` + `Delete` on a Mac keyboard) clears the current recording. With a selection, `Space` previews the selection instead and `Delete` cancels the selection first. With more than one waveform row, tapping the right `Ctrl` key on its own (the right `Command` key on a Mac) switches [Edit separately](#edit-separately) on or off. These are the default keys; in the desktop apps you can change them on the **Hotkeys** page of Options (see [Hotkeys](#hotkeys-desktop)). The desktop app opens a separate window. VST3 and CLAP open Options inside the DAW's plug-in editor. The controls are grouped by category, including capture, theme accent, history length, auto-resume, transparency, WAV format, and folders. On desktop, you can also toggle **Keep on top** from the toolbar.
 
 Choose a category on the left, then use the vertical settings list on the right. Larger bold titles, group headings, and body/control text of at least 15 distinguish hierarchy. History, auto-resume, transparency, and WAV format use dropdowns sized to their item count, up to ten rows before scrolling. Scroll the details pane for longer content. Desktop Options can be resized and keeps Close visible. The plug-in requests a larger editor and restores its prior size when closed.
 
@@ -388,12 +391,13 @@ The settings menu offers five background transparency levels. Choose 0%, 25%, 50
 - The source list updates each time you open the drop-down. Windows lists apps with an open playback stream, including paused streams. macOS lists apps that Core Audio identifies as playback sources. If an app is missing, play some audio in it and reopen the list. Microphone entries come from the input devices the system currently makes available.
 - Enable A and B to capture two routes. In the desktop apps, **Source B** is **Off** until you choose a source for it. For each, choose a source and Left, Right, Center, Mid, Side, or Merged. Merged uses the source's mono or stereo output format. Center requires a native center channel.
 - On Windows, A/B routes from the same source, such as System Side and System Mid, use the device's native sample rate. Export converts the whole selection if the WAV rate differs. Capture also smooths the splice when you resume after a pause.
+- When Windows switches to a device with another sample rate and the same number of channels, the audio held stays, and new audio is converted to the rate of the old until you clear the history or change a source. The exception is a rate below 44.1 kHz when the new device has a higher one, for example after a Bluetooth headset's microphone: capture then starts over, so that the old rate does not limit the new audio.
 - For one source, choose a merged waveform or two L/R rows. With A/B enabled, A and B each use half the waveform area and have independent meters.
 - Flags mark range boundaries. `Shift`-drag directly creates a snapped selection; `Ctrl` on Windows / `Option` on macOS keeps free selection, with optional Shift for snapping. Targets prioritize visible flags, then painted bars, then painted seconds; the moving handle excludes itself. Only painted targets are eligible. Fully transparent backgrounds hide guides but retain interactive flags.
 - Selecting, adjusting flags, zooming, or panning fixes the original editing material/view while background capture continues. The selected samples and aligned A/B boundaries survive live rollover or a shorter history limit. Finishing/canceling returns to live view without changing manual Pause.
 - Waveform bins, strokes, and guide density adapt to the actual audio rectangle, visible duration, and interaction state.
 - Wider views use a continuous filled min/max envelope and outline; close views connect the original samples with a polyline. The width-based zoom limit allows about four logical pixels per sample. Resizing preserves the view; subsequent zooming follows valid limits. Drawing does not change selected or exported samples; see the [current-round record](QUIET_CAPTURE_AND_WAVEFORM_2026-11-14.md) for validation status.
-- **Save snapshot**, the global snapshot shortcut, and accepted drops export both tracks with the same boundaries and sample rate. If your DAW prompts for placement, choose separate tracks at the same start position. With [Edit separately](#edit-separately) on, a selection exports its selected rows only, and dragging out without a selection exports the row under the pointer (the lane, in the macOS app).
+- **Save snapshot**, the global snapshot shortcut, and accepted drops export both tracks with the same boundaries and sample rate. If your DAW prompts for placement, choose separate tracks at the same start position. With [Edit separately](#edit-separately) on, a selection exports its selected rows only, and dragging out without a selection exports the row under the pointer.
 
 [Desktop update settings](UPDATES.md)
 
@@ -440,7 +444,7 @@ In the full interface, the toolbar's **Play/Pause** icon shows the available act
 
 **History / Buffer** offers 10/20/30/60 seconds or 3/5/10 minutes and defaults to 20 seconds. With default silence compression, two five-second sounds a minute apart join with only a short gap; Keep quiet sections also counts known silence against History. Very quiet input may fall below the default gate. Shortening trims the oldest live audio; lengthening gives future audio more room. Fixed editing material is not recut.
 
-### Color the waveform by frequency (Windows desktop)
+### Color the waveform by frequency
 
 On the **Appearance** page of Options, set **Waveform color** to **By frequency** to color each moment of the waveform by the sound it holds: low frequencies toward the first color, high frequencies toward the last. The default runs from red for low to blue for high, so a low hum reads red, a hi-hat blue, and a full mix lands in between. **Single color**, the default, draws the waveform in one color as before.
 
@@ -450,7 +454,7 @@ While there is a selection, the selected part keeps its colors and the rest of t
 
 A look from an add-on (see Add-ons) can supply these colors. They are used only while By frequency is on and you have no colors of your own, and a note under the colors names the add-on. Changing any of them makes them your own, starting from the look's; **Reset** then goes back to the look's colors. An add-on cannot turn By frequency on for you.
 
-The macOS app built from the current source also has frequency coloring and editable gradient stops. See the macOS desktop section below.
+The Windows and macOS desktop apps and the VST3 and CLAP plug-ins all have this setting. Looks from add-ons are for the desktop apps only.
 
 ### More than two sources (Windows desktop)
 
@@ -467,9 +471,9 @@ The Windows desktop app can capture more sources than A and B at once, up to 64.
 - Exports, drags and snapshots write a WAV file for each source, named with its letter, for example `Backtracking_Spotify_C_….wav`.
 - The VST3 and CLAP plug-ins keep their original source counts.
 
-### macOS desktop from source
+### macOS desktop
 
-The macOS app built from the current source has **Add source** and **Remove** in Options → **Sources**. It accepts up to 64 sources and 64 channels in total, with lanes lettered A through BL. **All channels** preserves a multichannel source. Its waveform has a stereo L/R pair and one row per channel, with **Hide silent channels** on by default in Options → **Capture**. A left label gutter and a right scrollbar let you scroll rows that do not fit, and the window grows automatically up to 560 points for stacked channels or more than two sources. **Edit separately** supports cross-row selection across channels and sources (with edge auto-scroll) and treats the L/R pair as one target.
+The macOS app has **Add source** and **Remove** in Options → **Sources**. It accepts up to 64 sources and 64 channels in total, with lanes lettered A through BL. **All channels** preserves a multichannel source. Its waveform has a stereo L/R pair and one row per channel, with **Hide silent channels** on by default in Options → **Capture**. A left label gutter and a right scrollbar let you scroll rows that do not fit, and the window grows automatically up to 560 points for stacked channels or more than two sources. **Edit separately** supports cross-row selection across channels and sources (with edge auto-scroll) and treats the L/R pair as one target. The macOS app always captures at 48 kHz; a source at another rate is converted first.
 
 Options → **Capture** sets whether the wide L/R pair sounds stereo or binaural and whether silent channels are hidden. Options → **Export** offers one binaural or mono file per channel, one multichannel WAV, or one binaural mix. In Options → **Appearance**, choose **By frequency** under **Waveform color** to enable and edit the gradient (with readability checks against the dark plot background).
 
@@ -499,11 +503,11 @@ In the full interface, hover over an unselected waveform to preview all retained
 
 Clicking, selecting, and dragging within the window only affect the waveform. To export a selected clip, drag it out and drop it on a target that accepts WAV files, or choose **Save snapshot** in Options. Canceled or rejected drops, including drops back in the source window, leave no export file. Keep the mouse button held while an export finishes preparing. If the DAW rejects the drop, choose **Save snapshot** in Options and import the WAV from the saved snapshots folder.
 
-With Backtracking focused, press `Esc` or `Backspace` to cancel editing and return to live view without writing a file. Background capture keeps its prior state; a manual Pause is not cleared. In the Windows desktop app these are the default keys and can be changed under [Hotkeys](#hotkeys-windows-desktop).
+With Backtracking focused, press `Esc` or `Backspace` to cancel editing and return to live view without writing a file. Background capture keeps its prior state; a manual Pause is not cleared. In the desktop apps these are the default keys and can be changed under [Hotkeys](#hotkeys-desktop).
 
 ### Preview a selection and fade its ends
 
-With a selection on screen and the Backtracking window focused, press `Space` to play the selection from its start flag to its end flag. A playhead moves across the waveform from left to right. Press `Space` again to stop. Without a selection, `Space` still pauses or resumes capture. Playback also stops when you cancel the selection, draw a new one, move a flag, or save or drag out the selection. Fading with `Alt` does not stop it. The preview places lanes A and B the way their WAVs are exported and follows **Export every file as mono**.
+With a selection on screen and the Backtracking window focused, press `Space` to play the selection from its start flag to its end flag. A playhead moves across the waveform from left to right. Press `Space` again to stop. Without a selection, `Space` still pauses or resumes capture in the desktop apps. Playback also stops when you cancel the selection, draw a new one, move a flag, or save or drag out the selection. Fading with `Alt` does not stop it. The preview places lanes A and B the way their WAVs are exported and follows **Export every file as mono**.
 
 While a preview plays, every Backtracking recorder that captures System playback records silence, so the preview never enters the history. Microphones, single apps, and plug-in senders record as usual. In the plug-in, the preview plays through the plug-in's track while the host processes audio. Some DAWs stop processing audio while their transport is stopped. The preview is part of the track's output, so a Backtracking or a recording further down the signal path keeps it, and so does an export or bounce made while it plays.
 
@@ -513,37 +517,39 @@ Hold `Alt` (`Option` on a Mac) and drag the selection's start flag to fade it in
 
 You can select, preview, fade, drag out or save some waveform rows on their own: one of the lanes A and B, one side of a stereo source shown as L and R rows, or some channels of a multichannel source. Right-click the waveform and choose **Edit separately**, or, with the Backtracking window focused, tap the right `Ctrl` key on its own (the right `Command` key on a Mac). Choose it or tap again to edit everything together. The mode is off by default and is not kept when you quit. It needs more than one waveform row on screen. Holding the key for more than half a second, or pressing another key or a mouse button with it, is not a tap.
 
-On Windows, while the mode is on, a selection covers the rows from the one you start dragging in to the one under the pointer: drag up or down to take in more rows, and back to let them go again. Drag past the top or bottom of a lane that scrolls to scroll it. The L and R rows on top of a multichannel lane are always taken together. In the macOS app a selection covers the row you start dragging in or the L/R pair.
+While the mode is on, a selection covers the rows from the one you start dragging in to the one under the pointer: drag up or down to take in more rows, and back to let them go again. Drag past the top or bottom of a lane that scrolls to scroll it. The L and R rows on top of a multichannel lane are always taken together.
 
 | Action | Together (default) | Separately |
 | --- | --- | --- |
-| Select | The selection covers every row | The selection covers the rows you drag across (macOS: the starting row or L/R pair), and only those rows are highlighted |
+| Select | The selection covers every row | The selection covers the rows you drag across, and only those rows are highlighted |
 | Preview (`Space`) | Plays everything as it exports | Plays the selected rows only |
 | Fade in and out | Applies to everything | Applies to the selected rows only |
 | Drag out a selection | Exports every lane | Exports the selected rows only |
-| Drag out without a selection | Exports all of A and B | Exports all of the row under the pointer (macOS: the starting row or L/R pair) |
+| Drag out without a selection | Exports all of A and B | Exports all of the row under the pointer |
 | **Save snapshot** / global snapshot shortcut | Saves A and B | Saves the selected rows; without a selection it still saves A and B |
 
-There is one selection at a time, and its rows share the flags, which stand on top of the selected rows. The status line and the length label of the full interface name the rows, for example "Selection · C–Ls", and the L and R rows of a multichannel lane as "L/R". Switching keeps the selection: turning the mode off widens it to every row, and turning it on again narrows it back to the rows you dragged across (macOS: the lane it began in). Switching does nothing while you are selecting, dragging out or fading.
+There is one selection at a time, and its rows share the flags, which stand on top of the selected rows. The status line and the length label of the full interface name the rows, for example "Selection · C–Ls", and the L and R rows of a multichannel lane as "L/R". Switching keeps the selection: turning the mode off widens it to every row, and turning it on again narrows it back to the rows you dragged across. Switching does nothing while you are selecting, dragging out or fading.
 
 ### Save a snapshot
 
 Choose **Save snapshot** in Options to save from the current recorder. A selection uses its original fixed samples with the same A/B sample boundaries; with Edit separately on, it saves the selected rows only. With no selection, it saves all audio retained when triggered. Saving neither implicitly pauses capture nor forces manual Pause to resume. Selected-range completion can return to live view; completion of a background full-history save does not cancel a selection created afterward.
 
-On Windows, press Alt plus the physical key to the left of 1 (the ~ / grave key, without Shift). On macOS, press Fn/Globe plus that same physical key. The global shortcut works from the background, without focusing Backtracking or the plug-in editor. On Linux, use the [snapshot shortcut helper](../desktop/linux/README.md). Options can select one plug-in instance as the global shortcut target. On Windows this shortcut is the default and can be changed under [Hotkeys](#hotkeys-windows-desktop). By default Backtracking does not bind `Ctrl+S`; it remains available to save the DAW project.
+On Windows, press Alt plus the physical key to the left of 1 (the ~ / grave key, without Shift). On macOS, press Fn/Globe plus that same physical key. The global shortcut works from the background, without focusing Backtracking or the plug-in editor. On Linux, use the [snapshot shortcut helper](../desktop/linux/README.md). Options can select one plug-in instance as the global shortcut target. In the desktop apps this shortcut is the default and can be changed under [Hotkeys](#hotkeys-desktop). By default Backtracking does not bind `Ctrl+S`; it remains available to save the DAW project.
 
-### Hotkeys (Windows desktop)
+### Hotkeys (desktop)
 
 The **Hotkeys** page of Options lists every keyboard shortcut, and each one can be changed. Click the shortcut button beside an action; it shows **Press keys…**. Then press the keys you want. `Esc` stops without a change. An action can have two shortcuts: **Add another** records the second. **Clear** removes an action's shortcuts, **Reset** restores its default, and **Reset all** at the bottom restores every default. Changes apply at once and are saved; there is no need to restart.
 
-| Action | Default |
-| --- | --- |
-| Save snapshot from anywhere (system-wide) | `Alt` plus the key left of 1 |
-| Pause or resume capture | `Space` |
-| Clear capture | `Delete` |
-| Cancel selection | `Esc`, `Backspace` |
-| Edit separately | A tap of the right `Ctrl` key on its own |
-| Save snapshot, Show waveform only, Keep on top, Open Options, Quit | Not set |
+| Action | Windows default | macOS default |
+| --- | --- | --- |
+| Save snapshot from anywhere (system-wide) | `Alt` plus the key left of 1 | `Fn`/Globe plus the key left of 1 |
+| Pause or resume capture | `Space` | `Space` |
+| Clear capture | `Delete` | `Fn` + `Delete` |
+| Cancel selection | `Esc`, `Backspace` | `Esc`, `Delete` |
+| Edit separately | A tap of the right `Ctrl` key on its own | A tap of the right `Command` key on its own |
+| Save snapshot, Show waveform only, Keep on top, Open Options, Quit | Not set | Not set |
+
+The rest of this section names the Windows keys. On macOS the system-wide shortcut needs `Fn`/Globe, `Control`, `Option` or `Command`, and the Input Monitoring permission; `Esc` can only cancel a selection, and `Tab` and `Command` with Q, W, X, C, V, A or Z cannot be used.
 
 The system-wide shortcut needs `Ctrl` or `Alt` and works while another app is in front; it is paused while you record a new one, so it does not fire. The other shortcuts work while the Backtracking window is in front. With a selection, the key that pauses capture plays the selection instead, and the key that clears cancels the selection first. A key another action already uses is refused: the old shortcut stays and the row says why. A few key combinations cannot be used because Windows or the window itself uses them, such as `Alt` + `F4`, the zoom keys `Ctrl` + `=`, `Ctrl` + `-` and `Ctrl` + `0`, and `Shift` + `Tab`. A tap of Right Ctrl cannot be recorded, so Edit separately has a **Use a tap of Right Ctrl** button. `Esc` stops recording, so to give `Esc` back to Cancel selection, use **Reset**. The Windows key and the copy, cut and paste keys cannot be recorded. An extra capture window has this page too, but its changes apply to that window only and are not kept. The mouse gestures (`Ctrl`, `Shift` and `Alt` drags, the wheel, which zooms or, over the side margins of a track whose rows do not fit, scrolls its rows, middle-drag pan, right-click menu) are fixed; the bottom of the page lists them.
 
@@ -626,7 +632,7 @@ The **Backtracking Agent** add-on lets Claude Code, Claude Desktop or another MC
 - Adding or removing a source through the client starts a new history, as above. The status line says **· by Backtracking Agent** for everything the client does.
 - The add-on's card is in English only.
 
-### Multichannel sources (Windows desktop and plug-ins)
+### Multichannel sources
 
 **Capture every channel of system, app or microphone audio.** When the device behind system playback, a single app or a microphone has more than two channels (5.1 or 7.1 speakers, say), **Channel route** in Options → Sources offers **All channels**. With it, every channel gets its own row, named after the Windows speaker layout (`FL`, `FR`, `FC`, `LFE`, and so on). A device with one or two channels does not offer it. If you chose it earlier and the device now has two channels, Backtracking captures it merged and says so under the source. A source with one or two channels stays one row, or L and R rows; it never becomes a multichannel lane.
 

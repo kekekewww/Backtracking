@@ -21,8 +21,8 @@ use eframe::egui;
 
 use super::text::ControlNote;
 use super::{
-    CaptureSource, ChannelRoute, Controller, ExportedWav, Lane, Language, Recorder, RowSource,
-    harness, lane_name, rows_between,
+    CaptureSource, ChannelRoute, Controller, ExportedWav, FrozenEdit, Lane, Language, Recorder,
+    RowSource, harness, lane_name, rows_between,
 };
 use crate::addons::ControlCall;
 
@@ -30,6 +30,9 @@ use crate::addons::ControlCall;
 const CAPTURE_SETTLE: Duration = Duration::from_secs(2);
 /// How long a `select` waits for its audio to be frozen.
 const FREEZE_WITHIN: Duration = Duration::from_secs(8);
+/// How long the window may wait for the capture worker to say what is held. The worker keeps it
+/// longer only while it opens a device.
+const HISTORY_WITHIN: Duration = Duration::from_millis(50);
 
 /// Something done to the window, as the user would do it.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,9 +140,24 @@ enum Wait {
 impl Recorder {
     /// Does `action` as the window's own controls would.
     pub(super) fn run_action(&mut self, action: Action) -> Result<Ran, Refusal> {
-        let rate = u64::from(self.sample_rate.max(1));
-        let frames = |seconds: f64| (seconds * rate as f64).round() as u64;
-        let history = self.history_frames.clone();
+        // Selections and views are made from the audio held now. What the window drew last can be
+        // behind, as it seldom draws while it is hidden. While a selection is open, the window
+        // shows nothing but that selection's frozen copy.
+        let (history, rate) = match (&action, &self.editing) {
+            (Action::ZoomNewest(_) | Action::View(_) | Action::ViewAll, Some(edit)) => {
+                (edit.frames(), edit.snapshots[0].sample_rate())
+            }
+            (
+                Action::SelectBack { .. }
+                | Action::SelectFrames(_)
+                | Action::ZoomNewest(_)
+                | Action::View(_)
+                | Action::ViewAll,
+                _,
+            ) => self.newest_history()?,
+            _ => (0..0, 1),
+        };
+        let frames = |seconds: f64| (seconds * f64::from(rate.max(1))).round() as u64;
         let needs_audio = matches!(
             action,
             Action::SelectBack { .. }
@@ -167,23 +185,22 @@ impl Recorder {
                     .end
                     .saturating_sub(frames(from.max(to)))
                     .max(history.start);
-                let end = history
-                    .end
-                    .saturating_sub(frames(from.min(to)))
-                    .max(start + 1);
-                self.select_frames(start..end);
-            }
-            Action::SelectFrames(range) => {
-                if range.start < history.start || range.end > history.end || range.is_empty() {
+                let end = history.end.saturating_sub(frames(from.min(to)));
+                if start >= end {
                     return Err(Refusal::new(
-                        codes::NOT_FOUND,
-                        format!(
-                            "frames {}..{} are not all in the audio held, {}..{}",
-                            range.start, range.end, history.start, history.end
-                        ),
+                        codes::NO_AUDIO,
+                        "no audio is held from that long ago",
                     ));
                 }
-                self.select_frames(range);
+                self.select_held(start..end);
+            }
+            Action::SelectFrames(range) => {
+                let within = |held: &Range<u64>| held.start <= range.start && range.end <= held.end;
+                let frozen = self.editing.as_ref().map(FrozenEdit::frames);
+                if range.is_empty() || !(within(&history) || frozen.as_ref().is_some_and(within)) {
+                    return Err(outside(&range, &history));
+                }
+                self.select_held(range);
             }
             Action::ClearSelection => self.cancel_selection(),
             Action::Separate(on) => {
@@ -232,17 +249,21 @@ impl Recorder {
             }
             Action::ZoomNewest(seconds) => {
                 let count = frames(seconds).max(1);
-                self.set_visible_frames(history.end.saturating_sub(count), count);
+                let start = history.end.saturating_sub(count);
+                self.show_frames(&history, start, count);
             }
             Action::View(range) => {
                 let start = range.start.max(history.start);
-                let count = range.end.min(history.end).saturating_sub(start).max(1);
-                self.set_visible_frames(start, count);
+                let end = range.end.min(history.end);
+                if start >= end {
+                    return Err(outside(&range, &history));
+                }
+                self.show_frames(&history, start, end - start);
             }
             Action::ViewAll => {
                 let count = history.end - history.start;
                 if count > 0 {
-                    self.set_visible_frames(history.start, count);
+                    self.show_frames(&history, history.start, count);
                 }
             }
             Action::Save { folder, tag } => {
@@ -295,6 +316,33 @@ impl Recorder {
                 .map_err(|error| Refusal::new(codes::FAILED, error))?,
         }
         Ok(Ran::Done)
+    }
+
+    /// The frames held now and their rate.
+    fn newest_history(&self) -> Result<(Range<u64>, u32), Refusal> {
+        let until = Instant::now() + HISTORY_WITHIN;
+        loop {
+            if let Some(history) = self.controller.try_history() {
+                return Ok(history);
+            }
+            if Instant::now() >= until {
+                return Err(Refusal::new(
+                    codes::BUSY,
+                    "the capture is busy; try again shortly",
+                ));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Selects frames that are held. An open selection's frozen copy stays when it has them, and
+    /// otherwise a new one is made.
+    fn select_held(&mut self, range: Range<u64>) {
+        let frozen = self.editing.as_ref().map(FrozenEdit::frames);
+        if frozen.is_none_or(|frozen| range.start < frozen.start || range.end > frozen.end) {
+            self.clear_snapshot();
+        }
+        self.select_frames(range);
     }
 
     /// As a finished drag does: freeze the audio, then keep the range.
@@ -778,7 +826,10 @@ impl Recorder {
     /// What every control reply reports.
     pub(super) fn control_state(&self) -> ControlState {
         let language = Language::current();
-        let rate = self.sample_rate;
+        // What is held now, which the picture of an open selection or a hidden window is behind.
+        let (history, rate) = self
+            .newest_history()
+            .unwrap_or_else(|_| (self.history_frames.clone(), self.sample_rate));
         let seconds = |frames: u64| {
             if rate == 0 {
                 0.0
@@ -791,7 +842,6 @@ impl Recorder {
             end_frame: range.end,
             seconds: seconds(range.end.saturating_sub(range.start)),
         };
-        let history = &self.history_frames;
         let lanes = self
             .controller
             .sources()
@@ -844,7 +894,7 @@ impl Recorder {
                 .map(|error| language.source_message(error).to_owned()),
             sample_rate: rate,
             lanes,
-            history: span(history),
+            history: span(&history),
             selection,
             view: span(&self.visible_frames),
             separate_rows: self.rows_separate(),
@@ -855,6 +905,16 @@ impl Recorder {
             busy: self.control_busy().map(str::to_owned),
         }
     }
+}
+
+fn outside(range: &Range<u64>, history: &Range<u64>) -> Refusal {
+    Refusal::new(
+        codes::NOT_FOUND,
+        format!(
+            "frames {}..{} are not all in the audio held, {}..{}",
+            range.start, range.end, history.start, history.end
+        ),
+    )
 }
 
 fn route_name(route: ChannelRoute) -> &'static str {
@@ -926,6 +986,7 @@ fn read_header(path: &Path) -> Option<harness::WavHeader> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Preferences, Settings, SourceSettings};
     use super::*;
 
     #[test]
@@ -947,6 +1008,124 @@ mod tests {
         });
         assert_eq!(addon.id, "addon\tcom.example.test-tone\tmain");
         assert_eq!(addon.kind, "addon");
+    }
+
+    const RATE: u32 = 48_000;
+
+    /// The window's state without a window. Its only source is a Sender that nobody runs, so
+    /// it opens no audio device.
+    fn recorder() -> Recorder {
+        let settings = Settings {
+            sources: vec![Some(SourceSettings {
+                source: CaptureSource::Sender {
+                    id: "0".into(),
+                    name: "Nobody".into(),
+                },
+                route: ChannelRoute::Merged,
+            })],
+            ..Settings::default()
+        };
+        let folder = std::env::temp_dir().join("backtracking-no-preferences");
+        let mut recorder = Recorder::new(
+            Controller::new().unwrap(),
+            Preferences::in_data_root(folder),
+            settings,
+            false,
+        );
+        recorder.controller.pause();
+        recorder.sync_generation();
+        recorder
+    }
+
+    /// Holds this many seconds of audio, as if capture had gone on until then.
+    fn hold(recorder: &Recorder, seconds: usize) {
+        let audio = vec![0.5; seconds * RATE as usize];
+        recorder.controller.load_test_capture(RATE, &audio, 1);
+    }
+
+    fn selected(recorder: &mut Recorder, action: Action) -> Result<[u64; 2], &'static str> {
+        recorder
+            .run_action(action)
+            .map_err(|refusal| refusal.code)?;
+        let until = Instant::now() + FREEZE_WITHIN;
+        while recorder.edit_request.is_some() && Instant::now() < until {
+            recorder.collect_editing();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let frozen = recorder.editing.as_ref().expect("frozen audio").frames();
+        let selection = recorder.selection.clone().expect("a selection");
+        assert!(frozen.start <= selection.start && selection.end <= frozen.end);
+        Ok([selection.start, selection.end].map(|frame| frame / u64::from(RATE)))
+    }
+
+    #[test]
+    fn seconds_count_back_from_the_newest_audio_whatever_the_window_shows() {
+        let mut recorder = recorder();
+        let back = |from, to| Action::SelectBack { from, to };
+        let frames = |start: u64, end: u64| {
+            Action::SelectFrames(start * u64::from(RATE)..end * u64::from(RATE))
+        };
+        assert_eq!(
+            selected(&mut recorder, back(2.0, 0.0)),
+            Err(codes::NO_AUDIO)
+        );
+
+        hold(&recorder, 5);
+        // What the window drew last. A hidden window seldom draws, so it falls behind.
+        recorder.history_frames = 0..5 * u64::from(RATE);
+        assert_eq!(selected(&mut recorder, back(2.0, 0.0)), Ok([3, 5]));
+
+        // The selection stays open, and its audio frozen, while capture goes on.
+        hold(&recorder, 15);
+        assert_eq!(selected(&mut recorder, back(2.0, 0.0)), Ok([13, 15]));
+        assert_eq!(recorder.control_state().history.seconds, 15.0);
+        hold(&recorder, 18);
+        assert_eq!(selected(&mut recorder, frames(16, 18)), Ok([16, 18]));
+        assert_eq!(
+            selected(&mut recorder, frames(18, 19)),
+            Err(codes::NOT_FOUND)
+        );
+
+        // More than is held is cut to it, but none of it is not a selection.
+        assert_eq!(selected(&mut recorder, back(100.0, 0.0)), Ok([0, 18]));
+        assert_eq!(
+            selected(&mut recorder, back(100.0, 50.0)),
+            Err(codes::NO_AUDIO)
+        );
+    }
+
+    #[test]
+    fn a_view_shows_the_audio_held_whatever_the_window_drew_last() {
+        let mut recorder = recorder();
+        let second = u64::from(RATE);
+        let view = |recorder: &mut Recorder, start: u64, end: u64| {
+            recorder
+                .run_action(Action::View(start * second..end * second))
+                .map_err(|refusal| refusal.code)?;
+            Ok(recorder.zoom_frames.clone())
+        };
+        hold(&recorder, 15);
+        // The window has been hidden since then.
+        recorder.history_frames = 0..5 * second;
+        assert_eq!(
+            view(&mut recorder, 13, 15),
+            Ok(Some(13 * second..15 * second))
+        );
+        assert_eq!(
+            view(&mut recorder, 14, 20),
+            Ok(Some(14 * second..15 * second))
+        );
+        assert_eq!(view(&mut recorder, 15, 20), Err(codes::NOT_FOUND));
+
+        // The frames of the selection just made can be shown, but only from its frozen copy.
+        let back = Action::SelectBack { from: 2.0, to: 0.0 };
+        assert_eq!(selected(&mut recorder, back), Ok([13, 15]));
+        hold(&recorder, 18);
+        assert_eq!(
+            view(&mut recorder, 13, 15),
+            Ok(Some(13 * second..15 * second))
+        );
+        assert_eq!(view(&mut recorder, 16, 18), Err(codes::NOT_FOUND));
     }
 
     #[test]

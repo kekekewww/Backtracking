@@ -321,6 +321,9 @@ struct Removal {
     delete_data: bool,
     reply: Option<AddonReply<()>>,
     error: Option<String>,
+    /// Whether the page has scrolled the question into view. It opens at the foot of the
+    /// add-on's card, where its buttons can be below the window's edge.
+    in_view: bool,
 }
 
 enum ReviewChoice {
@@ -572,6 +575,7 @@ impl AddonsPage {
             delete_data: false,
             reply: None,
             error: None,
+            in_view: false,
         });
         Ok(())
     }
@@ -822,6 +826,7 @@ impl AddonsPage {
                 on: allowed,
             });
         }
+        options_note(ui, language.control_scope());
         if !addon.control_allowed && addon.control_asked && changing.is_none() {
             options_note(ui, language.control_asked());
         }
@@ -1050,13 +1055,14 @@ impl AddonsPage {
                     delete_data: false,
                     reply: None,
                     error: None,
+                    in_view: false,
                 });
             }
             return;
         };
         let mut close = false;
         let mut remove = false;
-        egui::Frame::new()
+        let question = egui::Frame::new()
             .fill(Color32::from_gray(34))
             .stroke(Stroke::new(1.0, OPTIONS_CONTROL_OUTLINE))
             .corner_radius(6)
@@ -1090,6 +1096,9 @@ impl AddonsPage {
                     close = ui.button(language.cancel()).clicked();
                 });
             });
+        if !std::mem::replace(&mut removal.in_view, true) {
+            question.response.scroll_to_me(None);
+        }
         if remove {
             self.intents.push(Intent::Remove);
         } else if close {

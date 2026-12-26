@@ -16,6 +16,7 @@ use backtracking_core::{
 
 use crate::addons::{AddonHandle, AddonPositions, AddonSnapshot, AddonState};
 use crate::addons::position_timeline::PositionTimeline;
+use crate::messages::pick;
 use crate::preferences::{
     Key, PreferenceWriter, Preferences, SourceGroupChoices, serialize_shown_groups,
     source_preference_key,
@@ -45,6 +46,12 @@ const SENDER_ACTIVE_WINDOW: Duration = Duration::from_millis(250);
 /// New capture data asks the UI for a repaint at most this often, which is the
 /// rate its refresh timer used to run at.
 const UI_NOTIFY_INTERVAL: Duration = Duration::from_millis(80);
+/// The least sample rate at which capture goes on when a device with a higher one takes over. A
+/// headset's microphone runs at 16 kHz or less, and a better one is not recorded like that.
+const LEAST_KEPT_RATE: u32 = 44_100;
+/// How long the window waits for the worker to carry out a command, and for it to end when
+/// the app closes. That takes milliseconds unless an audio driver hangs.
+const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asks the UI thread for one repaint. Safe to call from any thread.
 pub(crate) type RepaintRequest = Arc<dyn Fn() + Send + Sync>;
@@ -1025,6 +1032,15 @@ impl Controller {
         Some((tracks, frames, state.generation))
     }
 
+    /// The frames held now and their rate, which the window's last picture can be behind.
+    /// `None` while the capture worker holds the session.
+    pub(crate) fn try_history(&self) -> Option<(Range<u64>, u32)> {
+        let state = try_lock(&self.state)?;
+        let rate = state.shape.as_ref().map_or(COMMON_RATE, |shape| shape.0);
+        let capture = state.capture.as_ref().map(SynchronizedCapture::capture);
+        Some((capture.map_or(0..0, |capture| capture.frame_range()), rate))
+    }
+
     /// Puts `interleaved` audio of `channels` channels in lane A, as captured audio.
     #[cfg(test)]
     pub(crate) fn load_test_capture(&self, rate: u32, interleaved: &[f32], channels: usize) {
@@ -1166,8 +1182,15 @@ impl Controller {
             })
             .is_ok()
         {
-            if let Ok(status) = result.recv() {
-                self.source_status = status;
+            match result.recv_timeout(WORKER_TIMEOUT) {
+                Ok(status) => self.source_status = status,
+                // The command is still carried out when the driver returns, and `poll` then
+                // replaces this.
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.source_status.error =
+                        Some(pick("The audio device is not responding", "音訊裝置沒有回應").into());
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
             }
         }
     }
@@ -1180,7 +1203,14 @@ impl Drop for Controller {
             complete: None,
         });
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let deadline = Instant::now() + WORKER_TIMEOUT;
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // A worker that hangs in a driver keeps the session, and ends with the process.
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -1355,7 +1385,12 @@ impl CaptureSession {
                             wake_pending.store(false, Ordering::Release);
                             state.poll();
                         }
-                        CaptureCommand::Shutdown => break,
+                        CaptureCommand::Shutdown => {
+                            // Closed here, so that no driver call is left to the window.
+                            state.inputs.clear();
+                            state.pending.clear();
+                            break;
+                        }
                     }
                     if let Some(complete) = complete {
                         let _ = complete.send(SourceStatus::from_session(&state));
@@ -1931,7 +1966,9 @@ impl CaptureSession {
                     index += 1;
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Err("音訊來源連線已中斷".into()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(pick("The audio source connection was lost", "音訊來源連線已中斷").into())
+                }
             };
             let PendingInput { source, .. } = self.pending.remove(index);
             match result {
@@ -2109,18 +2146,17 @@ impl CaptureSession {
             self.reset_capture();
             return;
         };
-        let sample_rate = if self.shared_source_routes(&mut Vec::new()) {
-            self.formats[first_lane]
-                .as_ref()
-                .map_or(COMMON_RATE, |format| format.sample_rate)
-        } else {
-            COMMON_RATE
-        };
         let mut shape = (
-            sample_rate,
+            self.source_rate(first_lane),
             active.iter().map(|&(_, width)| width).collect::<Vec<_>>(),
         );
-        if self.shape.as_ref() == Some(&shape) && previous_lanes == self.capture_lanes {
+        if let Some((rate, widths)) = &self.shape
+            && previous_lanes == self.capture_lanes
+            && *widths == shape.1
+            && (*rate == shape.0 || *rate >= shape.0.min(LEAST_KEPT_RATE) && self.holds_audio())
+        {
+            // The device that took over from another may run at another rate. What is held
+            // stays, at the rate it was recorded at, and `drain` converts the new packets to it.
             return;
         }
         let mut capture = SynchronizedCapture::new_lanes_with_budget(
@@ -2166,6 +2202,24 @@ impl CaptureSession {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    /// The rate a new capture runs at: that of the source every lane records, `first_lane`
+    /// being one of them, or `COMMON_RATE` when they record two or more.
+    fn source_rate(&self, first_lane: usize) -> u32 {
+        if self.shared_source_routes(&mut Vec::new()) {
+            self.formats[first_lane]
+                .as_ref()
+                .map_or(COMMON_RATE, |format| format.sample_rate)
+        } else {
+            COMMON_RATE
+        }
+    }
+
+    fn holds_audio(&self) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|capture| !capture.capture().frame_range().is_empty())
     }
 
     fn reset_capture(&mut self) {
@@ -2466,6 +2520,14 @@ impl CaptureSession {
         }
         self.clear_positions();
         self.bump_generation();
+        // A capture that kept its rate through a change of device takes the device's own now
+        // that it holds nothing.
+        if let Some((rate, _)) = &self.shape
+            && let Some(first) = self.capture_lanes.iter().position(Option::is_some)
+            && *rate != self.source_rate(first)
+        {
+            self.configure_capture();
+        }
     }
 
     fn set_retention(&mut self, retention: DurationChoice) {
@@ -2567,10 +2629,13 @@ fn missing_channel(format: &Format, route: ChannelRoute) -> Option<String> {
     if effective_route(format, route) != route {
         return Some(FALLBACK_TO_MERGED.into());
     }
-    format
-        .route_channels(route)
-        .is_none()
-        .then(|| "目前的來源沒有提供所選聲道".into())
+    format.route_channels(route).is_none().then(|| {
+        pick(
+            "The source does not have the selected channel",
+            "目前的來源沒有提供所選聲道",
+        )
+        .into()
+    })
 }
 
 fn missing_capture_channel(
@@ -2900,6 +2965,148 @@ mod tests {
                     .is_some_and(|s| s.contains("Merged")),
                 width == 2
             );
+        }
+    }
+
+    /// Opens `source` for the session as its device would come back, `stream` in place of WASAPI.
+    fn reopen(session: &mut CaptureSession, source: CaptureSource, stream: Stream) {
+        session.inputs.clear();
+        let (reply, result) = mpsc::sync_channel(1);
+        reply.send(Ok(stream)).unwrap();
+        session.pending.push(PendingInput { source, result });
+        session.poll_pending();
+    }
+
+    #[test]
+    fn a_device_at_another_rate_continues_the_history_of_the_one_before() {
+        for source in [CaptureSource::System, CaptureSource::DefaultMicrophone] {
+            let mut session = CaptureSession::new();
+            session.paused = false;
+            session.history_budget_samples = 480_000;
+            session.sources[0] = Some(SourceSettings {
+                source: source.clone(),
+                route: ChannelRoute::Merged,
+            });
+            let stub = |rate| Stream::Sender {
+                receiver: None,
+                format: Arc::new(Format::sender(rate, 2)),
+                id: String::new(),
+                error: None,
+            };
+            reopen(&mut session, source.clone(), stub(48_000));
+            assert_eq!(session.shape, Some((48_000, vec![2])));
+            session
+                .capture
+                .as_mut()
+                .unwrap()
+                .push_native_interleaved(0, &[0.25; 2 * 4800], false)
+                .unwrap();
+            let generation = session.generation;
+
+            // The user switches to headphones that run at 44.1 kHz and play on.
+            let mut sender = backtracking_core::SenderEndpoint::new().unwrap();
+            sender.update("Headphones", true, 44_100, 2);
+            let device = CaptureSource::Sender {
+                id: sender.id().into(),
+                name: "Headphones".into(),
+            };
+            let stream = Stream::open(device, Arc::new(|| {}), false).unwrap();
+            reopen(&mut session, source.clone(), stream);
+            assert_eq!(session.generation, generation, "{source:?}");
+            assert_eq!(session.shape, Some((48_000, vec![2])));
+            let held = |session: &CaptureSession| {
+                session.capture.as_ref().unwrap().capture().frame_range()
+            };
+            assert_eq!(held(&session), 0..4800);
+
+            // 100 ms at 44.1 kHz becomes 100 ms at the rate of the history it joins.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let start = now_ns();
+            for packet in 0..10u64 {
+                let samples = [0.5; 2 * 441];
+                sender
+                    .publish(
+                        "Headphones",
+                        44_100,
+                        2,
+                        start + packet * 10_000_000,
+                        &samples,
+                        &[],
+                    )
+                    .unwrap();
+            }
+            while held(&session).end < 9600 {
+                session.drain(true);
+                assert!(Instant::now() < deadline, "held {:?}", held(&session));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(held(&session), 0..9600);
+            let snapshot = session.edit_snapshot().unwrap();
+            let mut samples = vec![0.0; 2 * 9600];
+            assert!(snapshot.snapshots[0].read_frames(0, &mut samples));
+            assert!(samples[..2 * 4000].iter().all(|&sample| sample == 0.25));
+            assert!(
+                samples[2 * 6000..2 * 9000]
+                    .iter()
+                    .all(|sample| (sample - 0.5).abs() < 0.01)
+            );
+
+            // Cleared, there is nothing left to match: the device's own rate is used again.
+            session.clear();
+            assert_eq!(session.shape, Some((44_100, vec![2])));
+            assert!(held(&session).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_better_device_is_not_recorded_at_the_rate_of_a_headset_microphone() {
+        for (held, device, kept) in [
+            (16_000, 48_000, false),
+            (16_000, 8_000, true),
+            (44_100, 96_000, true),
+            (96_000, 48_000, true),
+        ] {
+            let mut session = CaptureSession::new();
+            session.paused = false;
+            session.history_budget_samples = 480_000;
+            session.sources[0] = Some(SourceSettings {
+                source: CaptureSource::DefaultMicrophone,
+                route: ChannelRoute::Merged,
+            });
+            let stub = |rate| Stream::Sender {
+                receiver: None,
+                format: Arc::new(Format::sender(rate, 1)),
+                id: String::new(),
+                error: None,
+            };
+            reopen(&mut session, CaptureSource::DefaultMicrophone, stub(held));
+            session
+                .capture
+                .as_mut()
+                .unwrap()
+                .push_native_interleaved(0, &[0.25; 800], false)
+                .unwrap();
+            reopen(&mut session, CaptureSource::DefaultMicrophone, stub(device));
+            assert_eq!(session.holds_audio(), kept, "{held} to {device}");
+            let rate = if kept { held } else { device };
+            assert_eq!(session.shape, Some((rate, vec![1])));
+        }
+    }
+
+    #[test]
+    fn a_device_at_another_rate_sets_the_rate_while_nothing_is_held() {
+        let mut session = CaptureSession::new();
+        session.paused = false;
+        session.history_budget_samples = 480_000;
+        for rate in [48_000, 44_100, 96_000] {
+            let stub = Stream::Sender {
+                receiver: None,
+                format: Arc::new(Format::sender(rate, 2)),
+                id: String::new(),
+                error: None,
+            };
+            reopen(&mut session, CaptureSource::System, stub);
+            assert_eq!(session.shape, Some((rate, vec![2])));
         }
     }
 
@@ -4233,6 +4440,26 @@ mod tests {
             returned_while_busy,
             "paint metadata waited for the capture mutex"
         );
+    }
+
+    /// An audio driver that never returns keeps the worker, and with it the session's lock.
+    #[test]
+    fn a_stuck_audio_driver_does_not_freeze_the_window_or_keep_the_app_open() {
+        let mut controller = Controller::new().unwrap();
+        let state = Arc::clone(&controller.state);
+        let stuck = lock(&state);
+        let (posted, result) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            controller.pause();
+            posted.send(controller.error().map(str::to_owned)).unwrap();
+            drop(controller);
+            posted.send(None).unwrap();
+        });
+        let limit = WORKER_TIMEOUT + Duration::from_secs(5);
+        let shown = result.recv_timeout(limit).expect("the window froze");
+        assert!(shown.is_some());
+        result.recv_timeout(limit).expect("the app did not close");
+        drop(stuck);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Background peak lookups for a pinned selection view. No capture/session state is
-//! retained here: closing the editor may detach a finishing lookup safely.
+//! retained here. The threads go on while the editor's window is closed and end with the plug-in.
 
 use std::io;
 use std::ops::Range;
@@ -75,8 +75,24 @@ impl Material for RowsRequest {
 pub(super) struct LatestWorker<Q, R> {
     pending: Arc<Mutex<PendingRequests<Q>>>,
     result: Arc<Mutex<Option<R>>>,
-    wake: mpsc::SyncSender<()>,
-    _thread: JoinHandle<()>,
+    /// Closed to end the thread.
+    wake: Option<mpsc::SyncSender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<Q, R> Drop for LatestWorker<Q, R> {
+    /// Waits for the thread, as a host may unload the plug-in's code once its last instance is
+    /// gone. A lookup reads cached peaks, so one under way is soon over.
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .latest = None;
+        self.wake = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 pub(super) type PreviewWorker = LatestWorker<PreviewRequest, PreviewResult>;
@@ -140,7 +156,7 @@ impl<Q: Material + Send + 'static, R: Send + 'static> LatestWorker<Q, R> {
                 }
             }
         })?;
-        Ok(Self { pending, result, wake, _thread: worker })
+        Ok(Self { pending, result, wake: Some(wake), thread: Some(worker) })
     }
 
     pub(super) fn request(&self, request: Q) {
@@ -156,7 +172,9 @@ impl<Q: Material + Send + 'static, R: Send + 'static> LatestWorker<Q, R> {
             }
         }
         drop(slot);
-        let _ = self.wake.try_send(());
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
     }
 
     pub(super) fn try_take(&self) -> Option<R> {
@@ -424,21 +442,24 @@ mod tests {
     }
 
     #[test]
-    fn dropping_preview_worker_does_not_wait_for_a_scan_to_finish() {
+    fn a_dropped_worker_finishes_its_lookup_and_leaves_no_thread_behind() {
         let (started, starting) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let worker = PreviewWorker::start_with_renderer(move |request| {
-            started.send(()).unwrap();
+            started.send(request.key.epoch).unwrap();
             released.recv().unwrap();
             render_preview(request)
         }).unwrap();
         worker.request(request(1, WaveformLayout::Merged, 1));
-        starting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(starting.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        worker.request(request(2, WaveformLayout::Merged, 1));
         let (dropped, dropping) = mpsc::channel();
         let drop_thread = thread::spawn(move || { drop(worker); dropped.send(()).unwrap(); });
-        let returned = dropping.recv_timeout(Duration::from_millis(500)).is_ok();
+        let early = dropping.recv_timeout(Duration::from_millis(200)).is_ok();
         release.send(()).unwrap();
         drop_thread.join().unwrap();
-        assert!(returned, "Closing the editor must not join an in-progress preview");
+        assert!(!early, "The host may unload the plug-in's code while its thread still runs");
+        // The thread's end closed the channel, and the view nobody will see was not read.
+        assert_eq!(starting.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 }

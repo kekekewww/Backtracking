@@ -408,6 +408,7 @@ impl PersistentField<'_, PersistedFields> for SettingsStore {
                     path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0)
                 })
         };
+        let output_dir = read_dir("output_dir");
         let restored = SessionSettings {
             retention: fields
                 .get("history_seconds")
@@ -537,13 +538,16 @@ impl PersistentField<'_, PersistedFields> for SettingsStore {
                 })
                 .cloned()
                 .or_else(|| current.sender_id.clone()),
-            output_dir: read_dir("output_dir").unwrap_or(defaults.output_dir),
-            saved_dir: read_dir("saved_dir").unwrap_or(defaults.saved_dir),
-            // Anything but an offered age is Off: deleting files is never a default.
+            // Anything but an offered age is Off: deleting files is never a default. An age that
+            // came with a folder this computer cannot use, as in a project from another system,
+            // was not chosen for the folder used in its place.
             output_cleanup: fields
                 .get("output_cleanup_days")
                 .and_then(|value| value.parse().ok())
-                .and_then(cleanup::age_from_days),
+                .and_then(cleanup::age_from_days)
+                .filter(|_| output_dir.is_some() || !fields.contains_key("output_dir")),
+            output_dir: output_dir.unwrap_or(defaults.output_dir),
+            saved_dir: read_dir("saved_dir").unwrap_or(defaults.saved_dir),
         };
         *current = restored;
         self.1.store(current.requires_continuous_processing(), Ordering::Release);
@@ -755,6 +759,26 @@ mod tests {
         let restored = settings.lock().clone();
         assert!(!restored.show_title && restored.show_meter);
         assert_eq!(restored.status_mark, StatusMark::Always);
+    }
+
+    #[test]
+    fn a_folder_from_another_system_does_not_pass_its_clean_up_to_the_default_folder() {
+        let here = std::env::temp_dir().join("drag-and-drop");
+        let elsewhere = if cfg!(windows) { r#"{"Unix":[47,116]}"# } else { r#"{"Windows":[67]}"# };
+        let settings = SettingsStore::default();
+        for (stored, folder, cleanup) in [
+            (serialize_field(here.as_os_str()).unwrap(), Some(here), Some(30)),
+            (elsewhere.to_owned(), None, None),
+        ] {
+            settings.set(BTreeMap::from([
+                ("output_dir".into(), stored),
+                ("output_cleanup_days".into(), "30".into()),
+            ]));
+            let restored = settings.lock().clone();
+            let default = SettingsStore::default().lock().output_dir.clone();
+            assert_eq!(restored.output_dir, folder.unwrap_or(default));
+            assert_eq!(restored.output_cleanup, cleanup);
+        }
     }
 
     #[test]

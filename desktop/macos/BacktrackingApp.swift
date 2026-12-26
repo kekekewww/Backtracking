@@ -2452,6 +2452,18 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
         let widths: [UInt32] = [2, 3]
         view.verifyShow(rows: WaveformRow.layout(widths: widths, labels: [[], ["FL", "FR", "FC"]], stereo: false),
                         laneWidths: widths, frames: 0..<48_000)
+        if case .success = controller.runWindowAction(.view(48_000..<96_000)) {
+            throw CaptureError("A view outside the audio held was accepted")
+        }
+        // An export's marker stays while capture moves on, so its start can lie before the audio
+        // on show. No flag is there to press.
+        let scrolled = WaveformView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        scrolled.verifyShow(rows: WaveformRow.layout(widths: widths, labels: [[], ["FL", "FR", "FC"]], stereo: false),
+                            laneWidths: widths, frames: 48_000..<96_000)
+        scrolled.commitMarker(0..<72_000, rows: nil, ticket: scrolled.reserveMarker())
+        guard let edge = scrolled.verifyMarkerFlagPoint, !scrolled.hasDraggableFlag(at: edge) else {
+            throw CaptureError("A marker that starts before the audio on show offered its start flag")
+        }
         view.separateLanes = true
         guard view.selectProgrammaticRows(firstLane: 0, firstRow: 0, lastLane: 1, lastRow: 1) else {
             throw CaptureError("Flag verification could not choose rows")
@@ -8493,7 +8505,10 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             return .success(nil)
         case .view(let range):
             let start = max(history.lowerBound, range.lowerBound)
-            let end = min(history.upperBound, max(start + 1, range.upperBound))
+            let end = min(history.upperBound, range.upperBound)
+            guard start < end else {
+                return .failure(TestActionRefusal(code: "not_found", message: "frames \(range.lowerBound)..\(range.upperBound) are not in the audio held, \(history.lowerBound)..\(history.upperBound)"))
+            }
             waveform?.applyProgrammaticView(start..<end)
             return .success(nil)
         case .viewAll:
@@ -9460,6 +9475,7 @@ private final class BacktrackingController: NSObject, NSApplicationDelegate, NSW
             controlCheck.isEnabled = addonControlChanging[addon.id] == nil && addonRemoval?.id != addon.id
             controlCheck.identifier = NSUserInterfaceItemIdentifier("addon-control:\(addon.id)")
             rows.append(controlCheck)
+            rows.append(optionNote("Allowed, it can also clear the audio held, play audio, save to any folder and add sources such as a microphone."))
             if addon.control_asked && !addon.control_allowed {
                 let refused = optionNote("It asked to control Backtracking and was refused")
                 refused.textColor = NSColor(srgbRed: 246 / 255, green: 196 / 255, blue: 118 / 255, alpha: 1)
@@ -11669,8 +11685,10 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         needsDisplay = true
     }
 
+    /// Where `frame` lies, also when it is before the audio on show: an export's marker stays
+    /// while capture moves on. Subtracting the frames themselves would then stop the app.
     private func x(for frame: UInt64) -> CGFloat {
-        let fraction = Double(frame - visibleFrames.lowerBound)
+        let fraction = (Double(frame) - Double(visibleFrames.lowerBound))
             / Double(max(1, visibleFrames.upperBound - visibleFrames.lowerBound))
         return audioRect.minX + audioRect.width * CGFloat(fraction)
     }
@@ -12421,12 +12439,6 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
         }
     }
 
-    private func unclampedX(for frame: UInt64) -> CGFloat {
-        let fraction = (Double(frame) - Double(visibleFrames.lowerBound))
-            / Double(max(1, visibleFrames.upperBound - visibleFrames.lowerBound))
-        return audioRect.minX + audioRect.width * CGFloat(fraction)
-    }
-
     private func drawFades(_ selection: Range<UInt64>) {
         let fitted = fadesForSaving()
         let rows = min(displayedRows.count, traces.count)
@@ -12438,8 +12450,8 @@ private final class WaveformView: NSView, NSDraggingSource, NSViewToolTipOwner {
             let middle = rect.midY
             let extent = rect.height * WaveformTheme.envelopeAmplitudeScale
             for (edge, full) in ramps where edge != full {
-                let edgeX = unclampedX(for: edge)
-                let fullX = unclampedX(for: full)
+                let edgeX = x(for: edge)
+                let fullX = x(for: full)
                 let silent = NSPoint(x: edgeX, y: middle)
                 let top = NSPoint(x: fullX, y: middle + extent)
                 let bottom = NSPoint(x: fullX, y: middle - extent)

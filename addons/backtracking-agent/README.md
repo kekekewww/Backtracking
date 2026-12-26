@@ -1,11 +1,11 @@
 # Backtracking Agent
 
 Backtracking Agent is a Backtracking add-on that lets an AI agent, or any other
-[MCP](https://modelcontextprotocol.io) client, use the Windows desktop app. Once you allow it,
-the client can read what Backtracking holds, pause and start recording, select a stretch, save
-it as WAV files, and add or remove sources.
+[MCP](https://modelcontextprotocol.io) client, use the Backtracking desktop app on Windows or
+macOS. Once you allow it, the client can read what Backtracking holds, pause and start recording,
+clear it, select a stretch, play it, save it as WAV files, and add or remove sources.
 
-It is one program, `backtracking-agent.exe`, with two modes:
+It is one program, `backtracking-agent` (`backtracking-agent.exe` on Windows), with two modes:
 
 - **Add-on mode.** Backtracking starts it like any other add-on. It serves MCP over Streamable
   HTTP on `127.0.0.1` only, and passes each tool call to Backtracking through the add-on
@@ -29,7 +29,7 @@ the switch is off, every tool call fails with a message that says so.
 | `clear_selection` | Drop the selection. |
 | `choose_rows` | Choose the lanes or channels the selection and save cover. |
 | `set_view` | Zoom the window to the newest seconds or to a range. |
-| `save` | Write the selection (or everything held) as WAV files, to `folder` or the drag-and-drop folder. Returns each file's path, lane, channels, sample rate and length. |
+| `save` | Write the selection (or everything held) as WAV files, to `folder` or the folder Backtracking's own Save uses. Returns each file's path, lane, channels, sample rate and length. |
 | `play_preview`, `stop_preview` | Play the selection through the speakers, and stop it. |
 | `add_source`, `remove_source` | Add a source as a new lane, or remove a lane. Both start a new, empty history, so they are marked destructive; the result says `history_restarted`. |
 
@@ -48,6 +48,9 @@ This builds the release program, writes `THIRD_PARTY_LICENSES.md` with `licenses
 `addons\backtracking-agent\target\backtracking-agent.btaddon` with the repository's
 `btaddon-pack`. The package holds `addon.json`, `bin\backtracking-agent.exe`, `LICENSE.txt` and
 `THIRD_PARTY_LICENSES.md`. Its id is `com.kamelkyp.backtracking.agent`.
+
+On a Mac, `bash addons/backtracking-agent/pack-macos.sh` does the same for that Mac's processor and
+writes `addons/backtracking-agent/target/backtracking-agent.btaddon`.
 
 `cargo test --locked` in this folder runs the unit tests and an end-to-end test against a fake
 Backtracking.
@@ -74,7 +77,10 @@ The card then says `MCP server running at http://127.0.0.1:47615/mcp` and has th
 free one and says so on the card. `0` picks a free port at each start.
 
 The program is installed at
-`%LOCALAPPDATA%\Backtracking\addons\com.kamelkyp.backtracking.agent\bin\backtracking-agent.exe`.
+`%LOCALAPPDATA%\Backtracking\addons\com.kamelkyp.backtracking.agent\bin\backtracking-agent.exe`
+on Windows and at
+`~/Library/Application Support/Backtracking/addons/com.kamelkyp.backtracking.agent/bin/backtracking-agent`
+on macOS.
 
 ## Connect a client
 
@@ -122,16 +128,17 @@ Restart Claude Desktop.
 ## How `--stdio` finds Backtracking
 
 While the add-on runs, it writes `endpoint.json` (address, token, process id) to its data folder,
-`%LOCALAPPDATA%\Backtracking\addon-data\com.kamelkyp.backtracking.agent\`. Only your Windows
-account can read it, and it is removed when the add-on stops. `--stdio` reads it at each tool
-call, so it follows Backtracking restarts, port changes and new tokens.
+`%LOCALAPPDATA%\Backtracking\addon-data\com.kamelkyp.backtracking.agent\` on Windows and
+`~/Library/Application Support/Backtracking/addon-data/com.kamelkyp.backtracking.agent/` on macOS.
+Only your account can read it, and it is removed when the add-on stops. `--stdio` reads it at each
+tool call, so it follows Backtracking restarts, port changes and new tokens.
 
 It looks for the file in this order:
 
 1. `--endpoint <file>` on the command line.
 2. The `BACKTRACKING_AGENT_ENDPOINT` environment variable.
 3. Beside the install, when the program runs from a Backtracking `addons` folder.
-4. `%LOCALAPPDATA%\Backtracking\addon-data\com.kamelkyp.backtracking.agent\endpoint.json`.
+4. In the data folder named above.
 
 ## The token
 
@@ -146,8 +153,7 @@ holds the token.
 
 ## Limits
 
-- Windows only, like add-ons. English only: the add-on contract does not tell an add-on the
-  user's language.
+- English only: the add-on contract does not tell an add-on the user's language.
 - Backtracking refuses calls while you drag, drop or save, with `busy`.
 - A client started with `--stdio` keeps `backtracking-agent.exe` open. Close the client before
   you update or remove the add-on.

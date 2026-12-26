@@ -33,6 +33,8 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const STATE_FILE: &str = "addon-host-v1.json";
+/// Where preferences that could not be read are kept once new ones are saved.
+const UNREADABLE_STATE_FILE: &str = "addon-host-v1.unreadable.json";
 const MAX_STATE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_POSITION_BYTES: usize = 1024 * 1024;
 
@@ -724,6 +726,8 @@ struct Worker {
     shared: Arc<Shared>,
     entries: BTreeMap<String, Entry>,
     saved: SavedState,
+    /// The preferences on disk could not be read, so `saved` holds none of them.
+    saved_unreadable: bool,
     error: Option<String>,
     inspections: Vec<PendingInspection>,
     operations: Vec<Operation>,
@@ -761,6 +765,7 @@ impl Worker {
             shared,
             entries,
             saved,
+            saved_unreadable: error.is_some(),
             error,
             inspections: Vec::new(),
             operations: Vec::new(),
@@ -868,7 +873,8 @@ impl Worker {
             Command::Remove(id, delete_data, reply) => {
                 let result = self
                     .available(&id)
-                    .and_then(|()| validate_id(&id).map_err(|e| e.to_string()));
+                    .and_then(|()| validate_id(&id).map_err(|e| e.to_string()))
+                    .and_then(|()| self.forget_control(&id));
                 if let Err(reason) = result {
                     let _ = reply.send(Err(reason));
                 } else {
@@ -976,7 +982,18 @@ impl Worker {
                     .is_some_and(|request| runtime.control.remove(request).is_some());
                 if waiting {
                     if let Some(connection) = &mut runtime.connection {
-                        let _ = connection.send(&HostMessage::ControlReply(reply));
+                        let id = reply.id.clone();
+                        if let Err(reason) = connection.send(&HostMessage::ControlReply(reply)) {
+                            // Every request gets an answer, also when a list is too long for one.
+                            let error = ControlError::new(
+                                control_codes::FAILED,
+                                format!(
+                                    "This was done, but its answer could not be sent: {reason}"
+                                ),
+                            );
+                            let _ = connection
+                                .send(&HostMessage::ControlReply(ControlReply::failure(id, error)));
+                        }
                     }
                 }
             }
@@ -1134,8 +1151,25 @@ impl Worker {
     }
 
     fn store(&mut self, saved: SavedState) -> Result<(), String> {
+        if self.saved_unreadable {
+            set_aside_saved(&self.root)?;
+            self.saved_unreadable = false;
+        }
         write_saved(&self.root, &saved)?;
         self.saved = saved;
+        Ok(())
+    }
+
+    /// The permission to control the app belongs to one installation. It is withdrawn on
+    /// disk before that is removed, and before its id is installed afresh.
+    fn forget_control(&mut self, id: &str) -> Result<(), String> {
+        // The copy in memory is empty when the file could not be read at startup.
+        let mut saved = read_saved(&self.root).unwrap_or_else(|_| self.saved.clone());
+        if let Some(addon) = saved.addons.get_mut(id).filter(|addon| addon.control) {
+            addon.control = false;
+            self.store(saved)?;
+        }
+        self.set_control_access(id, false);
         Ok(())
     }
 
@@ -1227,6 +1261,11 @@ impl Worker {
         let Some(entry) = self.entries.get_mut(id) else {
             return;
         };
+        // What it said about its work, such as an address or a token, ends with that work.
+        entry
+            .info
+            .message
+            .take_if(|message| message.level != MessageLevel::Error);
         if let Some(runtime) = &mut entry.runtime {
             runtime.restart_after_stop = false;
             if runtime.stop.is_none() {
@@ -1629,6 +1668,12 @@ impl Worker {
                         ));
                         continue;
                     }
+                    if !self.entries.contains_key(&id)
+                        && let Err(reason) = self.forget_control(&id)
+                    {
+                        let _ = inspection.reply.send(Err(reason));
+                        continue;
+                    }
                     let restart = self
                         .entries
                         .get(&id)
@@ -1786,8 +1831,6 @@ impl Worker {
                                 saved.addons.remove(&id);
                             } else if let Some(saved) = saved.addons.get_mut(&id) {
                                 saved.enabled = false;
-                                // Installing it again asks the user again.
-                                saved.control = false;
                             }
                             let stored = self.store(saved);
                             let _ = reply.send(result.and(stored));
@@ -2098,6 +2141,16 @@ fn read_saved(root: &Path) -> Result<SavedState, String> {
         .map_err(|e| e.to_string())?;
     }
     Ok(saved)
+}
+
+/// Keeps preferences that could not be read, which new ones would otherwise replace.
+fn set_aside_saved(root: &Path) -> Result<(), String> {
+    match fs::rename(root.join(STATE_FILE), root.join(UNREADABLE_STATE_FILE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "Cannot keep the add-on preferences that could not be read: {error}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn write_saved(root: &Path, saved: &SavedState) -> Result<(), String> {
@@ -3007,6 +3060,28 @@ mod tests {
         assert!(reply["result"]["state"].is_object());
         assert!(worker.entries[&id].runtime.as_ref().unwrap().control.is_empty());
 
+        // An answer longer than a line may be is replaced by one that says so.
+        send_control(
+            &mut worker,
+            &id,
+            r#"{"type":"control","id":"long","command":"save"}"#,
+        );
+        let call = handle.take_control_calls().remove(0);
+        worker.command(Command::ControlReply {
+            addon_id: call.addon_id,
+            run: call.run,
+            reply: ControlReply::success(
+                "long",
+                &ControlResult {
+                    folder: Some("x".repeat(70_000)),
+                    ..ControlResult::default()
+                },
+            ),
+        });
+        let reply = next_control(&mut worker, &mut client);
+        assert_eq!(reply["id"], "long");
+        assert_eq!(reply["error"]["code"], "failed");
+
         // At most eight wait at once.
         for index in 0..=MAX_CONTROL_IN_FLIGHT {
             send_control(
@@ -3112,6 +3187,156 @@ mod tests {
         package::install(&path, dir.0.join("addons")).unwrap();
         let manager = AddonManager::new(dir.0.clone()).unwrap();
         wait_for(&manager, Some(false));
+    }
+
+    #[test]
+    fn a_fresh_install_does_not_inherit_the_permission_of_a_deleted_folder() {
+        let dir = TestDir::new();
+        let id = "com.example.control";
+        let mut saved = SavedState::default();
+        saved.addons.insert(
+            id.into(),
+            SavedAddon {
+                control: true,
+                settings: BTreeMap::from([("keep".into(), json!(3))]),
+                ..Default::default()
+            },
+        );
+        write_saved(&dir.0, &saved).unwrap();
+        let path = test_package(&dir.0, id, "control");
+        let manager = AddonManager::new(dir.0.clone()).unwrap();
+        let handle = manager.handle();
+        let reviewed = handle
+            .inspect(path.clone())
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        handle
+            .install(path, reviewed.identity)
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        let kept = &read_saved(&dir.0).unwrap().addons[id];
+        assert!(!kept.control);
+        assert_eq!(kept.settings, saved.addons[id].settings);
+    }
+
+    #[test]
+    fn removal_withdraws_the_permission_before_it_touches_the_package() {
+        let dir = TestDir::new();
+        let id = "com.example.control";
+        let addons = dir.0.join("addons");
+        package::install(test_package(&dir.0, id, "control"), &addons).unwrap();
+        let mut worker = worker(&dir.0);
+        let (reply, result) = mpsc::channel();
+        worker.command(Command::ControlAllowed(id.into(), true, reply));
+        result.recv().unwrap().unwrap();
+        assert!(read_saved(&dir.0).unwrap().addons[id].control);
+
+        // Preferences that cannot be read must not keep the user from removing an add-on.
+        let mut kept = SavedState::default();
+        std::mem::swap(&mut kept, &mut worker.saved);
+        fs::write(dir.0.join(STATE_FILE), "not json").unwrap();
+        assert!(worker.forget_control(id).is_ok());
+        worker.store(kept).unwrap();
+        worker.set_control_access(id, true);
+
+        // Nothing has been removed yet: a crash here must not leave the permission behind.
+        let (reply, _result) = mpsc::channel();
+        worker.command(Command::Remove(id.into(), false, reply));
+        assert!(addons.join(id).is_dir());
+        assert!(!worker.entries[id].info.control_allowed);
+        assert!(!read_saved(&dir.0).unwrap().addons[id].control);
+    }
+
+    #[test]
+    fn preferences_that_cannot_be_read_are_kept_beside_the_new_ones() {
+        let dir = TestDir::new();
+        fs::write(dir.0.join(STATE_FILE), "{\"half\": ").unwrap();
+        let mut worker = worker(&dir.0);
+        assert!(worker.error.is_some());
+        for enabled in [true, false] {
+            let mut saved = worker.saved.clone();
+            saved
+                .addons
+                .entry("com.example.test".into())
+                .or_default()
+                .enabled = enabled;
+            worker.store(saved.clone()).unwrap();
+            assert_eq!(read_saved(&dir.0).unwrap(), saved);
+            assert_eq!(
+                fs::read_to_string(dir.0.join(UNREADABLE_STATE_FILE)).unwrap(),
+                "{\"half\": "
+            );
+        }
+    }
+
+    #[test]
+    fn an_addon_that_is_off_shows_only_its_errors() {
+        let dir = TestDir::new();
+        let mut worker = worker(&dir.0);
+        let (id, _client) = connected_control_fixture(&mut worker, Vec::new());
+        for (level, stays) in [
+            (MessageLevel::Info, false),
+            (MessageLevel::Warning, false),
+            (MessageLevel::Error, true),
+        ] {
+            worker.entries.get_mut(&id).unwrap().info.message = Some(AddonNotice {
+                level,
+                text: "Token: 1234".into(),
+            });
+            worker.stop(&id, AddonState::Stopped);
+            assert_eq!(worker.entries[&id].info.message.is_some(), stays);
+            worker
+                .entries
+                .get_mut(&id)
+                .unwrap()
+                .runtime
+                .as_mut()
+                .unwrap()
+                .stop = None;
+        }
+    }
+
+    /// The app can end at any point of an update. The next start finds one complete version.
+    #[test]
+    fn an_interrupted_update_leaves_a_complete_version_installed() {
+        let id = "com.example.test";
+        // Before the old version moves aside, before the new one takes its place, and after.
+        for (moved_aside, replaced, wanted) in
+            [(false, false, "1"), (true, false, "1"), (true, true, "2")]
+        {
+            let dir = TestDir::new();
+            let addons = dir.0.join("addons");
+            let target = addons.join(id);
+            let stage = addons.join(format!(".{id}.install-1-1"));
+            let backup = addons.join(format!(".{id}.backup-1-2"));
+            let mut manifest = info(Vec::new()).manifest.unwrap();
+            for (folder, version) in [(&target, "1"), (&stage, "2")] {
+                fs::create_dir_all(folder).unwrap();
+                manifest.version = version.into();
+                fs::write(
+                    folder.join("addon.json"),
+                    serde_json::to_vec(&manifest).unwrap(),
+                )
+                .unwrap();
+                fs::write(folder.join("test.exe"), version).unwrap();
+            }
+            if moved_aside {
+                fs::rename(&target, &backup).unwrap();
+            }
+            if replaced {
+                fs::rename(&stage, &target).unwrap();
+            }
+            let lease = startup::PrimaryLease::acquire(&dir.0).unwrap();
+            for _ in 0..2 {
+                lease.cleanup().unwrap();
+                let installed = package::validate_installed_folder(&target, id).unwrap();
+                assert_eq!(installed.version, wanted);
+                assert_eq!(fs::read_to_string(target.join("test.exe")).unwrap(), wanted);
+                assert!(!stage.exists() && !backup.exists());
+            }
+        }
     }
 
     #[test]

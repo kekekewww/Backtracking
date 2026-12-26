@@ -1,9 +1,12 @@
+use std::future::Future;
 use std::io::{self, Cursor};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -134,6 +137,10 @@ pub struct CaptureUi {
     snapshot_writer: Option<SnapshotWriter>,
     native_dragging: Arc<AtomicBool>,
     drag_results: Option<Receiver<Result<SavedWav, String>>>,
+    /// The folder dialog on screen.
+    folder_dialog: Option<FolderDialog>,
+    /// Why a folder could not be opened. The shell opens it between two frames.
+    open_errors: (Sender<String>, Receiver<String>),
     output_cleanup: cleanup::Schedule,
     message: String,
     /// The rows on screen of a capture wider than stereo, top to bottom, whose peaks are in
@@ -254,6 +261,14 @@ impl FolderKind {
             Self::Saved => &settings.saved_dir,
         }
     }
+}
+
+/// A folder dialog on screen. It runs beside the editor, in a thread of its own or as a sheet. One
+/// that ran inside the frame that asked for it would have the next frame drawn inside that one,
+/// which ends the host.
+struct FolderDialog {
+    kind: FolderKind,
+    choice: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -670,6 +685,10 @@ impl NiceEguiApp for CaptureUi {
                 }
             }
         }
+        self.finish_folder_dialog(&mut settings);
+        if let Ok(error) = self.open_errors.1.try_recv() {
+            self.message = error;
+        }
         self.reap_drag_preparation();
         self.collect_saved_snapshots();
         self.clean_output_folder(&settings);
@@ -855,6 +874,11 @@ impl NiceEguiApp for CaptureUi {
         {
             self.input_method = win_ime::InputMethod::default();
         }
+        // A sheet goes with its window, and may never say so.
+        #[cfg(target_os = "macos")]
+        {
+            self.folder_dialog = None;
+        }
         // Nothing would show the preview or stop it.
         self.stop_preview();
         self.discard_drag_preparation();
@@ -886,8 +910,10 @@ impl Drop for CaptureUi {
 impl CaptureUi {
     fn new(session: Arc<Session>, editor_state: Arc<EguiEditorState>) -> Self {
         let window = editor_state.clone();
+        let open: spectrum::Showing = Arc::new(move || window.is_open());
+        session.set_editor_open(open.clone());
         Self {
-            waveform_colors: WaveformColors::new(Arc::new(move || window.is_open())),
+            waveform_colors: WaveformColors::new(open),
             session, editor_state,
             product_icon: None,
             peaks: std::array::from_fn(|_| WaveformPeaks::default()),
@@ -916,6 +942,8 @@ impl CaptureUi {
             snapshot_writer: None,
             native_dragging: Arc::new(AtomicBool::new(false)),
             drag_results: None,
+            folder_dialog: None,
+            open_errors: mpsc::channel(),
             // The project's choice arrives later, with the rest of the restored settings.
             output_cleanup: cleanup::Schedule::new(None, Instant::now()),
             message: String::new(),
@@ -1098,44 +1126,79 @@ impl CaptureUi {
     fn apply_folder_action(
         &mut self,
         frame: &Frame,
-        settings: &mut SessionSettings,
+        settings: &SessionSettings,
         action: FolderAction,
     ) {
         match action {
             FolderAction::Select(kind) => {
-                self.session.set_gesture_active(true);
-                let mut dialog = rfd::FileDialog::new()
+                if self.folder_dialog.is_some() {
+                    return;
+                }
+                let mut dialog = rfd::AsyncFileDialog::new()
                     .set_title(kind.label())
                     .set_parent(frame.baseview_window());
                 if kind.path(settings).is_dir() {
                     dialog = dialog.set_directory(kind.path(settings));
                 }
-                let selection = dialog.pick_folder();
-                self.session.set_gesture_active(false);
-                if let Some(folder) = selection {
-                    self.message = format!("{}: {}", kind.label(), folder.display());
-                    match kind {
-                        FolderKind::Export => {
-                            self.session.set_output_dir(folder.clone());
-                            settings.output_dir = folder;
-                            self.discard_drag_preparation();
-                        }
-                        FolderKind::Saved => {
-                            self.session.set_saved_dir(folder.clone());
-                            settings.saved_dir = folder;
-                        }
-                    }
-                }
+                // The host can remove the plug-in while the dialog is open.
+                #[cfg(target_os = "windows")]
+                win_drag::stay_loaded();
+                self.session.set_gesture_active(true);
+                self.folder_dialog = Some(FolderDialog {
+                    kind,
+                    choice: Box::pin(dialog.pick_folder()),
+                });
             }
             FolderAction::Open(kind) => {
-                let folder = kind.path(settings);
-                if let Err(error) =
-                    std::fs::create_dir_all(folder).and_then(|()| open::that_detached(folder))
-                {
+                let folder = kind.path(settings).to_owned();
+                let errors = self.open_errors.0.clone();
+                let show = move || {
+                    let shown =
+                        std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder));
+                    if let Err(error) = shown {
+                        let _ = errors.send(format!("Could not open {}: {error}", kind.label()));
+                    }
+                };
+                // The shell runs a message loop while it opens a folder.
+                #[cfg(target_os = "windows")]
+                if let Err(error) = win_drag::after_draw(frame.baseview_window(), move |_| show()) {
                     self.message = format!("Could not open {}: {error}", kind.label());
                 }
+                #[cfg(not(target_os = "windows"))]
+                show();
             }
         }
+    }
+
+    /// Takes up the folder chosen in the dialog, once it has closed.
+    fn finish_folder_dialog(&mut self, settings: &mut SessionSettings) {
+        let Some(dialog) = &mut self.folder_dialog else {
+            return;
+        };
+        let mut context = std::task::Context::from_waker(Waker::noop());
+        let Poll::Ready(choice) = dialog.choice.as_mut().poll(&mut context) else {
+            return;
+        };
+        let kind = dialog.kind;
+        self.folder_dialog = None;
+        self.session.set_gesture_active(false);
+        let Some(folder) = choice.map(|folder| folder.path().to_owned()) else {
+            return;
+        };
+        self.message = format!("{}: {}", kind.label(), folder.display());
+        match kind {
+            FolderKind::Export => {
+                self.session.set_output_dir(folder.clone());
+                settings.output_dir = folder;
+                self.discard_drag_preparation();
+            }
+            FolderKind::Saved => {
+                self.session.set_saved_dir(folder.clone());
+                settings.saved_dir = folder;
+            }
+        }
+        // Deleting is permanent, so a wrong pick can be put right first.
+        self.output_cleanup.restart(Instant::now());
     }
 
     fn refresh_waveform(&mut self, _paused: bool, layout: WaveformLayout) {

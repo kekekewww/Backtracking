@@ -2,13 +2,13 @@
 
 ## 使用方式
 
-桌面版可在 **Options → Updates** 查看目前版本、選擇更新方式（**Ask before installing**、**Automatically update at startup** 或 **Check manually**）、手動檢查，以及重看上次更新內容。第一次遇到已簽署的新版會顯示 GitHub Release 說明。**Ask again for the next version** 只跳過當前版本，**Stop asking** 則改為手動檢查。啟用後，手動開啟和登入啟動都會先處理更新，再開始錄音。離線、檢查逾時或更新失敗時會啟動目前版本。
+桌面版可在 **Options → Updates** 查看目前版本、選擇更新方式（**Ask before installing**、**Automatically update at startup** 或 **Check manually**）、手動檢查，以及重看上次更新內容。第一次遇到已簽署的新版會顯示 GitHub Release 說明。**Ask again for the next version** 只跳過當前版本，**Stop asking** 則改為手動檢查。啟用後，手動開啟和登入啟動都會先處理更新，再開始錄音。離線、檢查逾時或更新失敗時會啟動目前版本。較新的 Release 沒有附上已簽署的更新檔時，Windows 版會在 Options 註明新版本，請從 GitHub Releases 下載並覆蓋安裝。
 
 第一次使用需手動安裝已內建發行公鑰的版本。後續可由更新器從 GitHub Release 下載並驗證對應平台的更新檔。
 
 ## Update behavior
 
-The desktop updater uses the latest published stable GitHub Release. Windows and macOS check before starting capture on a manual start or at sign-in. The first signed update prompts for consent. Users can skip that version, switch to manual checks, or enable automatic installation. Options contains the installed version, update mode, a manual check, an explicit restart action, and release notes. The updater waits for the running application to exit, keeps a backup, and restores it if the new application cannot report a healthy launch.
+The desktop updater uses the latest published stable GitHub Release. Windows and macOS check before starting capture on a manual start or at sign-in. The first signed update prompts for consent. Users can skip that version, switch to manual checks, or enable automatic installation. Options contains the installed version, update mode, a manual check, an explicit restart action, and release notes. When a newer release carries no signed files, the Windows app names it in Options and asks for a manual download from GitHub Releases. The updater waits for the running application to exit, keeps a backup, and restores it if the new application cannot report a healthy launch.
 
 ## Prepare the release key
 

@@ -5,10 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, LPARAM, LRESULT, POINT,
-    RECT, S_OK, WPARAM,
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HMODULE, HWND, LPARAM,
+    LRESULT, POINT, RECT, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+};
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize,
     OleUninitialize,
@@ -30,8 +33,11 @@ use windows::Win32::UI::Shell::{SHCreateShellItemArrayFromIDLists, SHParseDispla
 
 use super::ActiveDrag;
 
-const START_DRAG: u32 = WM_APP + 0x425;
-static NEXT_DRAG_ID: AtomicUsize = AtomicUsize::new(1);
+/// Runs the job [`after_draw`] posted.
+const RUN_JOB: u32 = WM_APP + 0x425;
+static NEXT_JOB_ID: AtomicUsize = AtomicUsize::new(1);
+
+type Job = Box<dyn FnOnce(HWND)>;
 
 pub(super) fn editor_hwnd(window: &impl HasWindowHandle) -> Result<HWND, String> {
     let RawWindowHandle::Win32(handle) =
@@ -71,20 +77,38 @@ pub(super) fn primary_button_pressed() -> bool {
     unsafe { GetAsyncKeyState(i32::from(button.0)) < 0 }
 }
 
-pub(super) fn schedule(window: &impl HasWindowHandle, drag: ActiveDrag) -> Result<(), String> {
-    let hwnd = editor_hwnd(window)?;
-    let id = NEXT_DRAG_ID.fetch_add(1, Ordering::Relaxed);
-
-    // OLE dispatches window messages, including drag-enter events to this editor. Post the
-    // operation so the editor's current egui draw and its mutable borrows can finish first.
-    let data = Box::into_raw(Box::new(drag));
-    unsafe {
-        if !SetWindowSubclass(hwnd, Some(drag_message), id, data as usize).as_bool() {
-            drop(Box::from_raw(data));
-            return Err("could not schedule drag on the editor window".into());
+pub(super) fn schedule(window: &impl HasWindowHandle, mut drag: ActiveDrag) -> Result<(), String> {
+    after_draw(window, move |hwnd| {
+        match drag_files(hwnd, &drag.file.wav.paths) {
+            Ok(true) => drag.accept(),
+            Ok(false) => {}
+            Err(error) => {
+                let _ = drag.results.send(Err(error.to_string()));
+            }
         }
-        if let Err(error) = PostMessageW(Some(hwnd), START_DRAG, WPARAM(id), LPARAM(0)) {
-            if RemoveWindowSubclass(hwnd, Some(drag_message), id).as_bool() {
+    })
+}
+
+/// Runs `job` on this thread once the editor's current draw is over, or drops it if the window
+/// goes first.
+///
+/// OLE and the shell dispatch window messages while they work, this editor's own among them. A
+/// frame drawn from there would begin inside the current one, and that ends the host: egui's
+/// mutable borrows are still held, and the panic cannot unwind through the window procedure.
+pub(super) fn after_draw(
+    window: &impl HasWindowHandle,
+    job: impl FnOnce(HWND) + 'static,
+) -> Result<(), String> {
+    let hwnd = editor_hwnd(window)?;
+    let id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+    let data = Box::into_raw(Box::new(Box::new(job) as Job));
+    unsafe {
+        if !SetWindowSubclass(hwnd, Some(job_message), id, data as usize).as_bool() {
+            drop(Box::from_raw(data));
+            return Err("the editor window does not take messages".into());
+        }
+        if let Err(error) = PostMessageW(Some(hwnd), RUN_JOB, WPARAM(id), LPARAM(0)) {
+            if RemoveWindowSubclass(hwnd, Some(job_message), id).as_bool() {
                 drop(Box::from_raw(data));
             }
             return Err(error.to_string());
@@ -93,7 +117,22 @@ pub(super) fn schedule(window: &impl HasWindowHandle, drag: ActiveDrag) -> Resul
     Ok(())
 }
 
-unsafe extern "system" fn drag_message(
+/// Keeps the plug-in's code in memory until the host ends, for a thread that can neither be waited
+/// for nor ended. A host may unload the code with the last instance, and such a thread would then
+/// return to nothing.
+pub(super) fn stay_loaded() {
+    let address = job_message as *const () as *const u16;
+    let mut module = HMODULE::default();
+    let _ = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            PCWSTR(address),
+            &mut module,
+        )
+    };
+}
+
+unsafe extern "system" fn job_message(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -101,25 +140,19 @@ unsafe extern "system" fn drag_message(
     id: usize,
     data: usize,
 ) -> LRESULT {
-    if message == START_DRAG && wparam.0 == id {
-        // Detach before entering OLE's nested message loop. The drag owns its state even if
-        // the host closes the editor while it is running.
-        if unsafe { RemoveWindowSubclass(hwnd, Some(drag_message), id) }.as_bool() {
-            let mut drag = unsafe { Box::from_raw(data as *mut ActiveDrag) };
-            match drag_files(hwnd, &drag.file.wav.paths) {
-                Ok(true) => drag.accept(),
-                Ok(false) => {}
-                Err(error) => {
-                    let _ = drag.results.send(Err(error.to_string()));
-                }
-            }
+    if message == RUN_JOB && wparam.0 == id {
+        // Detach before the job enters its nested message loop. It owns its state even if the
+        // host closes the editor while it is running.
+        if unsafe { RemoveWindowSubclass(hwnd, Some(job_message), id) }.as_bool() {
+            let job = unsafe { Box::from_raw(data as *mut Job) };
+            job(hwnd);
         }
         return LRESULT(0);
     }
     if message == WM_NCDESTROY {
         unsafe {
-            let _ = RemoveWindowSubclass(hwnd, Some(drag_message), id);
-            drop(Box::from_raw(data as *mut ActiveDrag));
+            let _ = RemoveWindowSubclass(hwnd, Some(job_message), id);
+            drop(Box::from_raw(data as *mut Job));
         }
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
@@ -210,5 +243,102 @@ impl IDropSource_Impl for DropSource_Impl {
 
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
         DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::num::NonZeroIsize;
+    use std::rc::Rc;
+
+    use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
+        PeekMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    /// A window that shows nothing, in place of the editor's.
+    struct TestWindow(HWND);
+
+    impl TestWindow {
+        fn new() -> Self {
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    None,
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            Self(window.unwrap())
+        }
+
+        fn pump(&self) {
+            let mut message = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut message, Some(self.0), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+
+    impl HasWindowHandle for TestWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let handle = Win32WindowHandle::new(NonZeroIsize::new(self.0.0 as isize).unwrap());
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
+        }
+    }
+
+    #[test]
+    fn a_job_that_pumps_messages_starts_after_the_draw_that_asked_for_it() {
+        let window = Rc::new(TestWindow::new());
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        // What egui holds while it draws a frame.
+        let frame = Rc::new(RefCell::new(()));
+        let drawing = frame.borrow_mut();
+        for name in ["first", "second"] {
+            let (ran, frame, pumped) = (ran.clone(), frame.clone(), window.clone());
+            after_draw(&*window, move |hwnd| {
+                assert_eq!(hwnd, pumped.0);
+                assert!(frame.try_borrow_mut().is_ok(), "{name} ran inside the draw");
+                ran.borrow_mut().push(name);
+                // A dialog's own message loop, which reaches the other job from inside this one.
+                pumped.pump();
+            })
+            .unwrap();
+        }
+        assert!(ran.borrow().is_empty());
+        drop(drawing);
+        window.pump();
+        assert_eq!(*ran.borrow(), ["first", "second"]);
+        unsafe { DestroyWindow(window.0).unwrap() };
+    }
+
+    #[test]
+    fn a_window_that_closes_first_drops_its_job() {
+        let window = TestWindow::new();
+        let held = Rc::new(());
+        let job = held.clone();
+        after_draw(&window, move |_| {
+            let _job = job;
+            panic!("the job outlived its window");
+        })
+        .unwrap();
+        assert_eq!(Rc::strong_count(&held), 2);
+        unsafe { DestroyWindow(window.0).unwrap() };
+        assert_eq!(Rc::strong_count(&held), 1);
     }
 }

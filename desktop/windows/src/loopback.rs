@@ -31,7 +31,9 @@ use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, implement};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, implement};
+
+use crate::messages::{failed, pick, with_detail};
 
 mod sources;
 mod synthetic;
@@ -80,7 +82,10 @@ impl Signal {
     fn new() -> Result<Self, String> {
         unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
             .map(|handle| Self(OwnedHandle(handle)))
-            .map_err(|error| audio_error("無法建立 WASAPI 喚醒事件", error))
+            .map_err(failed(
+                "Could not create the audio capture wake event",
+                "無法建立 WASAPI 喚醒事件",
+            ))
     }
 
     fn set(&self) {
@@ -278,7 +283,11 @@ struct QuietModeState {
 impl QuietModeState {
     fn prepare(&mut self, enabled: bool, reply: Reply, release: mpsc::Receiver<u64>) {
         if self.pending.is_some() {
-            let _ = reply.send(Err("音訊來源設定仍在更新".into()));
+            let _ = reply.send(Err(pick(
+                "The audio source is still changing its settings",
+                "音訊來源設定仍在更新",
+            )
+            .into()));
             return;
         }
         // Freeze only synthetic packets. Real device packets keep draining
@@ -373,7 +382,10 @@ impl Loopback {
                     data_wake,
                 )
             })
-            .map_err(|error| format!("無法建立 WASAPI 擷取執行緒（{error}）"))?;
+            .map_err(failed(
+                "Could not start the audio capture thread",
+                "無法建立 WASAPI 擷取執行緒",
+            ))?;
 
         match startup.recv() {
             Ok(Ok(Started { format, packets })) => Ok(Self {
@@ -386,10 +398,13 @@ impl Loopback {
             }),
             result => {
                 let _ = worker.join();
-                Err(result
-                    .ok()
-                    .and_then(Result::err)
-                    .unwrap_or_else(|| "WASAPI 擷取執行緒在啟動時結束".into()))
+                Err(result.ok().and_then(Result::err).unwrap_or_else(|| {
+                    pick(
+                        "Audio capture ended while it was starting",
+                        "WASAPI 擷取執行緒在啟動時結束",
+                    )
+                    .into()
+                }))
             }
         }
     }
@@ -411,7 +426,7 @@ impl Loopback {
         let (release, released) = mpsc::sync_channel(1);
         self.commands
             .send(Command::PrepareRetainSilence(enabled, reply, released))
-            .map_err(|_| "WASAPI 連線已中斷".to_string())?;
+            .map_err(|_| pick("The audio connection was lost", "WASAPI 連線已中斷").to_string())?;
         self.wake.set();
         match ready.recv_timeout(QUIET_MODE_TIMEOUT) {
             Ok(Ok(())) => Ok(QuietModeBarrier {
@@ -419,8 +434,14 @@ impl Loopback {
                 wake: Arc::clone(&self.wake),
             }),
             Ok(Err(error)) => Err(error),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err("WASAPI 音訊來源設定更新逾時".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err("WASAPI 連線已中斷".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(pick(
+                "The audio source took too long to change its settings",
+                "WASAPI 音訊來源設定更新逾時",
+            )
+            .into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(pick("The audio connection was lost", "WASAPI 連線已中斷").into())
+            }
         }
     }
 
@@ -455,9 +476,13 @@ impl Loopback {
                 return result;
             }
         }
-        Err(self
-            .take_error()
-            .unwrap_or_else(|| "WASAPI 連線已中斷，請重新連線".into()))
+        Err(self.take_error().unwrap_or_else(|| {
+            pick(
+                "The audio connection was lost. Retry capture to reconnect",
+                "WASAPI 連線已中斷，請重新連線",
+            )
+            .into()
+        }))
     }
 }
 
@@ -644,7 +669,7 @@ impl Apartment {
         }
         status
             .ok()
-            .map_err(|error| audio_error("無法初始化 COM", error))?;
+            .map_err(failed("Could not initialize COM", "無法初始化 COM"))?;
         Ok(Self(true))
     }
 }
@@ -739,26 +764,37 @@ impl WasapiStream {
             }
             _ => {
                 let enumerator = endpoint_enumerator()?;
-                let (device, flags) = match &source {
-                    CaptureSource::System => (
-                        unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-                            .map_err(|error| audio_error("找不到 Windows 預設輸出裝置", error))?,
-                        AUDCLNT_STREAMFLAGS_LOOPBACK,
-                    ),
-                    CaptureSource::DefaultMicrophone => (
-                        unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
-                            .map_err(|error| audio_error("找不到 Windows 預設麥克風", error))?,
-                        0,
-                    ),
-                    CaptureSource::Microphone { id, .. } => (
-                        unsafe { enumerator.GetDevice(&HSTRING::from(id.as_str())) }
-                            .map_err(|error| audio_error("找不到已選取的麥克風", error))?,
-                        0,
-                    ),
-                    CaptureSource::Application { .. }
-                    | CaptureSource::Sender { .. }
-                    | CaptureSource::Addon { .. } => unreachable!(),
-                };
+                let (device, flags) =
+                    match &source {
+                        CaptureSource::System => (
+                            unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+                                .map_err(failed(
+                                    "Windows has no default output device",
+                                    "找不到 Windows 預設輸出裝置",
+                                ))?,
+                            AUDCLNT_STREAMFLAGS_LOOPBACK,
+                        ),
+                        CaptureSource::DefaultMicrophone => (
+                            unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
+                                .map_err(failed(
+                                    "Windows has no default microphone",
+                                    "找不到 Windows 預設麥克風",
+                                ))?,
+                            0,
+                        ),
+                        CaptureSource::Microphone { id, .. } => (
+                            unsafe { enumerator.GetDevice(&HSTRING::from(id.as_str())) }.map_err(
+                                failed(
+                                    "The selected microphone was not found",
+                                    "找不到已選取的麥克風",
+                                ),
+                            )?,
+                            0,
+                        ),
+                        CaptureSource::Application { .. }
+                        | CaptureSource::Sender { .. }
+                        | CaptureSource::Addon { .. } => unreachable!(),
+                    };
                 let binding = match source {
                     CaptureSource::System => SourceBinding::DefaultRender(endpoint_id(&device)?),
                     CaptureSource::DefaultMicrophone => {
@@ -774,13 +810,20 @@ impl WasapiStream {
             }
         };
 
-        let capture = unsafe { client.GetService() }
-            .map_err(|error| audio_error("無法建立 WASAPI 音訊擷取", error))?;
-        let packet_capacity = unsafe { client.GetBufferSize() }
-            .map_err(|error| audio_error("無法讀取 WASAPI 緩衝區大小", error))?
-            as usize;
+        let capture = unsafe { client.GetService() }.map_err(failed(
+            "Could not set up audio capture",
+            "無法建立 WASAPI 音訊擷取",
+        ))?;
+        let packet_capacity = unsafe { client.GetBufferSize() }.map_err(failed(
+            "Could not read the audio buffer size",
+            "無法讀取 WASAPI 緩衝區大小",
+        ))? as usize;
         if packet_capacity == 0 || packet_capacity > format.sample_rate as usize * 4 {
-            return Err("WASAPI 回傳不支援的緩衝區大小".into());
+            return Err(pick(
+                "The audio device uses an unsupported buffer size",
+                "WASAPI 回傳不支援的緩衝區大小",
+            )
+            .into());
         }
         let mut device_period = 0;
         let poll_interval = poll_interval(
@@ -827,14 +870,15 @@ impl WasapiStream {
             // WASAPI expects the notification event to be nonsignaled at Start.
             let _ = unsafe { ResetEvent(event.0) };
         }
-        unsafe { self.client.Start() }.map_err(|error| audio_error("無法開始擷取音訊", error))
+        unsafe { self.client.Start() }
+            .map_err(failed("Could not start audio capture", "無法開始擷取音訊"))
     }
 
     fn verify_format(&self, device: &IMMDevice) -> Result<(), String> {
         let mix = endpoint_mix(device)?;
         let format = unsafe { Format::parse(mix.0) }?;
         if format.shape() != self.format.shape() {
-            return Err(FORMAT_CHANGED.into());
+            return Err(format_changed());
         }
         Ok(())
     }
@@ -848,14 +892,18 @@ impl WasapiStream {
                 opened,
             } => {
                 if !process.running() {
-                    return Err("應用程式已結束，等待重新啟動".into());
+                    return Err(pick(
+                        "The application closed. Waiting for it to start again",
+                        "應用程式已結束，等待重新啟動",
+                    )
+                    .into());
                 }
                 if *all_channels {
                     let current = default_render_mix()
                         .and_then(|mix| unsafe { Format::parse(mix.0) }.ok())
                         .map(|f| f.shape());
                     if process_shape_changed(*all_channels, *opened, current) {
-                        return Err(FORMAT_CHANGED.into());
+                        return Err(format_changed());
                     }
                 }
             }
@@ -870,10 +918,17 @@ impl WasapiStream {
                         .expect("endpoint enumerator")
                         .GetDefaultAudioEndpoint(flow, eConsole)
                 }
-                .map_err(|error| audio_error("找不到 Windows 預設音訊裝置", error))?;
+                .map_err(failed(
+                    "Windows has no default audio device",
+                    "找不到 Windows 預設音訊裝置",
+                ))?;
                 self.verify_format(&current)?;
                 if endpoint_id(&current)? != *id {
-                    return Err("Windows 預設音訊裝置已切換，正在重新連線".into());
+                    return Err(pick(
+                        "The default audio device changed. Reconnecting",
+                        "Windows 預設音訊裝置已切換，正在重新連線",
+                    )
+                    .into());
                 }
             }
             SourceBinding::Microphone(id) => {
@@ -882,11 +937,20 @@ impl WasapiStream {
                         .expect("endpoint enumerator")
                         .GetDevice(&HSTRING::from(id.as_str()))
                 }
-                .map_err(|error| audio_error("等待已選取的麥克風重新連線", error))?;
-                let state = unsafe { device.GetState() }
-                    .map_err(|error| audio_error("無法讀取麥克風狀態", error))?;
+                .map_err(failed(
+                    "Waiting for the selected microphone to reconnect",
+                    "等待已選取的麥克風重新連線",
+                ))?;
+                let state = unsafe { device.GetState() }.map_err(failed(
+                    "Could not read the microphone's state",
+                    "無法讀取麥克風狀態",
+                ))?;
                 if state != DEVICE_STATE_ACTIVE {
-                    return Err("等待已選取的麥克風重新連線".into());
+                    return Err(pick(
+                        "Waiting for the selected microphone to reconnect",
+                        "等待已選取的麥克風重新連線",
+                    )
+                    .into());
                 }
                 self.verify_format(&device)?;
             }
@@ -896,11 +960,13 @@ impl WasapiStream {
 
     fn pause(&mut self) -> Result<(), String> {
         let read = self.read_packets();
-        let stop =
-            unsafe { self.client.Stop() }.map_err(|error| audio_error("無法暫停音訊擷取", error));
+        let stop = unsafe { self.client.Stop() }
+            .map_err(failed("Could not pause audio capture", "無法暫停音訊擷取"));
         read.and(stop)?;
-        unsafe { self.client.Reset() }
-            .map_err(|error| audio_error("無法清空 WASAPI 端點緩衝區", error))
+        unsafe { self.client.Reset() }.map_err(failed(
+            "Could not empty the audio buffer",
+            "無法清空 WASAPI 端點緩衝區",
+        ))
     }
 
     fn read_packets(&mut self) -> Result<bool, String> {
@@ -909,8 +975,10 @@ impl WasapiStream {
         // stops at its limit must be continued without waiting for the next one.
         self.backlog = true;
         for _ in 0..64 {
-            let next = unsafe { self.capture.GetNextPacketSize() }
-                .map_err(|error| audio_error("無法讀取音訊封包", error))?;
+            let next = unsafe { self.capture.GetNextPacketSize() }.map_err(failed(
+                "Could not read the captured audio",
+                "無法讀取音訊封包",
+            ))?;
             if next == 0 {
                 self.backlog = false;
                 break;
@@ -930,15 +998,20 @@ impl WasapiStream {
                     Some(&mut qpc_100ns),
                 )
             }
-            .map_err(|error| audio_error("無法取出音訊封包", error))?;
+            .map_err(failed(
+                "Could not take the captured audio",
+                "無法取出音訊封包",
+            ))?;
             if frames == 0 {
                 self.backlog = false;
                 break;
             }
 
             let result = self.copy_packet(data, frames as usize, flags, position, qpc_100ns);
-            let release = unsafe { self.capture.ReleaseBuffer(frames) }
-                .map_err(|error| audio_error("無法釋放音訊封包", error));
+            let release = unsafe { self.capture.ReleaseBuffer(frames) }.map_err(failed(
+                "Could not release the captured audio",
+                "無法釋放音訊封包",
+            ));
             result.and(release)?;
             had_packet = true;
         }
@@ -954,14 +1027,22 @@ impl WasapiStream {
         qpc_100ns: u64,
     ) -> Result<(), String> {
         if frames > self.packet_capacity {
-            return Err("WASAPI 封包超出緩衝區容量".into());
+            return Err(pick(
+                "The captured audio is larger than its buffer",
+                "WASAPI 封包超出緩衝區容量",
+            )
+            .into());
         }
         let samples = &mut self.scratch[..frames * self.format.channels];
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
             samples.fill(0.0);
         } else {
             if data.is_null() {
-                return Err("WASAPI 音訊封包沒有資料".into());
+                return Err(pick(
+                    "The captured audio holds no data",
+                    "WASAPI 音訊封包沒有資料",
+                )
+                .into());
             }
             // GetBuffer keeps exactly this packet accessible until ReleaseBuffer.
             let input =
@@ -1044,8 +1125,10 @@ impl Drop for WasapiStream {
 }
 
 fn endpoint_enumerator() -> Result<IMMDeviceEnumerator, String> {
-    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-        .map_err(|error| audio_error("無法取得音訊裝置清單", error))
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(failed(
+        "Could not list audio devices",
+        "無法取得音訊裝置清單",
+    ))
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
@@ -1130,19 +1213,37 @@ fn activate_process(pid: u32) -> Result<IAudioClient, String> {
             &handler,
         )
     }
-    .map_err(|error| audio_error("無法啟用應用程式音訊擷取", error))?;
-    result
-        .recv_timeout(ACTIVATION_TIMEOUT)
-        .map_err(|_| "應用程式音訊啟用逾時")?;
+    .map_err(failed(
+        "Could not turn on audio capture for the application",
+        "無法啟用應用程式音訊擷取",
+    ))?;
+    result.recv_timeout(ACTIVATION_TIMEOUT).map_err(|_| {
+        pick(
+            "The application's audio took too long to start",
+            "應用程式音訊啟用逾時",
+        )
+    })?;
     let mut status = HRESULT(0);
     let mut interface = None;
     unsafe { operation.GetActivateResult(&mut status, &mut interface) }
         .and_then(|()| status.ok())
-        .map_err(|error| audio_error("無法取得應用程式音訊介面", error))?;
+        .map_err(failed(
+            "Could not reach the application's audio",
+            "無法取得應用程式音訊介面",
+        ))?;
     interface
-        .ok_or_else(|| "Windows 未提供應用程式音訊介面".to_owned())?
+        .ok_or_else(|| {
+            pick(
+                "Windows gave no access to the application's audio",
+                "Windows 未提供應用程式音訊介面",
+            )
+            .to_owned()
+        })?
         .cast()
-        .map_err(|error| audio_error("應用程式音訊介面不支援 WASAPI", error))
+        .map_err(failed(
+            "The application's audio cannot be captured",
+            "應用程式音訊介面不支援 WASAPI",
+        ))
 }
 
 /// Opens a shared-mode device stream, preferring event-driven delivery and
@@ -1166,11 +1267,20 @@ fn open_device_client(
     };
     let mut last_error = None;
     for &(with_event, buffer_100ns) in attempts {
-        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-            .map_err(|error| audio_error("無法開啟已選取的音訊來源", error))?;
-        let native = unsafe { client.GetMixFormat() }
-            .map_err(|error| audio_error("無法讀取來源格式", error))?;
-        let native = MixFormat(NonNull::new(native).ok_or("WASAPI 未提供有效的來源格式")?);
+        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(failed(
+            "Could not open the selected audio source",
+            "無法開啟已選取的音訊來源",
+        ))?;
+        let native = unsafe { client.GetMixFormat() }.map_err(failed(
+            "Could not read the source's audio format",
+            "無法讀取來源格式",
+        ))?;
+        let native = MixFormat(NonNull::new(native).ok_or_else(|| {
+            pick(
+                "The source gave no valid audio format",
+                "WASAPI 未提供有效的來源格式",
+            )
+        })?);
         let format = unsafe { Format::parse(native.0) }?;
         let stream_flags = if with_event {
             flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -1200,7 +1310,8 @@ fn open_device_client(
             return Ok((client, format, Some(event)));
         }
     }
-    Err(audio_error(
+    Err(with_detail(
+        "Could not start audio capture. Check the device and the microphone permission",
         "無法初始化 WASAPI 音訊擷取，請檢查裝置和麥克風權限",
         last_error.expect("the timed attempt only ends by returning or failing Initialize"),
     ))
@@ -1235,12 +1346,20 @@ fn process_format(
         | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
         | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, native.as_ptr(), None) }
-        .map_err(|e| audio_error("Initialize process loopback", e))?;
+        .map_err(failed(
+            "Could not start audio capture for the application",
+            "無法初始化應用程式音訊擷取",
+        ))?;
     let event = OwnedHandle(
-        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
-            .map_err(|e| audio_error("CreateEvent", e))?,
+        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(failed(
+            "Could not create the audio notification event",
+            "無法建立 WASAPI 通知事件",
+        ))?,
     );
-    unsafe { client.SetEventHandle(event.0) }.map_err(|e| audio_error("SetEventHandle", e))?;
+    unsafe { client.SetEventHandle(event.0) }.map_err(failed(
+        "Could not set the audio notification event",
+        "無法設定 WASAPI 通知事件",
+    ))?;
     Ok((client, unsafe { Format::parse(native) }?, event))
 }
 
@@ -1255,13 +1374,29 @@ fn default_render_mix() -> Option<MixFormat> {
 }
 
 fn endpoint_mix(device: &IMMDevice) -> Result<MixFormat, String> {
-    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|e| audio_error("Activate endpoint", e))?;
-    let wave = unsafe { client.GetMixFormat() }.map_err(|e| audio_error("GetMixFormat", e))?;
-    Ok(MixFormat(NonNull::new(wave).ok_or("Missing mix format")?))
+    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(failed(
+        "Could not open the audio device",
+        "無法開啟音訊裝置",
+    ))?;
+    let wave = unsafe { client.GetMixFormat() }.map_err(failed(
+        "Could not read the audio device's format",
+        "無法讀取音訊裝置格式",
+    ))?;
+    Ok(MixFormat(NonNull::new(wave).ok_or_else(|| {
+        pick(
+            "The audio device gave no valid format",
+            "音訊裝置未提供有效的格式",
+        )
+    })?))
 }
 
-const FORMAT_CHANGED: &str = "Audio format changed. Reconnecting. / 音訊格式已變更，正在重新連線。";
+fn format_changed() -> String {
+    pick(
+        "The audio format changed. Reconnecting",
+        "音訊格式已變更，正在重新連線",
+    )
+    .into()
+}
 
 fn open_process_client(pid: u32) -> Result<(IAudioClient, Format, OwnedHandle), String> {
     let mut last_error = None;
@@ -1289,18 +1424,23 @@ fn open_process_client(pid: u32) -> Result<(IAudioClient, Format, OwnedHandle), 
         match unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &native, None) } {
             Ok(()) => {
                 let event = OwnedHandle(
-                    unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
-                        .map_err(|error| audio_error("無法建立 WASAPI 通知事件", error))?,
+                    unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(failed(
+                        "Could not create the audio notification event",
+                        "無法建立 WASAPI 通知事件",
+                    ))?,
                 );
-                unsafe { client.SetEventHandle(event.0) }
-                    .map_err(|error| audio_error("無法設定 WASAPI 通知事件", error))?;
+                unsafe { client.SetEventHandle(event.0) }.map_err(failed(
+                    "Could not set the audio notification event",
+                    "無法設定 WASAPI 通知事件",
+                ))?;
                 let format = unsafe { Format::parse(NonNull::from(&mut native)) }?;
                 return Ok((client, format, event));
             }
             Err(error) => last_error = Some(error),
         }
     }
-    Err(audio_error(
+    Err(with_detail(
+        "Could not start audio capture for the application",
         "無法初始化應用程式音訊擷取",
         last_error.expect("format attempt"),
     ))
@@ -1407,7 +1547,11 @@ impl Format {
             if usize::from(base.cbSize)
                 < size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()
             {
-                return Err("WASAPI 輸出格式的延伸欄位不完整".into());
+                return Err(pick(
+                    "The audio device describes its format incompletely",
+                    "WASAPI 輸出格式的延伸欄位不完整",
+                )
+                .into());
             }
             let extended = unsafe {
                 native
@@ -1419,7 +1563,13 @@ impl Format {
             let tag = match subtype {
                 SUBTYPE_PCM => WAVE_FORMAT_PCM,
                 SUBTYPE_IEEE_FLOAT => WAVE_FORMAT_IEEE_FLOAT,
-                _ => return Err("WASAPI 輸出裝置使用不支援的音訊編碼".into()),
+                _ => {
+                    return Err(pick(
+                        "The audio device uses an unsupported encoding",
+                        "WASAPI 輸出裝置使用不支援的音訊編碼",
+                    )
+                    .into());
+                }
             };
             (tag, extended.dwChannelMask)
         } else {
@@ -1434,8 +1584,10 @@ impl Format {
             (WAVE_FORMAT_PCM, 24) => Encoding::Signed24,
             (WAVE_FORMAT_PCM, 32) => Encoding::Signed32,
             _ => {
-                return Err(format!(
-                    "WASAPI 輸出格式不支援（格式 {tag:#x}，{bits} bit）"
+                return Err(with_detail(
+                    "The audio device uses an unsupported format",
+                    "WASAPI 輸出格式不支援",
+                    format_args!("{tag:#x}, {bits} bit"),
                 ));
             }
         };
@@ -1444,7 +1596,11 @@ impl Format {
             || !(8_000..=384_000).contains(&sample_rate)
             || frame_bytes != channels * sample_bytes
         {
-            return Err("WASAPI 輸出格式的聲道數、取樣率或區塊大小不支援".into());
+            return Err(pick(
+                "The audio device uses an unsupported channel count, sample rate or block size",
+                "WASAPI 輸出格式的聲道數、取樣率或區塊大小不支援",
+            )
+            .into());
         }
         let stereo_mix = if channels > 2 {
             stereo_weights(channels, mask)
@@ -1605,19 +1761,24 @@ fn stereo_weights(channels: usize, mask: u32) -> Vec<[f32; 2]> {
     weights
 }
 
-fn audio_error(operation: &str, error: Error) -> String {
-    format!("{operation}（{error}）")
-}
-
 fn endpoint_id(device: &IMMDevice) -> Result<String, String> {
-    let id =
-        unsafe { device.GetId() }.map_err(|error| audio_error("無法讀取音訊裝置識別碼", error))?;
+    let id = unsafe { device.GetId() }.map_err(failed(
+        "Could not read the audio device's identifier",
+        "無法讀取音訊裝置識別碼",
+    ))?;
     if id.is_null() {
-        return Err("WASAPI 未提供音訊裝置識別碼".into());
+        return Err(pick(
+            "Windows gave no identifier for the audio device",
+            "WASAPI 未提供音訊裝置識別碼",
+        )
+        .into());
     }
     let text = unsafe { id.to_string() };
     unsafe { CoTaskMemFree(Some(id.as_ptr().cast())) };
-    text.map_err(|error| format!("無效的音訊裝置識別碼（{error}）"))
+    text.map_err(failed(
+        "The audio device's identifier is not valid",
+        "無效的音訊裝置識別碼",
+    ))
 }
 
 #[cfg(test)]
@@ -2015,7 +2176,11 @@ mod tests {
             worker: None,
         };
         let result = stream.prepare_retain_silence(true);
-        assert!(matches!(result, Err(error) if error.contains("逾時")));
+        let timed_out = pick(
+            "The audio source took too long to change its settings",
+            "WASAPI 音訊來源設定更新逾時",
+        );
+        assert!(matches!(result, Err(error) if error == timed_out));
         let Ok(Command::PrepareRetainSilence(enabled, reply, release)) = receiver.try_recv() else {
             panic!("expected the timed-out request to remain queued");
         };

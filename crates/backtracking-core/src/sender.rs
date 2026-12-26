@@ -15,6 +15,9 @@ const MAX_LABEL_FILE_BYTES: usize = 32 + MAX_CHANNELS * (MAX_LABEL_BYTES + 1);
 const MAX_FRAMES: usize = 8192;
 const MAX_SAMPLES: usize = 65_536;
 const MAX_MARKERS: usize = MAX_FRAMES;
+/// How far ahead of the clock a packet may be stamped. A Sender stamps audio with the time it is
+/// heard, which is soon.
+const MAX_AHEAD: Duration = Duration::from_secs(10);
 const HEADER_SIZE: usize = 24;
 // Even with one marker per frame, a packet is at most 294,936 bytes (266,264
 // at 64 channels). This bounds slow clients while allowing three full packets.
@@ -475,6 +478,13 @@ impl SenderReceiver {
         {
             return Err(invalid("invalid Sender packet size or sample rate"));
         }
+        // The timeline every source shares moves on to the latest time any of them reports. One
+        // time far ahead, such as a wall-clock reading, would end the capture of all the others.
+        if timestamp_ns > capture_clock_ns().saturating_add(MAX_AHEAD.as_nanos() as u64) {
+            return Err(invalid(
+                "Sender packet is stamped ahead of this computer's clock",
+            ));
+        }
         let bytes = HEADER_SIZE + (bars + frames * self.info.channels) * 4;
         if self.pending.len() - self.offset < bytes {
             self.receive()?;
@@ -896,6 +906,41 @@ mod tests {
             port,
             audio_enabled,
         })
+    }
+
+    #[test]
+    fn a_packet_stamped_far_ahead_of_the_clock_is_refused() {
+        let _directory = TestDirectory::new();
+        for (ahead, accepted) in [
+            (Duration::ZERO, true),
+            (Duration::from_secs(5), true),
+            (Duration::from_secs(60), false),
+        ] {
+            let (mut endpoint, mut receiver) = connected_sender(2);
+            let time = capture_clock_ns() + ahead.as_nanos() as u64;
+            endpoint
+                .publish("Channels", 48_000, 2, time, &[0.5; 20], &[])
+                .unwrap();
+            let (mut samples, mut markers) = (Vec::new(), Vec::new());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let received = loop {
+                match receiver.packet(&mut samples, &mut markers) {
+                    Ok(None) => assert!(Instant::now() < deadline, "no packet arrived"),
+                    result => break result,
+                }
+                std::thread::yield_now();
+            };
+            match received {
+                Ok(Some(packet)) => {
+                    assert!(accepted, "{ahead:?} ahead was taken");
+                    assert_eq!((packet.timestamp_ns, packet.frames), (time, 10));
+                }
+                other => {
+                    assert!(!accepted, "{ahead:?} ahead: {other:?}");
+                    assert_eq!(other.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                }
+            }
+        }
     }
 
     #[test]
