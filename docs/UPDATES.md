@@ -51,6 +51,36 @@ python3 tools/sign_backtracking_update.py sign macos-arm64 0.2.0 \
   Backtracking-update-macos-arm64.zip /private/path/backtracking-update-key.pem
 ```
 
-Upload the signed payload, manifest, and detached signature together before publishing the release. The manifest contains the platform, version, file name, byte count, and SHA-256. The detached signature is the 64-byte Ed25519 signature of the exact manifest bytes. The user sees the GitHub Release description when offered an update or after a successful install.
+Each platform's signed payload, manifest, and detached signature are uploaded together, following [Publish a release](#publish-a-release). The manifest contains the platform, version, file name, byte count, and SHA-256. The detached signature is the 64-byte Ed25519 signature of the exact manifest bytes. The user sees the GitHub Release description when offered an update or after a successful install.
 
 The standard release ZIP may continue to contain the desktop application, VST3 and CLAP. Distribute the first updater-enabled build through that manual download. Subsequent desktop updates use the per-platform payload. Plugin files are updated separately while the DAW is closed.
+
+## Publish a release
+
+Always create a draft, upload everything, check the draft, and publish only if the check passes. Do not publish from the GitHub web page: that skips the check.
+
+發布順序固定為：建立草稿並上傳 → 對草稿跑檢查 → 通過才公開。不要在 GitHub 網頁直接按發布，那樣會略過檢查。
+
+1. Put the installers and every update file in one folder, here `release/`. `windows-x64` and `macos-arm64` are required, three files each. `macos-x64` is optional, but if any of its three files is there, all three must be.
+
+2. Check the folder before uploading. The check needs Python 3.11 or newer and OpenSSL 3 or newer (`/usr/bin/openssl` on macOS is LibreSSL and cannot run it).
+
+   ```sh
+   VERSION=X.Y.Z
+   python3 tools/check_release_assets.py "$VERSION" --dir release
+   ```
+
+3. Create the draft and upload the files. `--target` is the pushed commit the builds came from.
+
+   ```sh
+   gh release create "v$VERSION" --repo kekekewww/Backtracking --draft \
+     --target "$(git rev-parse HEAD)" --title "Backtracking v$VERSION" --notes-file notes.md release/*
+   ```
+
+4. Check the draft and publish it with this one line. `&&` runs the publish command only when the check exits with status 0. Keep it as one line and do not pipe the check into another command, which would hide its status.
+
+   ```sh
+   python3 tools/check_release_assets.py "$VERSION" --github && gh release edit "v$VERSION" --repo kekekewww/Backtracking --draft=false
+   ```
+
+The check downloads the update files to a temporary folder and changes nothing on GitHub. Reading a draft needs a `gh` login with write access. For each platform it verifies that all three files exist and are not empty, that the manifest's version, platform, artifact name, size, and SHA-256 match the payload and the requested version, and that the signature verifies with [`desktop/update-public-key.hex`](../desktop/update-public-key.hex). Pass `--public-key FILE` to verify with another key. It exits with 1 when the release is wrong and 2 when it could not run; either way the release stays a draft. It does not check installers.
